@@ -86,7 +86,7 @@ Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process 
 | `serde` | **Yes** | `Serialize` / `Deserialize` implementations for keys, nonces, and ciphertexts. |
 | `base64` | **Yes** | Password hashing string helpers (implies `alloc`). |
 | `wincode_0_6` | No | Direct binary serialization via `wincode 0.6` for box types (implies `alloc`). |
-| `simd_backend` | No | Opt-in portable SIMD implementations (requires `nightly`). |
+| `simd_backend` | No | Opt-in portable SIMD implementations (effective only with `nightly`). |
 | `nightly` | No | Nightly toolchain support for `portable_simd` and `Allocator` impls. |
 
 ### `#![no_std]` Support
