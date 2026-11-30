@@ -13,6 +13,10 @@ on:
       - .github/workflows/publish.yml
       - .github/scripts/test-wheel.sh
       - python/**
+      # The wheels compile the root crate.
+      - Cargo.toml
+      - build.rs
+      - src/**
   workflow_dispatch:
 
 concurrency:
@@ -94,15 +98,15 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup stable Rust toolchain
-        uses: brndnmtthws/rust-action-rustup@v1
+        uses: brndnmtthws/rust-action-rustup@913349b802fe843511093e8c2014c94d8168c6b6 # v1.2.0
         with:
           toolchain: stable
           profile: minimal
       - name: Authenticate with crates.io
         id: auth
-        uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish crate if absent
         shell: bash
         run: |
