@@ -73,7 +73,8 @@
 
 use crate::blake2b;
 use crate::classic::crypto_auth_hmac_impl::{
-    HmacHash, HmacState, hmac_final, hmac_init, hmac_keygen, hmac_update,
+    HmacHash, HmacState, hmac_final, hmac_init, hmac_init_in_place, hmac_keygen, hmac_parts,
+    hmac_update,
 };
 use crate::constants::{
     CRYPTO_GENERICHASH_BLAKE2B_PERSONALBYTES, CRYPTO_GENERICHASH_BLAKE2B_SALTBYTES,
@@ -175,9 +176,12 @@ fn validate_hkdf_output_len(
 
 /// Creates an HKDF-SHA-256 pseudorandom key from input keying material.
 pub fn crypto_kdf_hkdf_sha256_extract(prk: &mut HkdfSha256Key, salt: Option<&[u8]>, ikm: &[u8]) {
-    let mut state = crypto_kdf_hkdf_sha256_extract_init(salt);
-    crypto_kdf_hkdf_sha256_extract_update(&mut state, ikm);
-    crypto_kdf_hkdf_sha256_extract_final(state, prk);
+    hkdf_sha256_extract_parts(prk, salt.unwrap_or(&[]), &[ikm]);
+}
+
+/// Multi-part HKDF-SHA-256 extract.
+pub(crate) fn hkdf_sha256_extract_parts(prk: &mut HkdfSha256Key, salt: &[u8], ikm_parts: &[&[u8]]) {
+    hmac_parts::<Sha256, 64, CRYPTO_KDF_HKDF_SHA256_KEYBYTES>(prk, salt, ikm_parts);
 }
 
 /// Initializes incremental HKDF-SHA-256 extract.
@@ -220,9 +224,7 @@ pub fn crypto_kdf_hkdf_sha256_expand(
 
 /// Creates an HKDF-SHA-512 pseudorandom key from input keying material.
 pub fn crypto_kdf_hkdf_sha512_extract(prk: &mut HkdfSha512Key, salt: Option<&[u8]>, ikm: &[u8]) {
-    let mut state = crypto_kdf_hkdf_sha512_extract_init(salt);
-    crypto_kdf_hkdf_sha512_extract_update(&mut state, ikm);
-    crypto_kdf_hkdf_sha512_extract_final(state, prk);
+    hmac_parts::<Sha512, 128, CRYPTO_KDF_HKDF_SHA512_KEYBYTES>(prk, salt.unwrap_or(&[]), &[ikm]);
 }
 
 /// Initializes incremental HKDF-SHA-512 extract.
@@ -277,7 +279,8 @@ where
 
     // The keyed inner/outer states are the same for every block, so derive
     // them once and clone per block instead of rehashing the pads.
-    let keyed = hmac_init::<H, BLOCK_BYTES, OUT_BYTES>(prk);
+    let mut keyed = HmacState::<H, BLOCK_BYTES, OUT_BYTES>::new();
+    hmac_init_in_place(&mut keyed, prk);
     let mut previous = [0u8; OUT_BYTES];
     let mut offset = 0usize;
     for counter in 1..=255u8 {

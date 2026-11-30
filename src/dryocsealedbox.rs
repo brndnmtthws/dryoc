@@ -87,10 +87,7 @@ use crate::classic::crypto_aead_chacha20poly1305_ietf::{
     crypto_aead_chacha20poly1305_ietf_decrypt_detached,
     crypto_aead_chacha20poly1305_ietf_encrypt_detached,
 };
-use crate::classic::crypto_kdf::{
-    crypto_kdf_hkdf_sha256_expand, crypto_kdf_hkdf_sha256_extract_final,
-    crypto_kdf_hkdf_sha256_extract_init, crypto_kdf_hkdf_sha256_extract_update,
-};
+use crate::classic::crypto_kdf::{crypto_kdf_hkdf_sha256_expand, hkdf_sha256_extract_parts};
 use crate::classic::crypto_kem_xwing;
 use crate::constants::{
     CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES, CRYPTO_AEAD_CHACHA20POLY1305_IETF_KEYBYTES,
@@ -176,11 +173,7 @@ type AeadNonce = [u8; CRYPTO_AEAD_CHACHA20POLY1305_IETF_NPUBBYTES];
 
 /// HPKE `LabeledExtract(salt, label, ikm)`, written to `prk`.
 fn labeled_extract(prk: &mut [u8; 32], salt: &[u8], label: &[u8], ikm: &[u8]) {
-    let mut state = crypto_kdf_hkdf_sha256_extract_init(Some(salt));
-    for part in [b"HPKE-v1".as_slice(), SUITE_ID, label, ikm] {
-        crypto_kdf_hkdf_sha256_extract_update(&mut state, part);
-    }
-    crypto_kdf_hkdf_sha256_extract_final(state, prk);
+    hkdf_sha256_extract_parts(prk, salt, &[b"HPKE-v1".as_slice(), SUITE_ID, label, ikm]);
 }
 
 /// HPKE's key-schedule context: the mode byte, `psk_id_hash` and `info_hash`.
@@ -416,6 +409,13 @@ impl<
     /// Returns [`Error::AuthenticationFailed`] if the box was not sealed for
     /// this key pair or was modified, or an error if the X-Wing ciphertext
     /// carries a low-order X25519 point.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the tag is checked, so this can happen even when authentication
+    /// would fail.
     pub fn open<
         Output: ResizableBytes + NewBytes + Zeroize,
         RecipientPublicKey: ByteArray<CRYPTO_KEM_XWING_PUBLICKEYBYTES> + Zeroize,

@@ -437,6 +437,13 @@ macro_rules! impl_aead_algorithm {
             /// length, the output storage has the wrong length, or authentication
             /// fails. Authentication fails when the key, nonce, associated data,
             /// ciphertext, or tag does not match the value used during encryption.
+            ///
+            /// # Panics
+            ///
+            /// Panics if `Output` is locked memory and creating or locking it
+            /// fails. Creating the output and sizing it from the ciphertext
+            /// length happen before the tag is checked, so this can happen
+            /// even when authentication would fail.
             pub fn decrypt<
                 Output: ResizableBytes + NewBytes,
                 Nonce: ByteArray<$npubbytes>,
@@ -508,6 +515,13 @@ macro_rules! impl_aead_algorithm {
             /// fails. Authentication fails when the key, associated data, stored
             /// nonce, ciphertext, or tag does not match the value used during
             /// encryption.
+            ///
+            /// # Panics
+            ///
+            /// Panics if `Output` is locked memory and creating or locking it
+            /// fails. Creating the output and sizing it from the ciphertext
+            /// length happen before the tag is checked, so this can happen
+            /// even when authentication would fail.
             pub fn open<Output: ResizableBytes + NewBytes, SecretKey: ByteArray<$keybytes>>(
                 &self,
                 associated_data: Option<&[u8]>,

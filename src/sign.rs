@@ -110,7 +110,7 @@ use crate::classic::crypto_sign::{
     crypto_sign_seed_keypair_inplace, crypto_sign_update, crypto_sign_verify_detached,
 };
 use crate::classic::crypto_sign_ed25519::{
-    crypto_sign_ed25519_detached, crypto_sign_ed25519ph_final_create,
+    crypto_sign_ed25519_detached_seed, crypto_sign_ed25519ph_final_create_seed, seed_to_public_key,
 };
 use crate::constants::{
     CRYPTO_SIGN_BYTES, CRYPTO_SIGN_PUBLICKEYBYTES, CRYPTO_SIGN_SECRETKEYBYTES,
@@ -189,21 +189,18 @@ pub fn secret_key_to_public_key<
 /// never produced implicitly.
 ///
 /// Slice imports and deserialization reject inconsistent key material. Because
-/// the fields remain publicly mutable, signing re-derives the embedded public
-/// key from the seed rather than trusting the stored public half. The separate
-/// `public_key` field is not used for signing; callers must keep it consistent
-/// with the seed when mutating a keypair.
+/// the fields are publicly mutable, signing uses only the seed half of the
+/// secret key and derives the public key from it rather than trusting the
+/// stored public half. The separate `public_key` field is not used for signing;
+/// callers must keep it consistent with the seed when mutating a keypair.
 ///
 /// # Signing cost
 ///
-/// Each signing operation reconstructs a temporary keypair from the seed,
-/// adding one SHA-512 hash of the 32-byte seed and one fixed-base scalar
-/// multiplication, even for an already-valid keypair. This also applies to
-/// Ed25519ph finalization; it does not rehash the message. The overhead
-/// is independent of message length, but its relative cost depends on the
-/// platform, backend, and message size. No benchmark-based slowdown is claimed.
-/// The temporary seed and keypair are zeroized on drop. Classic signing
-/// retains its existing behavior and cost.
+/// Deriving the public key adds one extra fixed-base scalar multiplication per
+/// [`SigningKeyPair::sign`] and [`Ed25519phSigner::finalize`] call, regardless
+/// of message length; neither the seed nor the message is hashed again. Classic
+/// `crypto_sign*` functions use the public key embedded in the secret key and
+/// skip this step.
 pub struct SigningKeyPair<
     PublicKey: ByteArray<CRYPTO_SIGN_PUBLICKEYBYTES> + Zeroize,
     SecretKey: ByteArray<CRYPTO_SIGN_SECRETKEYBYTES> + Zeroize,
@@ -239,12 +236,9 @@ where
     }
 }
 
-// Both the temporary seed and reconstructed keypair wipe their secret material
-// on drop, including early returns and unwinding.
-fn normalized_keypair(secret_key: &[u8; CRYPTO_SIGN_SECRETKEYBYTES]) -> StackSigningKeyPair {
-    let mut seed = Zeroizing::new([0u8; CRYPTO_SIGN_SEEDBYTES]);
-    seed.copy_from_slice(&secret_key[..CRYPTO_SIGN_SEEDBYTES]);
-    StackSigningKeyPair::from_seed(&*seed)
+/// Borrowed seed prefix.
+fn seed_of(secret_key: &[u8; CRYPTO_SIGN_SECRETKEYBYTES]) -> &[u8; CRYPTO_SIGN_SEEDBYTES] {
+    secret_key.first_chunk().expect("seed prefix")
 }
 
 impl<
@@ -322,8 +316,8 @@ impl<
     /// or separate public key. This checks consistency, not ownership or
     /// origin.
     pub fn validate(&self) -> Result<(), Error> {
-        let normalized = normalized_keypair(self.secret_key.as_array());
-        let expected = normalized.public_key.as_slice();
+        let expected = seed_to_public_key(seed_of(self.secret_key.as_array()));
+        let expected = expected.as_slice();
         if !ct_eq_bytes(
             expected,
             &self.secret_key.as_slice()[CRYPTO_SIGN_SEEDBYTES..],
@@ -555,11 +549,10 @@ impl<
         message: Message,
     ) -> SignedMessage<Signature, Message> {
         let mut signature = Signature::new_byte_array();
-        let secret_key = normalized_keypair(self.secret_key.as_array());
-        crypto_sign_ed25519_detached(
+        crypto_sign_ed25519_detached_seed(
             signature.as_mut_array(),
             message.as_slice(),
-            secret_key.secret_key.as_array(),
+            seed_of(self.secret_key.as_array()),
         );
 
         SignedMessage::<Signature, Message> { signature, message }
@@ -617,11 +610,10 @@ impl Ed25519phSigner {
     ) -> Signature {
         let mut signature = Signature::new_byte_array();
 
-        let secret_key = normalized_keypair(secret_key.as_array());
-        crypto_sign_ed25519ph_final_create(
+        crypto_sign_ed25519ph_final_create_seed(
             self.state.state,
             signature.as_mut_array(),
-            secret_key.secret_key.as_array(),
+            seed_of(secret_key.as_array()),
         );
 
         signature

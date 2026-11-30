@@ -280,6 +280,13 @@ impl<Mac: ByteArray<CRYPTO_SECRETBOX_MACBYTES> + Zeroize, Data: Bytes + Zeroize>
     /// Returns an error if the output storage is shorter than the ciphertext
     /// or authentication fails. Authentication fails when the key, nonce, tag,
     /// or ciphertext does not match the value used during encryption.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the tag is checked, so this can happen even when authentication
+    /// would fail.
     pub fn decrypt<
         Output: ResizableBytes + NewBytes,
         Nonce: ByteArray<CRYPTO_SECRETBOX_NONCEBYTES>,
