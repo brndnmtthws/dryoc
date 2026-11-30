@@ -4,10 +4,18 @@
 //! with a shared secret key. It uses XSalsa20 to encrypt the message and
 //! Poly1305 to detect tampering.
 //!
-//! Use a [`DryocSecretBox`] when all parties already share a secret key. The
-//! key can be generated directly or derived with [`Kdf`](crate::kdf),
-//! [`Session`](crate::kx), or a password-hashing function such as
-//! [`crypto_pwhash`](crate::classic::crypto_pwhash).
+//! Use a [`DryocSecretBox`] when all parties already share a secret key.
+#![cfg_attr(
+    feature = "alloc",
+    doc = "The key can be generated directly or derived with [`Kdf`](crate::kdf), \
+           [`Session`](crate::kx), or a password-hashing function such as \
+           [`PwHash`](crate::pwhash)."
+)]
+#![cfg_attr(
+    not(feature = "alloc"),
+    doc = "The key can be generated directly or derived with [`Kdf`](crate::kdf) or \
+           [`Session`](crate::kx)."
+)]
 //!
 //! Anyone who knows the key can create valid messages. In a group, a secretbox
 //! proves that a member created the message, not which member created it.
@@ -19,10 +27,14 @@
 //! With the `serde` feature,
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
 //! [`serde::Serialize`](https://docs.rs/serde/latest/serde/trait.Serialize.html) are implemented
-//! for [`DryocSecretBox`]. With `wincode_0_6`,
-//! [`wincode::SchemaRead`](https://docs.rs/wincode/0.6/wincode/trait.SchemaRead.html) and
-//! [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) are
-//! implemented for [`VecBox`].
+//! for [`DryocSecretBox`].
+#![cfg_attr(
+    feature = "alloc",
+    doc = "With `wincode_0_6`, \
+           [`wincode::SchemaRead`](https://docs.rs/wincode/0.6/wincode/trait.SchemaRead.html) and \
+           [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) \
+           are implemented for [`VecBox`]."
+)]
 //!
 //! ## Rustaceous API example
 //!
@@ -60,8 +72,10 @@
 //!   for more about secret boxes
 //! * For public-key encryption, see [`DryocBox`](crate::dryocbox)
 //! * For encrypted message streams, see [`DryocStream`](crate::dryocstream)
-//! * See the [`protected`] module for an example that stores keys in protected
-//!   memory
+#![cfg_attr(
+    feature = "protected",
+    doc = "* See the [`protected`] module for an example that stores keys in protected memory"
+)]
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
@@ -142,7 +156,10 @@ pub mod protected {
 #[derive(Zeroize, Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 /// An authenticated secret-key encrypted box, compatible with a libsodium box.
-/// Use with either [`VecBox`] or [`protected::LockedBox`] type aliases.
+#[cfg_attr(
+    feature = "protected",
+    doc = "Use with either [`VecBox`] or [`protected::LockedBox`] type aliases."
+)]
 ///
 /// Refer to [crate::dryocsecretbox] for sample usage.
 pub struct DryocSecretBox<

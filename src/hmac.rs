@@ -14,7 +14,8 @@
 //! * two parties already share the same secret key
 //! * the message can be public, but tampering must be detected
 //!
-//! [`HmacSha512256`] matches libsodium's default [`crypto_auth`](crate::auth)
+//! [`HmacSha512256`] matches libsodium's default
+//! [`crypto_auth`](crate::classic::crypto_auth)
 //! construction. [`HmacSha256`] and [`HmacSha512`] are available for protocol
 //! compatibility when those exact algorithms are required.
 //!

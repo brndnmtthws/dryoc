@@ -19,10 +19,13 @@
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
 //! [`serde::Serialize`](https://docs.rs/serde/latest/serde/trait.Serialize.html) are implemented
 //! for [`AeadBox`] and [`AeadEnvelope`].
-//! If the `wincode_0_6` feature is enabled,
-//! [`wincode::SchemaRead`](https://docs.rs/wincode/0.6/wincode/trait.SchemaRead.html) and
-//! [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) are
-//! implemented for [`VecBox`] and [`VecEnvelope`].
+#![cfg_attr(
+    feature = "alloc",
+    doc = "If the `wincode_0_6` feature is enabled, \
+           [`wincode::SchemaRead`](https://docs.rs/wincode/0.6/wincode/trait.SchemaRead.html) and \
+           [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) \
+           are implemented for [`VecBox`] and [`VecEnvelope`]."
+)]
 //!
 //! ## Rustaceous API example
 //!

@@ -102,8 +102,11 @@
 //!
 //! * See the [libsodium documentation](https://doc.libsodium.org/password_hashing)
 //!   for more about password hashing
-//! * See the [`protected`] module for examples that keep passwords and keys in
-//!   protected memory
+#![cfg_attr(
+    feature = "protected",
+    doc = "* See the [`protected`] module for examples that keep passwords and keys in protected \
+           memory"
+)]
 
 #[cfg(any(feature = "base64", all(doc, not(doctest))))]
 use alloc::string::String;

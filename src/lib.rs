@@ -9,8 +9,7 @@
 //! * **High Performance:** Native SIMD and assembly kernels (AVX-512, AVX2,
 //!   NEON, SVE2) with automatic runtime CPU detection.
 //! * **Post-Quantum Cryptography:** ML-KEM-768 (FIPS 203), X-Wing hybrid
-//!   (ML-KEM
-//!   + X25519), and RFC 9180 HPKE sealed boxes.
+//!   (ML-KEM + X25519), and RFC 9180 HPKE sealed boxes.
 //! * **Type-Safe Rustaceous API:** Strongly-typed fixed-size keys, nonces, and
 //!   containers prevent length and type misuse at compile time.
 //! * **Classic Compatibility:** Drop-in libsodium-compatible functions
@@ -75,8 +74,15 @@
 //! | Key derivation (KDF & HKDF) | [`Kdf`](kdf), [`Hkdf`](hkdf) | [`crypto_kdf`](classic::crypto_kdf) |
 //! | Key exchange | [`Session`](kx) | [`crypto_kx`](classic::crypto_kx) |
 //! | Public-key signatures (Ed25519) | [`SigningKeyPair`](sign) | [`crypto_sign`](classic::crypto_sign) |
-//! | Password hashing (Argon2id) | [`PwHash`](pwhash) | [`crypto_pwhash`](classic::crypto_pwhash) |
-//! | Protected memory | [`protected`] | N/A |
+#![cfg_attr(
+    feature = "alloc",
+    doc = "| Password hashing (Argon2id) | [`PwHash`](pwhash) | \
+           [`crypto_pwhash`](classic::crypto_pwhash) |"
+)]
+#![cfg_attr(
+    feature = "protected",
+    doc = "| Protected memory | [`protected`] | N/A |"
+)]
 //!
 //! ## Cargo Features
 //!

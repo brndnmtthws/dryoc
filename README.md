@@ -58,7 +58,7 @@ Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process 
 | **Poly1305 (1 MiB)** | **4.29x faster** | **3.61x faster** |
 | **XSalsa20-Poly1305 (1 MiB)** | **2.71x faster** | **4.00x faster** |
 | **XSalsa20-Poly1305 (1 KiB)** | **3.27x faster** | **2.60x faster** |
-| **BLAKE2b (694 KiB)** | **1.17x faster** | **1.42x faster** |
+| **BLAKE2b (694 kB)** | **1.17x faster** | **1.42x faster** |
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 
@@ -120,8 +120,3 @@ Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 Licensed under the MIT License. Inspired by and compatible with [libsodium](https://doc.libsodium.org/) and [NaCl](https://nacl.cr.yp.to/).
 
 [^1]: Not actually trademarked.
-
-[^2]: Unsafe code is confined to protected memory, zeroization, the optimized
-SIMD and `asm!` backends, and a few small helpers; the
-[unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html)
-lists every use.

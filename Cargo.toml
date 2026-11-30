@@ -1,10 +1,19 @@
 [package]
 authors = ["Brenden Matthews <brenden@brndn.io>"]
 categories = ["cryptography", "algorithms"]
-description = "Don't Roll Your Own Crypto: pure-Rust, hard to misuse cryptography library"
+description = "Don't Roll Your Own Crypto: fast, type-safe, pure-Rust cryptography with post-quantum support"
 documentation = "https://docs.rs/dryoc"
 edition = "2024"
-exclude = ["/release.py"]
+exclude = [
+  "/.config/",
+  "/.github/",
+  "/AGENTS.md",
+  "/benchmarks/",
+  "/dryoc.png",
+  "/netlify.toml",
+  "/release.py",
+  "/ruff.toml",
+]
 keywords = ["cryptography", "nacl", "libsodium", "curve25519", "crypto_box"]
 license = "MIT"
 name = "dryoc"
