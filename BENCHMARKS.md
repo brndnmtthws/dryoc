@@ -24,6 +24,7 @@ portable-SIMD BLAKE2b row, which needs native to lead) with no build flags:
 | Argon2id, `t=2 m=1 MiB` | `6,396 MB/s` | `5,813 MB/s` | `1.10x faster` |
 | BLAKE2b, 694,200 B (portable SIMD) | `486,884 ns` | `611,619 ns` | `1.26x faster` |
 | BLAKE2b, 694,200 B (default) | `523,856 ns` | `611,391 ns` | `1.17x faster` |
+
 On the Neoverse V3 (below: `-Ctarget-cpu=native`, pinned to one core, median
 of three runs), dryoc leads on every default-backend row, including the
 64-byte ones, and the no-flags build is within 2.4% on each of those rows.

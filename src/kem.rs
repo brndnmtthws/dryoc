@@ -31,12 +31,12 @@
 //!     .expect("decapsulation failed");
 //! assert_eq!(sender_secret, recipient_secret);
 //! ```
-//!
-//! # Protected memory
-//!
-//! Every function is generic over its key, ciphertext and secret types, so
-//! secret keys and shared secrets can live in locked memory; see
-//! [`protected`] (with the `protected` feature).
+#![cfg_attr(
+    feature = "protected",
+    doc = "# Protected memory\n\nEvery function is generic over its key, ciphertext and secret \
+           types, so secret keys and shared secrets can live in locked memory; see [`protected`] \
+           (with the `protected` feature)."
+)]
 
 /// Generates one algorithm's typed API from its Classic functions.
 macro_rules! kem_api {

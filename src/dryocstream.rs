@@ -13,10 +13,18 @@
 //! message is pulled. Removing the end of a stream cannot be detected
 //! automatically: the sender must use [`Tag::Final`], and the application must
 //! reject a stream that ends without that tag.
-//!
-//! The shared key can be generated directly or derived with
-//! [`Kdf`](crate::kdf), [`Session`](crate::kx), or a password-hashing function
-//! such as [`crypto_pwhash`](crate::classic::crypto_pwhash).
+#![doc = ""]
+#![cfg_attr(
+    feature = "alloc",
+    doc = "The shared key can be generated directly or derived with [`Kdf`](crate::kdf), \
+           [`Session`](crate::kx), or a password-hashing function such as \
+           [`PwHash`](crate::pwhash)."
+)]
+#![cfg_attr(
+    not(feature = "alloc"),
+    doc = "The shared key can be generated directly or derived with [`Kdf`](crate::kdf) or \
+           [`Session`](crate::kx)."
+)]
 //!
 //! [`DryocStream::init_push`] generates a public header for each stream. Send
 //! the header to the receiving side before the ciphertexts. Never reuse the
@@ -75,8 +83,10 @@
 //! * For public-key encryption, see [`DryocBox`](crate::dryocbox)
 //! * For individual messages encrypted with a shared key, see
 //!   [`DryocSecretBox`](crate::dryocsecretbox)
-//! * See the [`protected`] module for an example that stores keys in protected
-//!   memory
+#![cfg_attr(
+    feature = "protected",
+    doc = "* See the [`protected`] module for an example that stores keys in protected memory"
+)]
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;

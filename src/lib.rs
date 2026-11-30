@@ -7,10 +7,10 @@
 //! ## Highlights
 //!
 //! * **High Performance:** Native SIMD and assembly kernels (AVX-512, AVX2,
-//!   NEON, SVE2) with automatic runtime CPU detection.
+//!   NEON, SVE2), using runtime CPU detection with `std` and compile-time
+//!   target features without it.
 //! * **Post-Quantum Cryptography:** ML-KEM-768 (FIPS 203), X-Wing hybrid
-//!   (ML-KEM
-//!   + X25519), and RFC 9180 HPKE sealed boxes.
+//!   (ML-KEM + X25519), and RFC 9180 HPKE sealed boxes.
 //! * **Type-Safe Rustaceous API:** Strongly-typed fixed-size keys, nonces, and
 //!   containers prevent length and type misuse at compile time.
 //! * **Classic Compatibility:** Drop-in libsodium-compatible functions
@@ -18,9 +18,10 @@
 //! * **Hardened Memory:** Protected memory allocations (page-aligned, locked,
 //!   guard pages) on Unix and Windows, plus automatic secret zeroization via
 //!   [`zeroize`](https://crates.io/crates/zeroize).
-//! * **Flexible & `#![no_std]`:** Fully functional without `std` or `alloc`
-//!   using fixed-size stack arrays; opt-in `alloc`, `serde`, and `wincode`
-//!   support.
+//! * **Flexible & `#![no_std]`:** Core APIs work without `std` or `alloc` using
+//!   fixed-size arrays and caller-provided slices. `alloc` (required for
+//!   `pwhash` and `Vec`-returning APIs) and `serde` are enabled by default;
+//!   `wincode_0_6` is opt-in.
 //!
 //! Requires Rust 1.89 or newer (Rust 2024 edition).
 //!
@@ -75,8 +76,15 @@
 //! | Key derivation (KDF & HKDF) | [`Kdf`](kdf), [`Hkdf`](hkdf) | [`crypto_kdf`](classic::crypto_kdf) |
 //! | Key exchange | [`Session`](kx) | [`crypto_kx`](classic::crypto_kx) |
 //! | Public-key signatures (Ed25519) | [`SigningKeyPair`](sign) | [`crypto_sign`](classic::crypto_sign) |
-//! | Password hashing (Argon2id) | [`PwHash`](pwhash) | [`crypto_pwhash`](classic::crypto_pwhash) |
-//! | Protected memory | [`protected`] | N/A |
+#![cfg_attr(
+    feature = "alloc",
+    doc = "| Password hashing (Argon2id) | [`PwHash`](pwhash) | \
+           [`crypto_pwhash`](classic::crypto_pwhash) |"
+)]
+#![cfg_attr(
+    feature = "protected",
+    doc = "| Protected memory | [`protected`] | N/A |"
+)]
 //!
 //! ## Cargo Features
 //!
@@ -87,16 +95,18 @@
 //! | `protected` | Yes | Page-aligned, locked memory allocations on Unix/Windows. |
 //! | `base64` | Yes | Password-hash string formatting helpers. |
 //! | `serde` | Yes | Serde serialization support for keys, nonces, and containers. |
-//! | `wincode_0_6` | No | Direct binary serialization via `wincode 0.6`. |
-//! | `simd_backend` | No | Portable SIMD implementation (requires `nightly`). |
+//! | `wincode_0_6` | No | `wincode` 0.6 `SchemaRead`/`SchemaWrite` impls for the `Vec`-backed `DryocBox`, `DryocSecretBox`, and `DryocAead` box and envelope types. |
+//! | `simd_backend` | No | Portable-SIMD backends (effective only with `nightly`). BLAKE2b always uses portable SIMD, replacing its native kernels; Argon2 uses it only when no AVX2/AVX-512 or SVE2 kernel is selected; Poly1305 and XSalsa20 keep their native kernels on x86-64, little-endian AArch64 (outside Miri), and wasm `simd128`. |
 //! | `nightly` | No | Nightly compiler features (`portable_simd`, `Allocator` impls). |
 //!
 //! ## Security Notes
 //!
 //! `dryoc` has not undergone a third-party security audit. Defect surface is
 //! minimized through type safety, comprehensive compatibility test suites, and
-//! minimal `unsafe` usage confined to SIMD/assembly kernels and protected
-//! memory. See [`unsafe_code`] for the full unsafe code inventory.
+//! minimal `unsafe`. Most `unsafe` code is in SIMD/assembly kernels and
+//! protected memory, plus a few small helpers (wincode schemas, the BLAKE2b
+//! parameter-block view, and word-wise zeroization). See [`unsafe_code`] for
+//! every use.
 //!
 //! [^1]: Not actually trademarked.
 #![no_std]

@@ -58,7 +58,7 @@ Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process 
 | **Poly1305 (1 MiB)** | **4.29x faster** | **3.61x faster** |
 | **XSalsa20-Poly1305 (1 MiB)** | **2.71x faster** | **4.00x faster** |
 | **XSalsa20-Poly1305 (1 KiB)** | **3.27x faster** | **2.60x faster** |
-| **BLAKE2b (694 KiB)** | **1.17x faster** | **1.42x faster** |
+| **BLAKE2b (694 kB)** | **1.17x faster** | **1.42x faster** |
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 
@@ -86,7 +86,7 @@ Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process 
 | `serde` | **Yes** | `Serialize` / `Deserialize` implementations for keys, nonces, and ciphertexts. |
 | `base64` | **Yes** | Password hashing string helpers (implies `alloc`). |
 | `wincode_0_6` | No | Direct binary serialization via `wincode 0.6` for box types (implies `alloc`). |
-| `simd_backend` | No | Opt-in portable SIMD implementations (requires `nightly`). |
+| `simd_backend` | No | Opt-in portable SIMD implementations (effective only with `nightly`). |
 | `nightly` | No | Nightly toolchain support for `portable_simd` and `Allocator` impls. |
 
 ### `#![no_std]` Support
@@ -111,7 +111,9 @@ Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 
 ## Security & Unsafe Code
 
-`dryoc` minimizes `unsafe` code, confining it to OS protected memory calls, zeroization, and vectorized SIMD/assembly kernels. Full details are documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
+`dryoc` has not undergone a third-party security audit.
+
+`dryoc` minimizes `unsafe` code: most of it is in OS protected-memory calls, zeroization, and vectorized SIMD/assembly kernels, plus a few small helpers. Every use is documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
 
 ---
 
@@ -120,8 +122,3 @@ Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 Licensed under the MIT License. Inspired by and compatible with [libsodium](https://doc.libsodium.org/) and [NaCl](https://nacl.cr.yp.to/).
 
 [^1]: Not actually trademarked.
-
-[^2]: Unsafe code is confined to protected memory, zeroization, the optimized
-SIMD and `asm!` backends, and a few small helpers; the
-[unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html)
-lists every use.

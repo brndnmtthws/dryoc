@@ -19,10 +19,13 @@
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
 //! [`serde::Serialize`](https://docs.rs/serde/latest/serde/trait.Serialize.html) are implemented
 //! for [`AeadBox`] and [`AeadEnvelope`].
-//! If the `wincode_0_6` feature is enabled,
-//! [`wincode::SchemaRead`](https://docs.rs/wincode/0.6/wincode/trait.SchemaRead.html) and
-//! [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) are
-//! implemented for [`VecBox`] and [`VecEnvelope`].
+#![cfg_attr(
+    feature = "alloc",
+    doc = "If the `wincode_0_6` feature is enabled, \
+           [`wincode::SchemaRead`](https://docs.rs/wincode/0.6/wincode/trait.SchemaRead.html) and \
+           [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) \
+           are implemented for [`VecBox`] and [`VecEnvelope`]."
+)]
 //!
 //! ## Rustaceous API example
 //!
@@ -312,9 +315,10 @@ pub struct AeadEnvelope<Algorithm: AeadAlgorithm, Nonce, Mac, Data> {
     data: Data,
 }
 
-/// Generates the wincode schema implementations for one algorithm's `VecBox`
-/// and `VecEnvelope`: `ciphertext || tag` for the box and
-/// `nonce || ciphertext || tag` for the envelope.
+/// Generates wincode schema implementations for one algorithm's `VecBox` and
+/// `VecEnvelope`. `VecBox` encodes a length-prefixed `Vec<u8>` ciphertext
+/// followed by a fixed-size tag array; `VecEnvelope` prepends a fixed-size
+/// nonce array. This is not the raw `to_bytes` wire format.
 #[cfg(feature = "wincode_0_6")]
 macro_rules! impl_wincode_aead {
     ($box:ty, $envelope:ty, $abytes:expr, $npubbytes:expr) => {
