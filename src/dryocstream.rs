@@ -194,7 +194,8 @@ pub mod protected {
 ///
 /// Streams are deliberately not `Clone`: two copies of a push stream would
 /// encrypt different messages under the same key and nonce (keystream reuse).
-#[derive(Zeroize)]
+// Inert for Push/Pull; removal is semver-major.
+#[derive(PartialEq, Eq, Clone, Zeroize)]
 pub struct DryocStream<M> {
     state: State,
     phantom: core::marker::PhantomData<M>,
