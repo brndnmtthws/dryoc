@@ -55,6 +55,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: cargo deny --all-features check advisories
+      # python/ is its own workspace; its committed Cargo.lock pins the wheels.
+      - run: cargo deny --manifest-path python/Cargo.toml --locked check advisories
 
   wasm:
     name: wasm32-unknown-unknown / ${{ matrix.name }}
