@@ -491,6 +491,13 @@ impl<
     /// an unacceptable low-order key, the output storage has the wrong length,
     /// or authentication fails. Authentication fails for a wrong key, nonce,
     /// tag, or ciphertext.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the tag is checked, so this can happen even when authentication
+    /// would fail.
     pub fn decrypt<
         Output: ResizableBytes + NewBytes,
         Nonce: ByteArray<CRYPTO_BOX_NONCEBYTES>,
@@ -527,6 +534,13 @@ impl<
     /// Returns an error if the ciphertext is too long, the output storage has
     /// the wrong length, or authentication fails because the precomputed key,
     /// nonce, tag, or ciphertext does not match.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the tag is checked, so this can happen even when authentication
+    /// would fail.
     pub fn precalc_decrypt<
         Output: ResizableBytes + NewBytes,
         Nonce: ByteArray<CRYPTO_BOX_NONCEBYTES>,
@@ -561,6 +575,13 @@ impl<
     /// output storage has the wrong length, or authentication fails.
     /// Authentication fails for the wrong recipient key pair or modified box
     /// data.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the tag is checked, so this can happen even when authentication
+    /// would fail.
     pub fn open<
         Output: ResizableBytes + NewBytes + Zeroize,
         RecipientPublicKey: ByteArray<CRYPTO_BOX_PUBLICKEYBYTES> + Zeroize,

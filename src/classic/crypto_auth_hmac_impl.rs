@@ -122,7 +122,8 @@ where
     // The returned state is copied out of this frame, whose local the
     // compression functions wrote through; that one moved-from copy is left
     // behind, as wiping it (dropping a swapped-in fresh state) costs 15-20%
-    // of an init. The one-shot `hmac` initializes its state in place.
+    // of an init. The one-shot `hmac`, `hmac_parts` (HKDF and HPKE extract),
+    // and HKDF expand initialize their states in place.
     let mut state = HmacState::new();
     hmac_init_in_place(&mut state, key);
     state

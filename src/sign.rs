@@ -196,14 +196,13 @@ pub fn secret_key_to_public_key<
 ///
 /// # Signing cost
 ///
-/// Each signing operation reconstructs a temporary keypair from the seed,
-/// adding one SHA-512 hash of the 32-byte seed and one fixed-base scalar
-/// multiplication, even for an already-valid keypair. This also applies to
-/// Ed25519ph finalization; it does not rehash the message. The overhead
-/// is independent of message length, but its relative cost depends on the
-/// platform, backend, and message size. No benchmark-based slowdown is claimed.
-/// The temporary seed and keypair are zeroized on drop. Classic signing
-/// retains its existing behavior and cost.
+/// Signing uses only the seed half of the secret key and re-derives the
+/// public half, adding one fixed-base scalar multiplication per signature,
+/// even for an already-valid keypair. Ed25519ph finalization does the same
+/// and does not rehash the message. The overhead is independent of message
+/// length; its relative cost depends on the platform, backend, and message
+/// size. No benchmark-based slowdown is claimed. Classic signing uses the
+/// embedded public key and keeps its existing cost.
 pub struct SigningKeyPair<
     PublicKey: ByteArray<CRYPTO_SIGN_PUBLICKEYBYTES> + Zeroize,
     SecretKey: ByteArray<CRYPTO_SIGN_SECRETKEYBYTES> + Zeroize,

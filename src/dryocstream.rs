@@ -191,6 +191,9 @@ pub mod protected {
 }
 
 /// Secret-key authenticated encrypted streams
+///
+/// Streams are deliberately not `Clone`: two copies of a push stream would
+/// encrypt different messages under the same key and nonce (keystream reuse).
 #[derive(Zeroize)]
 pub struct DryocStream<M> {
     state: State,
@@ -322,6 +325,13 @@ impl DryocStream<Pull> {
     /// data, modified ciphertext, or messages processed out of order.
     /// An authenticated tag byte that is not one of the four [`Tag`] values is
     /// also rejected without advancing the stream.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the message is authenticated, so this can happen even when
+    /// authentication would fail.
     pub fn pull<Output: NewBytes + ResizableBytes, Input: Bytes + ?Sized>(
         &mut self,
         ciphertext: &Input,

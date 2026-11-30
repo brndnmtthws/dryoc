@@ -409,6 +409,13 @@ impl<
     /// Returns [`Error::AuthenticationFailed`] if the box was not sealed for
     /// this key pair or was modified, or an error if the X-Wing ciphertext
     /// carries a low-order X25519 point.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `Output` is locked memory and creating or locking it fails.
+    /// Creating the output and sizing it from the ciphertext length happen
+    /// before the tag is checked, so this can happen even when authentication
+    /// would fail.
     pub fn open<
         Output: ResizableBytes + NewBytes + Zeroize,
         RecipientPublicKey: ByteArray<CRYPTO_KEM_XWING_PUBLICKEYBYTES> + Zeroize,
