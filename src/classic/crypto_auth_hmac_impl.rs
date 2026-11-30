@@ -105,7 +105,7 @@ impl<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize> HmacState<H, BLOCK_BYT
 where
     H: HmacHash<OUT_BYTES>,
 {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             octx: H::new(),
             ictx: H::new(),
@@ -130,7 +130,7 @@ where
 
 /// [`hmac_init`] into a fresh state the caller owns, so the key-pad states
 /// are compressed where they will stay.
-fn hmac_init_in_place<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
+pub(crate) fn hmac_init_in_place<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
     state: &mut HmacState<H, BLOCK_BYTES, OUT_BYTES>,
     key: &[u8],
 ) where
@@ -209,6 +209,22 @@ pub(crate) fn hmac<H, const KEY_BYTES: usize, const BLOCK_BYTES: usize, const OU
     let mut state = HmacState::<H, BLOCK_BYTES, OUT_BYTES>::new();
     hmac_init_in_place(&mut state, key);
     hmac_update(&mut state, message);
+    hmac_final_in_place(&mut state, mac);
+}
+
+/// Multi-part [`hmac`].
+pub(crate) fn hmac_parts<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
+    mac: &mut [u8; OUT_BYTES],
+    key: &[u8],
+    parts: &[&[u8]],
+) where
+    H: HmacHash<OUT_BYTES>,
+{
+    let mut state = HmacState::<H, BLOCK_BYTES, OUT_BYTES>::new();
+    hmac_init_in_place(&mut state, key);
+    for part in parts {
+        hmac_update(&mut state, part);
+    }
     hmac_final_in_place(&mut state, mac);
 }
 
