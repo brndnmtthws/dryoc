@@ -565,6 +565,22 @@ macro_rules! sve2_double_round_with {
     };
 }
 
+// LLVM cannot compute Windows ARM64 unwind ranges across inline alignment
+// padding.
+#[cfg(target_os = "windows")]
+macro_rules! align_rounds {
+    () => {
+        ""
+    };
+}
+
+#[cfg(not(target_os = "windows"))]
+macro_rules! align_rounds {
+    () => {
+        ".p2align 6\n"
+    };
+}
+
 /// All ten double rounds as two passes of a loop over five, with the pass
 /// counter in the asm operand `n` (set to 2). Fully unrolled, the rounds
 /// were about 5 KiB of straight-line code, and with the stitched kernel's
@@ -572,12 +588,12 @@ macro_rules! sve2_double_round_with {
 /// instruction cache under some link layouts (L1i misses 0.24M against
 /// 1.4M, 2% of `crypto_secretstream_xchacha20poly1305_push` at 1 KiB); the
 /// loop measured no slower on bulk ChaCha20-Poly1305. The loop head is
-/// aligned, since the rounds' throughput varies by a few percent with how
-/// unrelated code shifts them against fetch boundaries.
+/// aligned outside Windows, since the rounds' throughput varies by a few
+/// percent with how unrelated code shifts them against fetch boundaries.
 macro_rules! sve2_double_rounds {
     () => {
         concat!(
-            ".p2align 6\n",
+            align_rounds!(),
             "2:\n",
             sve2_double_round!(),
             sve2_double_round!(),
@@ -676,7 +692,7 @@ fn xor_chunk_sve2(
 macro_rules! sve2_poly_double_rounds {
     () => {
         concat!(
-            ".p2align 6\n",
+            align_rounds!(),
             sve2_double_round_with!(
                 crate::poly1305::poly_block!("a"),
                 crate::poly1305::poly_block!("b"),
@@ -872,7 +888,7 @@ macro_rules! scalar_double_round {
 macro_rules! sve2_scalar_double_rounds {
     () => {
         concat!(
-            ".p2align 6\n",
+            align_rounds!(),
             sve2_double_round!(),
             scalar_double_round!(),
             sve2_double_round!(),
@@ -1024,7 +1040,7 @@ macro_rules! sve2_double_round_set {
 macro_rules! sve2_double_rounds_set {
     () => {
         concat!(
-            ".p2align 6\n",
+            align_rounds!(),
             "2:\n",
             sve2_double_round_set!(),
             sve2_double_round_set!(),

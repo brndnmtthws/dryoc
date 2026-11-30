@@ -915,12 +915,13 @@ fn mul_base_impl(scalar: &[u8; 32]) -> Point {
     // out of line at opt-level `z`, only get `&mut` to the storage they
     // wipe.
     //
-    // On AArch64 each loop body starts on a 64-byte boundary: with the
-    // head wherever unrelated code left it, this function measured up to
+    // On non-Windows AArch64 each loop body starts on a 64-byte boundary: with
+    // the head wherever unrelated code left it, this function measured up to
     // 12% slower on Neoverse V3 (more backend stalls, same instructions).
     macro_rules! align_body {
         () => {
-            #[cfg(all(target_arch = "aarch64", not(miri)))]
+            // Windows ARM64 unwind ranges must have a length LLVM can compute.
+            #[cfg(all(target_arch = "aarch64", not(target_os = "windows"), not(miri)))]
             // SAFETY: an assembler alignment directive: it emits only `nop`
             // padding, reads and writes no register, memory or flag.
             unsafe {
