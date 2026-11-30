@@ -191,7 +191,7 @@ pub mod protected {
 }
 
 /// Secret-key authenticated encrypted streams
-#[derive(PartialEq, Eq, Clone, Zeroize)]
+#[derive(Zeroize)]
 pub struct DryocStream<M> {
     state: State,
     phantom: core::marker::PhantomData<M>,
@@ -377,6 +377,9 @@ impl DryocStream<Pull> {
 mod validation_tests {
     use super::*;
     use crate::constants::CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES;
+
+    static_assertions::assert_not_impl_any!(DryocStream<Push>: Clone, PartialEq);
+    static_assertions::assert_not_impl_any!(DryocStream<Pull>: Clone, PartialEq);
 
     /// Key and header of the [`TAG_KAT`] stream.
     pub(super) const TAG_KAT_KEY: [u8; 32] = *b"dryoc secretstream tag kat key!!";
