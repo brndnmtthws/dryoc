@@ -12,22 +12,16 @@
 //! ```
 //! # #[cfg(feature = "alloc")]
 //! # {
-//! use base64::Engine as _;
-//! use base64::engine::general_purpose;
 //! use dryoc::kdf::*;
+//! use dryoc::types::*;
 //!
-//! // Generate a random main key with the default stack-allocated type.
-//! let key = StackKdf::generate();
-//! let subkey_id = 0;
+//! // Use a random main key and a fixed 8-byte application context (not random).
+//! let key = StackKdf::from_parts(Key::generate(), Context::from(b"Examples"));
 //!
-//! let subkey = key
-//!     .derive_subkey_to_vec(subkey_id, 32)
-//!     .expect("derive failed");
-//! println!(
-//!     "Subkey {}: {}",
-//!     subkey_id,
-//!     general_purpose::STANDARD.encode(&subkey)
-//! );
+//! // Derive independent subkeys from the same key and context with distinct IDs.
+//! let encryption_key = key.derive_subkey_to_vec(1, 32).expect("derive failed");
+//! let mac_key = key.derive_subkey_to_vec(2, 32).expect("derive failed");
+//! assert_ne!(encryption_key, mac_key);
 //! # }
 //! ```
 //!

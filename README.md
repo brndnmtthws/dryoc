@@ -111,7 +111,9 @@ Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 
 ## Security & Unsafe Code
 
-`dryoc` minimizes `unsafe` code, confining it to OS protected memory calls, zeroization, and vectorized SIMD/assembly kernels. Full details are documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
+`dryoc` has not undergone a third-party security audit.
+
+`dryoc` minimizes `unsafe` code: most of it is in OS protected-memory calls, zeroization, and vectorized SIMD/assembly kernels, plus a few small helpers. Every use is documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
 
 ---
 
