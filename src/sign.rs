@@ -189,20 +189,18 @@ pub fn secret_key_to_public_key<
 /// never produced implicitly.
 ///
 /// Slice imports and deserialization reject inconsistent key material. Because
-/// the fields remain publicly mutable, signing re-derives the embedded public
-/// key from the seed rather than trusting the stored public half. The separate
-/// `public_key` field is not used for signing; callers must keep it consistent
-/// with the seed when mutating a keypair.
+/// the fields are publicly mutable, signing uses only the seed half of the
+/// secret key and derives the public key from it rather than trusting the
+/// stored public half. The separate `public_key` field is not used for signing;
+/// callers must keep it consistent with the seed when mutating a keypair.
 ///
 /// # Signing cost
 ///
-/// Signing uses only the seed half of the secret key and re-derives the
-/// public half, adding one fixed-base scalar multiplication per signature,
-/// even for an already-valid keypair. Ed25519ph finalization does the same
-/// and does not rehash the message. The overhead is independent of message
-/// length; its relative cost depends on the platform, backend, and message
-/// size. No benchmark-based slowdown is claimed. Classic signing uses the
-/// embedded public key and keeps its existing cost.
+/// Deriving the public key adds one extra fixed-base scalar multiplication per
+/// [`SigningKeyPair::sign`] and [`Ed25519phSigner::finalize`] call, regardless
+/// of message length; neither the seed nor the message is hashed again. Classic
+/// `crypto_sign*` functions use the public key embedded in the secret key and
+/// skip this step.
 pub struct SigningKeyPair<
     PublicKey: ByteArray<CRYPTO_SIGN_PUBLICKEYBYTES> + Zeroize,
     SecretKey: ByteArray<CRYPTO_SIGN_SECRETKEYBYTES> + Zeroize,
