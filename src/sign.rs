@@ -110,7 +110,7 @@ use crate::classic::crypto_sign::{
     crypto_sign_seed_keypair_inplace, crypto_sign_update, crypto_sign_verify_detached,
 };
 use crate::classic::crypto_sign_ed25519::{
-    crypto_sign_ed25519_detached, crypto_sign_ed25519ph_final_create,
+    crypto_sign_ed25519_detached_seed, crypto_sign_ed25519ph_final_create_seed, seed_to_public_key,
 };
 use crate::constants::{
     CRYPTO_SIGN_BYTES, CRYPTO_SIGN_PUBLICKEYBYTES, CRYPTO_SIGN_SECRETKEYBYTES,
@@ -239,12 +239,9 @@ where
     }
 }
 
-// Both the temporary seed and reconstructed keypair wipe their secret material
-// on drop, including early returns and unwinding.
-fn normalized_keypair(secret_key: &[u8; CRYPTO_SIGN_SECRETKEYBYTES]) -> StackSigningKeyPair {
-    let mut seed = Zeroizing::new([0u8; CRYPTO_SIGN_SEEDBYTES]);
-    seed.copy_from_slice(&secret_key[..CRYPTO_SIGN_SEEDBYTES]);
-    StackSigningKeyPair::from_seed(&*seed)
+/// Borrowed seed prefix.
+fn seed_of(secret_key: &[u8; CRYPTO_SIGN_SECRETKEYBYTES]) -> &[u8; CRYPTO_SIGN_SEEDBYTES] {
+    secret_key.first_chunk().expect("seed prefix")
 }
 
 impl<
@@ -322,8 +319,8 @@ impl<
     /// or separate public key. This checks consistency, not ownership or
     /// origin.
     pub fn validate(&self) -> Result<(), Error> {
-        let normalized = normalized_keypair(self.secret_key.as_array());
-        let expected = normalized.public_key.as_slice();
+        let expected = seed_to_public_key(seed_of(self.secret_key.as_array()));
+        let expected = expected.as_slice();
         if !ct_eq_bytes(
             expected,
             &self.secret_key.as_slice()[CRYPTO_SIGN_SEEDBYTES..],
@@ -555,11 +552,10 @@ impl<
         message: Message,
     ) -> SignedMessage<Signature, Message> {
         let mut signature = Signature::new_byte_array();
-        let secret_key = normalized_keypair(self.secret_key.as_array());
-        crypto_sign_ed25519_detached(
+        crypto_sign_ed25519_detached_seed(
             signature.as_mut_array(),
             message.as_slice(),
-            secret_key.secret_key.as_array(),
+            seed_of(self.secret_key.as_array()),
         );
 
         SignedMessage::<Signature, Message> { signature, message }
@@ -617,11 +613,10 @@ impl Ed25519phSigner {
     ) -> Signature {
         let mut signature = Signature::new_byte_array();
 
-        let secret_key = normalized_keypair(secret_key.as_array());
-        crypto_sign_ed25519ph_final_create(
+        crypto_sign_ed25519ph_final_create_seed(
             self.state.state,
             signature.as_mut_array(),
-            secret_key.secret_key.as_array(),
+            seed_of(secret_key.as_array()),
         );
 
         signature

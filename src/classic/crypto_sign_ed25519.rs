@@ -68,18 +68,29 @@ pub(crate) fn crypto_sign_ed25519_seed_keypair_inplace(
     secret_key: &mut SecretKey,
     seed: &[u8; CRYPTO_SIGN_ED25519_SEEDBYTES],
 ) {
-    let mut hash: [u8; CRYPTO_HASH_SHA512_BYTES] = Sha512::compute(seed);
-
-    let mut clamped = clamp_hash(&mut hash);
-    let mut point = mul_base(&clamped);
-    let pk = point.compress();
-    zeroize_bytes(&mut clamped);
-    point.zeroize();
+    let pk = seed_to_public_key(seed);
 
     secret_key[..CRYPTO_SIGN_ED25519_SEEDBYTES].copy_from_slice(seed);
     secret_key[CRYPTO_SIGN_ED25519_SEEDBYTES..].copy_from_slice(&pk);
 
     public_key.copy_from_slice(&pk);
+}
+
+/// Public key of `seed`.
+pub(crate) fn seed_to_public_key(seed: &[u8; CRYPTO_SIGN_ED25519_SEEDBYTES]) -> PublicKey {
+    let mut hash: [u8; CRYPTO_HASH_SHA512_BYTES] = Sha512::compute(seed);
+    let mut clamped = clamp_hash(&mut hash);
+    let pk = public_key_from_clamped(&clamped);
+    zeroize_bytes(&mut clamped);
+    pk
+}
+
+/// `[clamped]B`, compressed.
+fn public_key_from_clamped(clamped: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES]) -> PublicKey {
+    let mut point = mul_base(clamped);
+    let pk = point.compress();
+    point.zeroize();
+    pk
 }
 
 /// Generates an Ed25519 keypair from `seed` which can be used for signing
@@ -206,17 +217,38 @@ pub(crate) fn crypto_sign_ed25519_detached(
     message: &[u8],
     secret_key: &SecretKey,
 ) {
-    crypto_sign_ed25519_detached_impl(signature, message, secret_key, false)
+    let (seed, public_key) = split_secret_key(secret_key);
+    crypto_sign_ed25519_detached_impl(signature, message, seed, Some(public_key), false)
 }
 
+/// Signs from `seed` alone.
+pub(crate) fn crypto_sign_ed25519_detached_seed(
+    signature: &mut Signature,
+    message: &[u8],
+    seed: &[u8; CRYPTO_SIGN_ED25519_SEEDBYTES],
+) {
+    crypto_sign_ed25519_detached_impl(signature, message, seed, None, false)
+}
+
+/// Splits `(seed, public_key)`.
+fn split_secret_key(secret_key: &SecretKey) -> (&[u8; CRYPTO_SIGN_ED25519_SEEDBYTES], &PublicKey) {
+    let (seed, public_key) = secret_key.split_at(CRYPTO_SIGN_ED25519_SEEDBYTES);
+    (
+        seed.try_into().expect("32-byte seed"),
+        public_key.try_into().expect("32-byte public key"),
+    )
+}
+
+/// `None` derives the public key.
 #[inline]
 fn crypto_sign_ed25519_detached_impl(
     signature: &mut Signature,
     message: &[u8],
-    secret_key: &SecretKey,
+    seed: &[u8; CRYPTO_SIGN_ED25519_SEEDBYTES],
+    public_key: Option<&PublicKey>,
     prehashed: bool,
 ) {
-    let mut az: [u8; CRYPTO_HASH_SHA512_BYTES] = Sha512::compute(&secret_key[..32]);
+    let mut az: [u8; CRYPTO_HASH_SHA512_BYTES] = Sha512::compute(seed);
 
     let mut hasher = Sha512::new();
     if prehashed {
@@ -226,7 +258,11 @@ fn crypto_sign_ed25519_detached_impl(
     hasher.update(message);
     let mut nonce: [u8; CRYPTO_HASH_SHA512_BYTES] = hasher.finalize();
 
-    signature[32..].copy_from_slice(&secret_key[32..]);
+    let mut clamped = clamp_hash(&mut az);
+    match public_key {
+        Some(public_key) => signature[32..].copy_from_slice(public_key),
+        None => signature[32..].copy_from_slice(&public_key_from_clamped(&clamped)),
+    }
 
     let mut r = Scalar::from_bytes_mod_order_wide(&nonce);
     let mut r_bytes = r.to_bytes();
@@ -246,7 +282,6 @@ fn crypto_sign_ed25519_detached_impl(
     let mut hram: [u8; CRYPTO_HASH_SHA512_BYTES] = hasher.finalize();
 
     let mut k = Scalar::from_bytes_mod_order_wide(&hram);
-    let mut clamped = clamp_hash(&mut az);
     let mut signing_scalar = Scalar::from_bytes_mod_order(clamped);
     zeroize_bytes(&mut clamped);
     let mut sig = (k * signing_scalar) + r;
@@ -367,8 +402,27 @@ pub(crate) fn crypto_sign_ed25519ph_final_create(
     signature: &mut Signature,
     secret_key: &SecretKey,
 ) {
+    let (seed, public_key) = split_secret_key(secret_key);
+    ph_final_create(state, signature, seed, Some(public_key));
+}
+
+/// Ed25519ph from `seed` alone.
+pub(crate) fn crypto_sign_ed25519ph_final_create_seed(
+    state: Ed25519SignerState,
+    signature: &mut Signature,
+    seed: &[u8; CRYPTO_SIGN_ED25519_SEEDBYTES],
+) {
+    ph_final_create(state, signature, seed, None);
+}
+
+fn ph_final_create(
+    state: Ed25519SignerState,
+    signature: &mut Signature,
+    seed: &[u8; CRYPTO_SIGN_ED25519_SEEDBYTES],
+    public_key: Option<&PublicKey>,
+) {
     let mut hash: [u8; CRYPTO_HASH_SHA512_BYTES] = state.hasher.finalize();
-    crypto_sign_ed25519_detached_impl(signature, &hash, secret_key, true);
+    crypto_sign_ed25519_detached_impl(signature, &hash, seed, public_key, true);
     hash.zeroize();
 }
 
