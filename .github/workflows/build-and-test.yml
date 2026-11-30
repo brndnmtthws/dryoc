@@ -232,12 +232,15 @@ jobs:
         with:
           toolchain: 1.89.0
           profile: minimal
+          targets: aarch64-pc-windows-msvc
       - uses: jdx/mr-boxington-action@v1
         with:
           cache-generation: msrv
       - run: mbx check --all-targets --features wincode_0_6
       - run: mbx check --no-default-features
       - run: mbx check --no-default-features --features alloc
+      # Exercise LLVM code generation for ARM64 Windows unwind info.
+      - run: mbx build --release --lib --target aarch64-pc-windows-msvc
 
   all-features:
     name: all features / nightly
