@@ -13,7 +13,7 @@ rust-version = "1.89"
 version = "2.0.2"
 
 [dependencies]
-curve25519-dalek = { version = "5.0", default-features = false, features = ["zeroize"] }
+curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
 getrandom = "0.4"
 keccak = { version = "0.2", default-features = false, features = ["parallel"] }
 serde = { version = "1.0", optional = true, default-features = false, features = ["derive"] }
@@ -42,7 +42,7 @@ wasm-bindgen-test = "0.3"
 
 [dev-dependencies]
 base64 = "0.23"
-curve25519-dalek = { version = "5.0", default-features = false, features = ["precomputed-tables"] }
+curve25519-dalek = { version = "5.1", default-features = false, features = ["precomputed-tables"] }
 chacha20 = { version = "0.10", features = ["legacy", "zeroize"] }
 hex = "0.4"
 libc = "0.2"
