@@ -19,7 +19,7 @@ license = "MIT"
 name = "dryoc"
 repository = "https://github.com/brndnmtthws/dryoc"
 rust-version = "1.89"
-version = "2.0.2"
+version = "2.0.3"
 
 [dependencies]
 curve25519-dalek = { version = "5.1", default-features = false, features = ["zeroize"] }
