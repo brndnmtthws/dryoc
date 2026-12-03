@@ -389,7 +389,14 @@ fn test_mldsa_acvp_public_api() {
     use dryoc::types::ByteArray;
 
     macro_rules! check {
-        ($module:ident, $file:literal, $rows:literal, $max_hints:literal) => {
+        (
+            $module:ident,
+            $file:literal,
+            $rows:literal,
+            $max_hints:literal,
+            $commitment:literal,
+            $beta:literal
+        ) => {
             for record in records(include_str!($file)) {
                 let keypair = $module::SigningKeyPair::from_seed(&field::<32>(&record, "seed"));
                 let pk = $module::PublicKey::try_from(bytes(&record, "pk").as_slice()).unwrap();
@@ -414,15 +421,31 @@ fn test_mldsa_acvp_public_api() {
 
                     // Unused hint indices must be zero, even if the decoded
                     // hint and the rest of the signature would still verify.
-                    let mut noncanonical = signature;
-                    let stops = noncanonical.len() - $rows;
-                    let used = usize::from(noncanonical[noncanonical.len() - 1]);
+                    let mut invalid = signature;
+                    let stops = invalid.len() - $rows;
+                    let used = usize::from(invalid[invalid.len() - 1]);
                     assert!(used < $max_hints);
-                    noncanonical[stops - $max_hints + used] = 1;
+                    let unused_hint = stops - $max_hints + used;
+                    invalid[unused_hint] = 1;
                     assert!(matches!(
-                        $module::verify(&message, &noncanonical, &pk),
+                        $module::verify(&message, &invalid, &pk),
                         Err(dryoc::Error::AuthenticationFailed)
                     ));
+                    invalid[unused_hint] = 0;
+
+                    // The first 20-bit response encodes gamma1 - z. Encoding
+                    // beta sets z to the excluded upper bound gamma1 - beta.
+                    let response = &mut invalid[$commitment..];
+                    response[0] = $beta;
+                    response[1] = 0;
+                    response[2] &= 0xf0;
+                    assert!(
+                        matches!(
+                            $module::verify(&message, &invalid, &pk),
+                            Err(dryoc::Error::AuthenticationFailed)
+                        ),
+                        "verification must reject a response at the norm bound"
+                    );
                 } else {
                     assert!(matches!(
                         $module::verify(&message, &signature, &pk),
@@ -437,13 +460,17 @@ fn test_mldsa_acvp_public_api() {
         mldsa65,
         "../src/mldsa/test-vectors/mldsa65_acvp_siggen.txt",
         6,
-        55
+        55,
+        48,  // commitment length
+        196  // beta
     );
     check!(
         mldsa87,
         "../src/mldsa/test-vectors/mldsa87_acvp_siggen.txt",
         8,
-        75
+        75,
+        64,  // commitment length
+        120  // beta
     );
 }
 
