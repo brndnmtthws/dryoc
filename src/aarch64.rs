@@ -1,5 +1,5 @@
 //! AArch64 CPU feature tokens for the detected kernels: NEON
-//! (`chacha20`, `salsa20`, `poly1305`, `mlkem`), SVE2
+//! (`chacha20`, `salsa20`, `poly1305`, `mlkem`, `mldsa`), SVE2
 //! (`chacha20`, `salsa20`) and the `sha2`/`sha3` extensions (`sha256`,
 //! `sha512`, `salsa20`).
 //!

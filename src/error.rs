@@ -473,6 +473,7 @@ mod tests {
             (ErrorContext::SecretBox, "secretbox"),
             (ErrorContext::SecretKey, "secret key"),
             (ErrorContext::Signature, "signature"),
+            (ErrorContext::SignatureContext, "signature context"),
             (ErrorContext::SignedMessage, "signed message"),
             (ErrorContext::Slice, "slice"),
             (ErrorContext::Subkey, "subkey"),

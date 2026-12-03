@@ -379,6 +379,179 @@ fn test_xof_public_api() {
     );
 }
 
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    wasm_bindgen_test::wasm_bindgen_test
+)]
+#[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
+fn test_mldsa_acvp_public_api() {
+    use dryoc::sign::{mldsa65, mldsa87};
+    use dryoc::types::ByteArray;
+
+    macro_rules! check {
+        (
+            $module:ident,
+            $file:literal,
+            $rows:literal,
+            $max_hints:literal,
+            $commitment:literal,
+            $beta:literal
+        ) => {
+            for record in records(include_str!($file)) {
+                let keypair = $module::SigningKeyPair::from_seed(&field::<32>(&record, "seed"));
+                let pk = $module::PublicKey::try_from(bytes(&record, "pk").as_slice()).unwrap();
+                assert_eq!(keypair.public_key(), &pk);
+                let signature =
+                    $module::Signature::try_from(bytes(&record, "signature").as_slice()).unwrap();
+                let mut message = bytes(&record, "message");
+                let context = bytes(&record, "context");
+                $module::verify_with_context(&message, &signature, &pk, &context)
+                    .expect("verify ACVP signature with its context");
+                if context.is_empty() {
+                    $module::verify(&message, signature.as_array(), pk.as_array())
+                        .expect("verify ACVP signature with no context using fixed arrays");
+
+                    // Changing only the last byte must invalidate the signature.
+                    *message.last_mut().expect("nonempty ACVP message") ^= 1;
+                    assert!(matches!(
+                        $module::verify(&message, &signature, &pk),
+                        Err(dryoc::Error::AuthenticationFailed)
+                    ));
+                    *message.last_mut().unwrap() ^= 1;
+
+                    // Unused hint indices must be zero, even if the decoded
+                    // hint and the rest of the signature would still verify.
+                    let mut invalid = signature;
+                    let stops = invalid.len() - $rows;
+                    let used = usize::from(invalid[invalid.len() - 1]);
+                    assert!(used < $max_hints);
+                    let unused_hint = stops - $max_hints + used;
+                    invalid[unused_hint] = 1;
+                    assert!(matches!(
+                        $module::verify(&message, &invalid, &pk),
+                        Err(dryoc::Error::AuthenticationFailed)
+                    ));
+                    invalid[unused_hint] = 0;
+
+                    // The first 20-bit response encodes gamma1 - z. Encoding
+                    // beta sets z to the excluded upper bound gamma1 - beta.
+                    let response = &mut invalid[$commitment..];
+                    response[0] = $beta;
+                    response[1] = 0;
+                    response[2] &= 0xf0;
+                    assert!(
+                        matches!(
+                            $module::verify(&message, &invalid, &pk),
+                            Err(dryoc::Error::AuthenticationFailed)
+                        ),
+                        "verification must reject a response at the norm bound"
+                    );
+                } else {
+                    assert!(matches!(
+                        $module::verify(&message, &signature, &pk),
+                        Err(dryoc::Error::AuthenticationFailed)
+                    ));
+                }
+            }
+        };
+    }
+
+    check!(
+        mldsa65,
+        "../src/mldsa/test-vectors/mldsa65_acvp_siggen.txt",
+        6,
+        55,
+        48,  // commitment length
+        196  // beta
+    );
+    check!(
+        mldsa87,
+        "../src/mldsa/test-vectors/mldsa87_acvp_siggen.txt",
+        8,
+        75,
+        64,  // commitment length
+        120  // beta
+    );
+}
+
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    wasm_bindgen_test::wasm_bindgen_test
+)]
+#[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
+fn test_mldsa_public_api() {
+    use dryoc::sign::{Signature, mldsa65, mldsa87};
+    use dryoc::{Error, ErrorContext, LengthConstraint};
+
+    static_assertions::assert_type_ne_all!(mldsa65::PublicKey, mldsa87::PublicKey);
+    static_assertions::assert_type_ne_all!(Signature, mldsa65::Signature, mldsa87::Signature);
+
+    macro_rules! signing_api {
+        ($module:ident) => {{
+            let keypair = $module::SigningKeyPair::generate();
+            let restored = $module::SigningKeyPair::from_seed(&keypair.to_seed());
+            assert_eq!(keypair.public_key(), restored.public_key());
+            let message = b"Sign this message";
+            let signature = keypair.sign(message).expect("sign");
+            $module::verify(message, &signature, restored.public_key()).expect("verify");
+            assert_ne!(signature, keypair.sign(message).expect("sign again"));
+            assert!(matches!(
+                $module::verify(b"modified", &signature, restored.public_key()),
+                Err(Error::AuthenticationFailed)
+            ));
+            let mut wrong_key = restored.public_key().clone();
+            wrong_key[0] ^= 1;
+            assert!(matches!(
+                $module::verify(message, &signature, &wrong_key),
+                Err(Error::AuthenticationFailed)
+            ));
+            let mut tampered = signature;
+            tampered[0] ^= 1;
+            assert!(matches!(
+                $module::verify(message, &tampered, restored.public_key()),
+                Err(Error::AuthenticationFailed)
+            ));
+
+            let max_context = [1; 255];
+            let signature = keypair
+                .sign_with_context(b"", &max_context)
+                .expect("sign with maximum context");
+            $module::verify_with_context(b"", &signature, restored.public_key(), &max_context)
+                .expect("verify with maximum context");
+            assert!(matches!(
+                $module::verify(b"", &signature, restored.public_key()),
+                Err(Error::AuthenticationFailed)
+            ));
+            let overlong_context = [1; 256];
+            let errors = [
+                keypair
+                    .sign_with_context(b"", &overlong_context)
+                    .expect_err("signing should reject an overlong context"),
+                $module::verify_with_context(
+                    b"",
+                    &signature,
+                    restored.public_key(),
+                    &overlong_context,
+                )
+                .expect_err("verification should reject an overlong context"),
+            ];
+            for error in errors {
+                assert!(matches!(
+                    error,
+                    Error::InvalidLength {
+                        context: ErrorContext::SignatureContext,
+                        actual: 256,
+                        constraint: LengthConstraint::AtMost(255),
+                    }
+                ));
+            }
+        }};
+    }
+
+    signing_api!(mldsa65);
+    signing_api!(mldsa87);
+}
+
 #[test]
 fn test_kem_public_api() {
     use dryoc::classic::crypto_kem::{crypto_kem_dec, crypto_kem_enc};

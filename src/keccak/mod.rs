@@ -1,4 +1,5 @@
-//! Keccak sponge shared by SHA-3, SHAKE, TurboSHAKE, ML-KEM, and SLH-DSA.
+//! Keccak sponge shared by SHA-3, SHAKE, TurboSHAKE, ML-KEM, ML-DSA, and
+//! SLH-DSA.
 //!
 //! [`Sponge`] is the FIPS 202 sponge over Keccak-p[1600] with a byte rate
 //! `RATE` and `ROUNDS` rounds: 24 for SHA-3 and SHAKE, 12 for TurboSHAKE
@@ -261,6 +262,54 @@ pub(crate) trait Companion {
     fn quota(&mut self) -> usize;
 }
 
+/// One unpadded input segment of an incremental sponge. Share only spare
+/// permutation slots; the caller completes any remaining input normally.
+struct AbsorbSegment<'a, const RATE: usize> {
+    sponge: &'a mut Sponge<RATE, ROUNDS_FULL>,
+    rest: &'a [u8],
+}
+
+impl<const RATE: usize> Companion for AbsorbSegment<'_, RATE> {
+    fn pending(&mut self) -> Option<&mut [u64; 25]> {
+        let s = &mut self.sponge;
+        let (chunk, rest) = self.rest.split_at(self.rest.len().min(RATE - s.offset));
+        xor_into(&mut s.state, s.offset, chunk);
+        s.offset += chunk.len();
+        self.rest = rest;
+        if rest.is_empty() {
+            None
+        } else {
+            Some(&mut s.state)
+        }
+    }
+
+    fn permuted(&mut self) {
+        self.sponge.offset = 0;
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+    fn quota(&mut self) -> usize {
+        0
+    }
+}
+
+impl<const RATE: usize> Sponge<RATE, ROUNDS_FULL> {
+    /// Absorb `input` without padding, sharing pending permutations with
+    /// an independent batch. Equivalent to `absorb` even with no spare slots.
+    pub(crate) fn absorb_alongside(
+        &mut self,
+        input: &[u8],
+        batch: impl FnOnce(&mut dyn Companion),
+    ) {
+        let mut segment = AbsorbSegment {
+            sponge: self,
+            rest: input,
+        };
+        batch(&mut segment);
+        segment.sponge.absorb(segment.rest);
+    }
+}
+
 /// [`hash`] of the concatenation of `parts` as a [`Companion`], so its
 /// permutations can share a [`ParSponge`]'s calls; [`finish`](Self::finish)
 /// runs the rest alone and squeezes the output. The permutations are the
@@ -453,6 +502,27 @@ impl<const RATE: usize, const ROUNDS: usize, const N: usize> ParSponge<RATE, ROU
             pad_state::<RATE>(state, offset, domain);
         }
         self.permute([true; N], &mut None);
+    }
+
+    /// Squeeze exactly one block per lane. At rate boundaries, copy the
+    /// little-endian lanes directly; partial blocks use the ordinary path.
+    pub(crate) fn squeeze_blocks(
+        &mut self,
+        blocks: &mut [[u8; RATE]; N],
+        mut companion: Option<&mut (dyn Companion + '_)>,
+    ) {
+        if self.offsets.iter().all(|&o| o == RATE) {
+            self.permute([true; N], &mut companion);
+        } else if self.offsets.iter().any(|&o| o != 0) {
+            self.squeeze_with(blocks.each_mut().map(|b| &mut b[..]), companion);
+            return;
+        }
+        for (state, block) in self.states.iter().zip(blocks) {
+            for (word, bytes) in state.iter().zip(block.as_chunks_mut::<8>().0) {
+                *bytes = word.to_le_bytes();
+            }
+        }
+        self.offsets.fill(RATE);
     }
 
     /// Fills `outputs[i]` from the rate of lane `i`, permuting between
@@ -941,6 +1011,81 @@ mod tests {
         check_par_sponge_matches_sponge::<RATE_128, ROUNDS_TURBO, 3>();
         check_par_sponge_matches_sponge::<RATE_256, ROUNDS_FULL, 4>();
         check_par_sponge_matches_sponge::<RATE_128, ROUNDS_FULL, 9>();
+    }
+
+    #[test]
+    fn full_block_squeezes_match_scalar_streams() {
+        fn check<const RATE: usize, const N: usize>() {
+            let inputs: [[u8; 2]; N] = core::array::from_fn(|i| [i as u8, 0x53]);
+            let mut par = ParSponge::<RATE, ROUNDS_FULL, N>::new();
+            par.absorb(inputs.each_ref().map(|p| &p[..]));
+            par.pad_lanes([DOMAIN_SHAKE; N]);
+            let mut scalar: [_; N] = core::array::from_fn(|i| {
+                let mut s = Sponge::<RATE, ROUNDS_FULL>::new();
+                s.absorb(&inputs[i]);
+                s.pad(DOMAIN_SHAKE);
+                s
+            });
+            for round in 0..5 {
+                // Cross two permutation boundaries before staggering the lanes.
+                if round == 3 {
+                    let mut skip = [[0; RATE]; N];
+                    let mut outputs = skip.each_mut().map(|b| &mut b[..]);
+                    for (i, output) in outputs.iter_mut().enumerate() {
+                        *output = &mut core::mem::take(output)[..i];
+                    }
+                    par.squeeze(outputs);
+                    for (i, s) in scalar.iter_mut().enumerate() {
+                        s.squeeze(&mut skip[i][..i]);
+                    }
+                }
+                let mut blocks = [[0; RATE]; N];
+                par.squeeze_blocks(&mut blocks, None);
+                for (s, block) in scalar.iter_mut().zip(&blocks) {
+                    let mut expected = [0; RATE];
+                    s.squeeze(&mut expected);
+                    assert_eq!(*block, expected);
+                }
+            }
+        }
+        fn check_rates<const N: usize>() {
+            check::<RATE_128, N>();
+            check::<RATE_256, N>();
+        }
+        check_rates::<1>();
+        check_rates::<2>();
+        check_rates::<3>();
+        check_rates::<5>();
+        check_rates::<7>();
+    }
+
+    #[test]
+    fn unpadded_companion_segments_match_scalar_absorb() {
+        let keccak = keccak::Keccak::new();
+        let data: [u8; RATE_256 * 5] = core::array::from_fn(|i| (i * 31 + 7) as u8);
+        let mut expected = [0; 2 * RATE_256];
+        hash::<RATE_256>(&mut expected, DOMAIN_SHAKE, &[&data]);
+        for split in [0, 1, RATE_256 - 1, RATE_256, RATE_256 + 1, data.len()] {
+            for slots in [0, 1, 8] {
+                let mut s = Sponge::<RATE_256, ROUNDS_FULL>::new();
+                s.absorb(&data[..split]);
+                // Include empty segments and input straddling a full block.
+                for segment in [&[][..], &data[split..], &[]] {
+                    s.absorb_alongside(segment, |companion| {
+                        for _ in 0..slots {
+                            if let Some(state) = companion.pending() {
+                                keccak.with_p1600::<ROUNDS_FULL>(|permute| permute(state));
+                                companion.permuted();
+                            }
+                        }
+                    });
+                }
+                let mut actual = [0; 2 * RATE_256];
+                s.pad(DOMAIN_SHAKE);
+                s.squeeze(&mut actual);
+                assert_eq!(actual, expected, "split {split}, slots {slots}");
+            }
+        }
     }
 
     /// A [`Chain`] gives exactly [`hash`]'s output whether it finishes alone

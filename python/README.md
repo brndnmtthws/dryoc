@@ -1,16 +1,16 @@
 # dryoc for Python
 
-**Don't Roll Your Own Crypto**: High-performance, type-safe Pythonic bindings
-to [dryoc](https://github.com/brndnmtthws/dryoc), a pure-Rust cryptography
-library featuring up to 4x speedups over libsodium, modern post-quantum
-primitives, and full libsodium wire compatibility.
+**Don't Roll Your Own Crypto.** Typed Python bindings to
+[dryoc](https://github.com/brndnmtthws/dryoc), a pure-Rust cryptography
+library with SIMD acceleration and post-quantum encryption.
 
-- Authenticated encryption, public-key boxes, sealed boxes, encrypted
-  streams, Ed25519 signatures, key exchange, Argon2 password hashing,
-  BLAKE2b/SHA-2/SHA-3/SHAKE hashing, HMAC, HKDF, and post-quantum key
-  encapsulation (ML-KEM-768 and X-Wing).
+- Authenticated encryption, public-key boxes, classic and post-quantum sealed
+  boxes, encrypted streams, Ed25519 signatures, key exchange, Argon2 password
+  hashing, BLAKE2b/SHA-2/SHA-3/SHAKE hashing, HMAC, HKDF, and post-quantum
+  key encapsulation (ML-KEM-768 and X-Wing).
 - Output interoperates with libsodium (and so with PyNaCl, libsodium.js,
-  and friends) wherever libsodium defines the format.
+  and friends) for the libsodium-defined formats listed in
+  [Compatibility](#compatibility).
 - No C dependencies: libsodium is not needed at build or run time.
 - Typed (`py.typed` and complete stubs), with errors you cannot ignore by
   accident.
@@ -65,14 +65,17 @@ assert key.decrypt(*message, associated_data=b"user 42") == b"card number"
 `dryoc.aead.ChaCha20Poly1305` (RFC 8439) is also available; its 96-bit
 nonces are too short to pick at random, so it always takes an explicit nonce.
 
-### Public-key encryption
+### Public-key encryption (classic)
+
+`dryoc.box.SealedBox` is the classic Curve25519 libsodium sealed box. For
+post-quantum sealed boxes, use `dryoc.sealedbox.SealedBox` below.
 
 ```python
 from dryoc.box import Box, KeyPair, SealedBox
 
 alice, bob = KeyPair.generate(), KeyPair.generate()
 
-# Authenticated: Bob knows the message came from Alice.
+# Authenticated between Alice and Bob, using keys from both parties.
 message = Box(alice, bob.public_key).encrypt(b"hi Bob")
 assert Box(bob, alice.public_key).decrypt(*message) == b"hi Bob"
 
@@ -83,21 +86,26 @@ assert SealedBox(bob).decrypt(sealed) == b"a secret admirer"
 
 ### Post-quantum sealed boxes and key encapsulation
 
+`dryoc.sealedbox.SealedBox` encrypts anonymously to an X-Wing public key using
+dryoc's fixed HPKE base-mode profile (not a libsodium sealed box or generic
+RFC 9180 container). Both sides must use X-Wing keys and this format.
+
 ```python
 from dryoc.kem import xwing
 from dryoc.sealedbox import SealedBox
 
 recipient = xwing.KeyPair.generate()  # X-Wing: ML-KEM-768 + X25519
 
-sealed = SealedBox(recipient.public_key).encrypt(b"store now, decrypt never")
-assert SealedBox(recipient).decrypt(sealed) == b"store now, decrypt never"
+sealed = SealedBox(recipient.public_key).encrypt(b"confidential payload")
+assert SealedBox(recipient).decrypt(sealed) == b"confidential payload"
 
 ciphertext, shared_secret = recipient.public_key.encapsulate()
 assert recipient.decapsulate(ciphertext) == shared_secret
 ```
 
 `dryoc.kem.mlkem768` offers ML-KEM-768 (FIPS 203) alone for protocols that
-require it.
+specify it. A KEM establishes a shared secret; it does not encrypt messages
+or authenticate the sender.
 
 ### Encrypted streams
 
@@ -143,7 +151,8 @@ except CryptoError:
 ```
 
 `dryoc.sign.Ed25519ph` signs messages too large to hold in memory,
-incrementally.
+incrementally. Post-quantum signatures (ML-DSA-65/87 and SLH-DSA-SHAKE-128s)
+are currently available in the Rust crate only.
 
 ### Password hashing
 
@@ -245,13 +254,14 @@ authenticator `Poly1305`.
 
 ## Compatibility
 
-Formats match libsodium: `crypto_secretbox_easy`, `crypto_box_easy`,
-`crypto_box_seal`, `crypto_aead_*chacha20poly1305_ietf`,
-`crypto_secretstream_xchacha20poly1305`, `crypto_sign` (combined and
-detached), `crypto_kx`, `crypto_kdf`, `crypto_generichash`, `crypto_pwhash_str`
-and `crypto_kem_xwing`. The `aead` envelope (`seal`/`open`) and the
-post-quantum `sealedbox` use the formats of dryoc's Rust API; see the
-[dryoc documentation](https://docs.rs/dryoc).
+Supported libsodium operations match libsodium's wire formats:
+`crypto_secretbox_easy`, `crypto_box_easy`, `crypto_box_seal`,
+`crypto_aead_*chacha20poly1305_ietf`, `crypto_secretstream_xchacha20poly1305`,
+`crypto_sign` (combined and detached), `crypto_kx`, `crypto_kdf`,
+`crypto_generichash`, `crypto_pwhash_str`, `crypto_kem_xwing`, and
+`crypto_kem_mlkem768`. The `aead` envelope (`seal`/`open`) and the
+post-quantum `dryoc.sealedbox` use dryoc's own formats (shared with dryoc's
+Rust API, not libsodium); see the [dryoc documentation](https://docs.rs/dryoc).
 
 ## Security
 

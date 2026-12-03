@@ -10,8 +10,9 @@
 //!   NEON, SVE2), using runtime CPU detection with `std` and compile-time
 //!   target features without it.
 //! * **Post-Quantum Cryptography:** ML-KEM-768 (FIPS 203), X-Wing hybrid
-//!   (ML-KEM + X25519), RFC 9180 HPKE sealed boxes, and SLH-DSA-SHAKE-128s
-//!   signatures (FIPS 205).
+//!   (ML-KEM-768 + X25519), HPKE-based sealed boxes using dryoc's fixed
+//!   profile, ML-DSA-65 and ML-DSA-87 signatures (FIPS 204), and
+//!   SLH-DSA-SHAKE-128s signatures (FIPS 205).
 //! * **Type-Safe Rustaceous API:** Strongly-typed fixed-size keys, nonces, and
 //!   containers prevent length and type misuse at compile time.
 //! * **Classic Compatibility:** Drop-in libsodium-compatible functions
@@ -67,7 +68,7 @@
 //! | Public-key authenticated boxes | [`DryocBox`](dryocbox) | [`crypto_box`](classic::crypto_box) |
 //! | Secret-key authenticated boxes | [`DryocSecretBox`](dryocsecretbox) | [`crypto_secretbox`](classic::crypto_secretbox) |
 //! | Post-quantum key encapsulation | [`kem`], [`kem::mlkem768`] | [`crypto_kem`](classic::crypto_kem) |
-//! | Post-quantum sealed boxes (HPKE) | [`DryocSealedBox`](dryocsealedbox) | N/A |
+//! | Post-quantum sealed boxes (dryoc HPKE profile) | [`DryocSealedBox`](dryocsealedbox) | N/A |
 //! | AEAD (ChaCha20-Poly1305-IETF / XChaCha20) | [`DryocAead`](dryocaead) | [`crypto_aead_xchacha20poly1305_ietf`](classic::crypto_aead_xchacha20poly1305_ietf) |
 //! | Streaming encryption | [`DryocStream`](dryocstream) | [`crypto_secretstream_xchacha20poly1305`](classic::crypto_secretstream_xchacha20poly1305) |
 //! | Generic hashing (BLAKE2b) | [`GenericHash`](generichash) | [`crypto_generichash`](classic::crypto_generichash) |
@@ -77,6 +78,7 @@
 //! | Key derivation (KDF & HKDF) | [`Kdf`](kdf), [`Hkdf`](hkdf) | [`crypto_kdf`](classic::crypto_kdf) |
 //! | Key exchange | [`Session`](kx) | [`crypto_kx`](classic::crypto_kx) |
 //! | Public-key signatures (Ed25519) | [`SigningKeyPair`](sign) | [`crypto_sign`](classic::crypto_sign) |
+//! | Post-quantum signatures (ML-DSA) | [`sign::mldsa65`], [`sign::mldsa87`] | N/A |
 //! | Post-quantum signatures (SLH-DSA-SHAKE-128s) | [`slh_dsa::shake_128s`] | N/A |
 #![cfg_attr(
     feature = "alloc",
@@ -103,12 +105,11 @@
 //!
 //! ## Security Notes
 //!
-//! `dryoc` has not undergone a third-party security audit. Defect surface is
-//! minimized through type safety, comprehensive compatibility test suites, and
-//! minimal `unsafe`. Most `unsafe` code is in SIMD/assembly kernels and
-//! protected memory, plus a few small helpers (wincode schemas, the BLAKE2b
-//! parameter-block view, and word-wise zeroization). See [`unsafe_code`] for
-//! every use.
+//! `dryoc` has not undergone a third-party security audit, and implementing
+//! NIST standards does not confer FIPS module validation or CNSA compliance.
+//! We test wire compatibility with libsodium where supported. The
+//! [`unsafe_code`] inventory documents every use of `unsafe`, including
+//! SIMD and assembly kernels and protected-memory operations.
 //!
 //! [^1]: Not actually trademarked.
 #![no_std]
@@ -188,6 +189,7 @@ mod chacha20;
 mod edwards25519;
 mod fe25519;
 mod keccak;
+mod mldsa;
 mod mlkem;
 #[cfg(all(test, dryoc_native_tests))]
 mod native_test_util;
