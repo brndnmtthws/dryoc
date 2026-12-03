@@ -27,7 +27,7 @@ jobs:
         with:
           toolchain: stable
           profile: minimal
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: semver
       - name: Install cargo-semver-checks
@@ -81,7 +81,7 @@ jobs:
           profile: minimal
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: wasm-${{ matrix.name }}
       - name: Resolve wasm-bindgen version
@@ -143,9 +143,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       FEATURES: ${{ matrix.rust != 'nightly' && matrix.features || format('{0},nightly', matrix.features) }}
-      # mbx 1.12.0's build-script launcher is not found by nightly Cargo's new
-      # build-dir layout on Windows (it runs `.../out/build_script_build`, which
-      # then falls through to the mbx CLI); keep the rest of mbx enabled there.
+      # Keep mbx's build-script wrapper disabled on Windows until it has
+      # been verified with nightly Cargo's build-dir layout.
       MBX_BUILD_SCRIPT_EXECUTION: ${{ startsWith(matrix.os, 'windows') && '0' || '1' }}
     steps:
       - uses: actions/checkout@v7
@@ -155,7 +154,7 @@ jobs:
           toolchain: ${{ matrix.rust }}
           profile: minimal
           components: clippy
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: platform-${{ matrix.features }}
       - name: Install cargo-nextest
@@ -189,7 +188,7 @@ jobs:
           toolchain: stable
           profile: minimal
           components: clippy
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: features-${{ matrix.name }}
       - name: Install cargo-nextest
@@ -210,7 +209,7 @@ jobs:
           toolchain: stable
           profile: minimal
           components: clippy
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: features-clippy
       # An empty feature list is `no_std` without `alloc`.
@@ -235,7 +234,7 @@ jobs:
           toolchain: 1.89.0
           profile: minimal
           targets: aarch64-pc-windows-msvc
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: msrv
       - run: mbx check --all-targets --features wincode_0_6
@@ -255,7 +254,7 @@ jobs:
           toolchain: nightly
           profile: minimal
           components: clippy rustfmt
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: all-features
       - name: Install cargo-nextest
@@ -281,7 +280,7 @@ jobs:
         with:
           toolchain: nightly
           profile: minimal
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: docs
       - run: mbx test --doc --all-features
@@ -323,7 +322,7 @@ jobs:
           profile: minimal
           components: clippy
           targets: ${{ matrix.target }}
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: no-std-${{ matrix.target }}
       - run: mbx build --target ${{ matrix.target }} --no-default-features
@@ -345,7 +344,7 @@ jobs:
         with:
           toolchain: stable
           profile: minimal
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: no-std-target-features
       - name: Install cargo-nextest
@@ -362,14 +361,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Put the slow vector tests on their own runner so signing starts
+          # immediately. These complementary filters preserve miri-smoke.
+          - name: portable vectors
+            profile: miri-smoke
+            filter: 'default() & test(/^(argon2|scalarmult_curve25519|sign)::/)'
+            rustflags: ""
           - name: portable and serialization
             profile: miri-smoke
+            filter: 'default() & not test(/^(argon2|scalarmult_curve25519|sign)::/)'
             rustflags: ""
           - name: AVX2 and BMI2 kernels
             profile: miri-kernels
+            filter: 'default()'
             rustflags: -Ctarget-feature=+avx2,+bmi2
     env:
       MIRIFLAGS: -Zmiri-strict-provenance
+      NEXTEST_FILTER: ${{ matrix.filter }}
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       - uses: actions/checkout@v7
@@ -391,6 +399,7 @@ jobs:
           --target x86_64-unknown-linux-gnu
           --no-default-features --features std,serde,base64,wincode_0_6
           --profile ${{ matrix.profile }}
+          -E "$NEXTEST_FILTER"
           --test-threads 4
 
   fuzz:
