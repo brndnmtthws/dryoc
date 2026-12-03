@@ -76,6 +76,8 @@ pub enum ErrorContext {
     SecretKey,
     /// A signature.
     Signature,
+    /// An application context bound to a signature.
+    SignatureContext,
     /// A signed message.
     SignedMessage,
     /// A byte slice.
@@ -129,6 +131,7 @@ impl Display for ErrorContext {
             Self::SecretBox => "secretbox",
             Self::SecretKey => "secret key",
             Self::Signature => "signature",
+            Self::SignatureContext => "signature context",
             Self::SignedMessage => "signed message",
             Self::Slice => "slice",
             Self::Subkey => "subkey",
@@ -194,6 +197,10 @@ impl Display for ValueConstraint {
 pub enum Error {
     /// Authentication or signature verification failed.
     AuthenticationFailed,
+
+    /// The system or custom random number generator could not supply
+    /// randomness.
+    RandomnessUnavailable,
 
     /// A byte string or buffer had an invalid length.
     InvalidLength {
@@ -295,6 +302,7 @@ impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AuthenticationFailed => f.write_str("authentication failed"),
+            Self::RandomnessUnavailable => f.write_str("randomness unavailable"),
             Self::InvalidLength {
                 context,
                 actual,

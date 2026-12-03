@@ -29,6 +29,10 @@ random states before writing the file; the crate's tests check it again.
   with more instruction-cache misses) measured slower than this 6 KB loop in
   ML-KEM and X-Wing. The pass count is kept in the stack word after the
   spill slots.
+- Only the short-hash entry branches to a specialized final round on the
+  last pass. `digest_tail` keeps all dependencies of output words 0 and 1,
+  including spilled values and round-constant loads. Full sponges take the
+  original schedule and return every word.
 """
 
 import random
@@ -511,7 +515,42 @@ def execute(program, a, b, c, table):
     return va[:25], vb[:25], reg[:25]
 
 
-def rust(program, table):
+def digest_tail(instructions):
+    """Backward slice of the final round for the first two words in each state.
+
+    Names refer to the already allocated scalar/vector registers and spill slots.
+    The same rounds run; only instructions with no path to the digest disappear.
+    """
+    live = {(kind, i) for kind in ("v", "s") for i in (0, 1)}
+    kept = []
+    arity = {
+        "br": 2,
+        "rr": 1,
+        "x0": 2,
+        "xr": 2,
+        "bcax": 3,
+        "eor": 2,
+        "eor3": 3,
+        "rax1": 2,
+        "xar": 2,
+    }
+    for kind, op in reversed(instructions):
+        k, dst, *src = op
+        out = ("stack", src[0]) if k == "st" else (kind, dst)
+        if out not in live and k not in ("rc", "ld1r"):
+            continue
+        kept.append((kind, op))
+        live.discard(out)
+        if k == "st":
+            live.add((kind, dst))
+        elif k == "ld":
+            live.add(("stack", src[0]))
+        elif k not in ("ld1r", "rc"):
+            live.update((kind, r) for r in src[: arity[k]])
+    return list(reversed(kept))
+
+
+def rust(program, table, split, short_tail):
     lines = []
     w = lines.append
     w("//! Keccak-p[1600, 24] on three states at once on AArch64 with the SHA3")
@@ -538,6 +577,21 @@ def rust(program, table):
         w(f"    0x{t:016x},")
     w("];")
     w("")
+    # The short hash branches out of the common body only on round 24.
+    assert program[0] == ("s", ("enter",)) and program[-1] == ("s", ("leave",))
+    w("macro_rules! rounds {")
+    w("    ($last:literal, $count:literal) => {")
+    w("        concat!(")
+    for i, item in enumerate(program[1:-2], 1):
+        if i == split:
+            w("            $last,")
+            w('            "\\n",')
+        w(f'            "{text(item)}\\n",')
+    w("            $count,")
+    w("        )")
+    w("    };")
+    w("}")
+    w("")
     w("/// Keccak-p[1600, 24] on `a` and `b` (the low and high vector halves) and")
     w("/// `c` (the general-purpose registers), in place.")
     w('#[target_feature(enable = "neon,sha3")]')
@@ -550,10 +604,11 @@ def rust(program, table):
     w("    ] = *c;")
     for i in range(25, SCALAR_REGS):
         w(f"    let mut r{i} = 0u64;")
-    w("    // SAFETY: the block only reads the constant table through `rc`")
-    w(f"    // (advanced 8 bytes by each of its {len(table)} loads over the {ITERATIONS} passes,")
-    w(f"    // exactly `RC`) and its own {FRAME_BYTES}-byte stack frame: it moves the stack")
-    w("    // pointer down by that (keeping it 16-byte aligned), reads and writes")
+    w("    // SAFETY: the block reads `RC` through `rc`, a `u64` address")
+    w("    // so its high bits are zero on AArch64 ILP32. The pointer advances")
+    w(f"    // 8 bytes for each of its {len(table)} loads over the {ITERATIONS} passes,")
+    w(f"    // exactly `RC`. It allocates its own {FRAME_BYTES}-byte stack frame,")
+    w("    // keeping the stack pointer 16-byte aligned, and reads and writes")
     w(
         f"    // only below the old stack pointer (offsets below {8 * (SPILL_WORDS + 1)} bytes), wipes the"
     )
@@ -562,9 +617,10 @@ def rust(program, table):
     w("    // is an output operand (`v0..v31`, the `r*` state registers and `rc`).")
     w("    unsafe {")
     w("        core::arch::asm!(")
-    for item in program:
-        w(f'            "{text(item)}",')
-    w("            rc = inout(reg) RC.as_ptr() => _,")
+    w(f'            "{text(program[0])}",')
+    w(f'            rounds!("", "{text(program[-2])}"),')
+    w(f'            "{text(program[-1])}",')
+    w("            rc = inout(reg) RC.as_ptr() as usize as u64 => _,")
     for i in range(SCALAR_REGS):
         w(f"            r{i} = inout(reg) r{i},")
     for i in range(25):
@@ -591,6 +647,84 @@ def rust(program, table):
     w("    // implies the `neon` the kernel is also compiled for.")
     w("    unsafe { permute3_unchecked(a, b, c) }")
     w("}")
+    w("")
+    w("/// One short hash, or a complete WOTS chain starting at step zero.")
+    w('#[target_feature(enable = "neon,sha3")]')
+    w("fn shake256_64_unchecked(states: &mut [[u64; 8]; 3], count: u8) {")
+    w("    for step in 0..count {")
+    w("        if step != 0 {")
+    w("            for block in &mut *states {")
+    w("                block[5] += 1 << 56;")
+    w("            }")
+    w("        }")
+    w("        // SAFETY: r25 points to the three exclusively borrowed blocks.")
+    w("        // Both address operands are zero-extended to u64 on ILP32.")
+    w("        // Paired loads and stores need only u64 alignment. They read")
+    w("        // eight words per block and write the final two. Both aligned")
+    w("        // stack frames are wiped and released; the rounds have the same")
+    w("        // RC table and clobbers as permute3_unchecked.")
+    w("        unsafe {")
+    w("            core::arch::asm!(")
+
+    def ins(instruction):
+        w(f'                "{instruction}",')
+
+    ins("sub sp, sp, #16")
+    ins("str {r25}, [sp]")
+    # Load the first state into the low halves and insert the second into
+    # the high halves. LDP D needs only the alignment of one u64, unlike LDR Q.
+    for i in range(0, 8, 2):
+        ins(f"ldp d{i}, d{i + 1}, [{{r25}}, #{8 * i}]")
+        ins(f"ldp d25, d26, [{{r25}}, #{8 * (8 + i)}]")
+        ins(f"mov v{i}.d[1], v25.d[0]")
+        ins(f"mov v{i + 1}.d[1], v26.d[0]")
+        ins(f"ldp {{r{i}}}, {{r{i + 1}}}, [{{r25}}, #{8 * (16 + i)}]")
+    for i in range(8, 25):
+        if i in (8, 16):
+            ins(f"mov {{r{i}}}, #{31 if i == 8 else 1 << 63}")
+            ins(f"dup v{i}.2d, {{r{i}}}")
+        else:
+            ins(f"mov {{r{i}}}, xzr")
+            ins(f"movi v{i}.2d, #0")
+    ins(text(program[0]))
+    ins("cmp {r25}, #1")
+    # No round instruction modifies NZCV. Branch on the public pass count
+    # before round eight: only the third pass may omit unused output words.
+    count = (
+        f"ldr {{r25}}, [sp, #{8 * SPILL_WORDS}]\\n"
+        "sub {r25}, {r25}, #1\\n"
+        f"str {{r25}}, [sp, #{8 * SPILL_WORDS}]\\n"
+        "cmp {r25}, #1\\nb 2b"
+    )
+    w(f'                rounds!("b.eq 3f", "{count}"),')
+    ins("3:")
+    for item in short_tail:
+        ins(text(item))
+    ins(text(program[-1]))
+    ins("ldr {r25}, [sp]")
+    ins("stp xzr, xzr, [sp]")
+    ins("add sp, sp, #16")
+    ins("stp d0, d1, [{r25}, #48]")
+    ins("dup d25, v0.d[1]")
+    ins("dup d26, v1.d[1]")
+    ins("stp d25, d26, [{r25}, #112]")
+    ins("stp {r0}, {r1}, [{r25}, #176]")
+    w("                rc = inout(reg) RC.as_ptr() as usize as u64 => _,")
+    for i in range(25):
+        w(f"                r{i} = out(reg) _,")
+    w("                r25 = inout(reg) states.as_mut_ptr() as usize as u64 => _,")
+    for i in range(32):
+        w(f'                out("v{i}") _,')
+    w("            );")
+    w("        }")
+    w("    }")
+    w("}")
+    w("")
+    w("#[inline(always)]")
+    w("pub(super) fn shake256_64(_: Sha3, states: &mut [[u64; 8]; 3], count: u8) {")
+    w("    // SAFETY: the token proves the kernel's SHA3 and NEON features.")
+    w("    unsafe { shake256_64_unchecked(states, count) }")
+    w("}")
     return "\n".join(lines) + "\n"
 
 
@@ -599,20 +733,30 @@ def main():
     ops, initial, final = scalar_values()
     rounds, tail, final_regs = allocate(ops, initial, final)
     program = [("s", ("enter",)), ("s", ("label",))]
-    for k in range(BODY_ROUNDS):
+    for k in range(BODY_ROUNDS - 1):
         program += merge(vector, rounds[k])
+    split = len(program)
+    program += merge(vector, rounds[-1])
     program += [("s", ins) for ins in tail + normalize(final_regs) + [("count",), ("leave",)]]
     table = []
     for r in range(ROUNDS):
         table += [RC[24 - ROUNDS + r], scalar_rc(r)]
     rr = random.Random(0x6B656363616B33)
+    full_tail = program[split:-2]
+    short_tail = digest_tail(full_tail)
+    prefix = program[2:split]
+    unrolled = (
+        program[:2] + (prefix + full_tail) * (ITERATIONS - 1) + prefix + short_tail + program[-1:]
+    )
     for _ in range(8):
         a, b, c = ([rr.getrandbits(64) for _ in range(25)] for _ in range(3))
-        assert execute(program, a, b, c, table) == (reference(a), reference(b), reference(c))
+        expected = tuple(reference(s) for s in (a, b, c))
+        assert execute(program, a, b, c, table) == expected
+        assert [s[:2] for s in execute(unrolled, a, b, c, table)] == [s[:2] for s in expected]
     path = __file__.replace(".py", ".rs")
     with open(path, "w") as f:
-        f.write(rust(program, table))
-    print(f"{path}: {len(program)} instructions")
+        f.write(rust(program, table, split, short_tail))
+    print(f"{path}: {len(program)} instructions; digest tail {len(short_tail)}/{len(full_tail)}")
 
 
 if __name__ == "__main__":

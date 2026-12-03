@@ -904,4 +904,4 @@ fn ct_eq_ciphertext(a: &[u8; CIPHERTEXTBYTES], b: &[u8; CIPHERTEXTBYTES]) -> sub
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

@@ -483,7 +483,7 @@ impl DryocSealedBox<EncapsulatedKey, Mac, Vec<u8>> {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::mlkem::tests::{field, records};
+    use crate::test_vectors::{field, records};
 
     /// draft-ietf-hpke-pq Appendix A.5: the X-Wing encapsulation and
     /// decapsulation, the key schedule and the first encryption, through the

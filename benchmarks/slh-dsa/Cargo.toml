@@ -1,0 +1,15 @@
+[package]
+name = "dryoc-slh-dsa-bench"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+
+[dependencies]
+dryoc = { path = "../..", default-features = false, features = ["std"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

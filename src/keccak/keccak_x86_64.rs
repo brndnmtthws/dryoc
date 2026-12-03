@@ -1,12 +1,12 @@
-//! 4-way AVX2 Keccak-p[1600].
+//! 4-way AVX2 and AVX-512VL Keccak-p[1600].
 //!
 //! Four independent states are permuted together: vector `i` holds lane
 //! `i` (`x + 5 * y`) of all four, one state per 64-bit word, so each step
 //! of a round is the scalar step on vectors. The states are transposed into
-//! that layout on load and back on store, 4x4 words at a time. Rotations
-//! are shift pairs, `andnot` gives the `chi` step, and the round constant
-//! is broadcast. Control flow and memory access are independent of the
-//! state.
+//! that layout on load and back on store, 4x4 words at a time. AVX-512VL
+//! adds word rotates, ternary logic for chi and column parity, and 16 more
+//! vector registers for the permutation. Control flow and memory access are
+//! independent of the state.
 
 use core::arch::x86_64::{
     __m256i, _mm256_andnot_si256, _mm256_or_si256, _mm256_set1_epi64x, _mm256_setr_epi8,
@@ -17,28 +17,41 @@ use core::arch::x86_64::{
 use zeroize::Zeroize;
 
 use super::{RC, RHO};
-use crate::x86_64::{Avx2, load_words, store_words, transpose_words};
+use crate::x86_64::{Avx2, Avx512Vl, load_words, store_words, transpose_words};
 
-/// A vector kernel the running CPU has been verified to support: its variant
-/// holds the token for the CPU feature the kernel is compiled for, which is
-/// what makes [`Kernel::permute_selected`] safe.
+/// Both round loops use the same AVX2 transpose on entry and exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kernel {
-    /// AVX2: four states in 25 `ymm` vectors.
-    Avx2(Avx2),
+pub(super) struct Kernel {
+    avx2: Avx2,
+    avx512vl: Option<Avx512Vl>,
 }
 
 /// The best kernel the running CPU supports.
 #[inline]
 pub(super) fn detect() -> Option<Kernel> {
-    Avx2::new().map(Kernel::Avx2)
+    let avx2 = Avx2::new()?;
+    Some(Kernel {
+        avx2,
+        avx512vl: avx2.avx512vl(),
+    })
 }
 
 impl Kernel {
-    /// Every kernel the running CPU supports.
+    /// Every kernel the running CPU supports, including the AVX2-only loop
+    /// on AVX-512VL machines.
     #[cfg(test)]
     pub(super) fn all() -> alloc::vec::Vec<Kernel> {
-        detect().into_iter().collect()
+        let mut kernels = alloc::vec::Vec::new();
+        if let Some(kernel) = detect() {
+            if kernel.avx512vl.is_some() {
+                kernels.push(Kernel {
+                    avx512vl: None,
+                    ..kernel
+                });
+            }
+            kernels.push(kernel);
+        }
+        kernels
     }
 
     /// Applies Keccak-p[1600, `ROUNDS`] to the states in `selected`, four
@@ -84,9 +97,7 @@ impl Kernel {
     /// Keccak-p[1600, `ROUNDS`] on four states.
     #[inline]
     fn permute4<const ROUNDS: usize>(self, states: [&mut [u64; 25]; 4]) {
-        match self {
-            Kernel::Avx2(avx2) => permute4_avx2::<ROUNDS>(avx2, states),
-        }
+        permute4_avx2::<ROUNDS>(self.avx2, states, self.avx512vl)
     }
 }
 
@@ -132,42 +143,63 @@ impl ByteRotations {
     }
 }
 
-/// One Keccak-p[1600] round with round constant `rc` on the four states.
-#[inline]
-#[target_feature(enable = "avx2")]
-fn round(a: &mut [__m256i; 25], rc: u64, bytes: ByteRotations) {
-    // theta: the column parities `c`, then `d[x] = c[x - 1] ^ (c[x + 1] <<<
-    // 1)`.
-    let mut c = [_mm256_setzero_si256(); 5];
-    unroll5!(X, {
-        c[X] = _mm256_xor_si256(
-            _mm256_xor_si256(a[X], a[X + 5]),
-            _mm256_xor_si256(_mm256_xor_si256(a[X + 10], a[X + 15]), a[X + 20]),
-        );
-    });
-    let mut d = [_mm256_setzero_si256(); 5];
-    unroll5!(X, {
-        d[X] = _mm256_xor_si256(c[(X + 4) % 5], rotl!(c[(X + 1) % 5], 1, bytes));
-    });
-    // theta's XOR of `d`, rho and pi: lane `(x, y)` moves to `(y, 2x + 3y)`.
-    let mut b = [_mm256_setzero_si256(); 25];
-    unroll5!(Y, {
+/// One Keccak-p round on four packed states. Both kernels share the lane
+/// mapping. LLVM combines the Boolean operations into ternary logic on
+/// AVX-512VL.
+macro_rules! round {
+    ($a:ident, $rc:ident, $rotate:ident) => {{
+        // theta: the column parities `c`, then `d[x] = c[x - 1] ^ (c[x + 1] <<<
+        // 1)`.
+        let mut c = [_mm256_setzero_si256(); 5];
         unroll5!(X, {
-            b[Y + 5 * ((2 * X + 3 * Y) % 5)] =
-                rotl!(_mm256_xor_si256(a[X + 5 * Y], d[X]), RHO[X + 5 * Y], bytes);
-        });
-    });
-    // chi.
-    unroll5!(Y, {
-        unroll5!(X, {
-            a[X + 5 * Y] = _mm256_xor_si256(
-                b[X + 5 * Y],
-                _mm256_andnot_si256(b[(X + 1) % 5 + 5 * Y], b[(X + 2) % 5 + 5 * Y]),
+            c[X] = _mm256_xor_si256(
+                _mm256_xor_si256($a[X], $a[X + 5]),
+                _mm256_xor_si256(_mm256_xor_si256($a[X + 10], $a[X + 15]), $a[X + 20]),
             );
         });
-    });
-    // iota; the constant's bit pattern is XORed as is.
-    a[0] = _mm256_xor_si256(a[0], _mm256_set1_epi64x(rc as i64));
+        let mut d = [_mm256_setzero_si256(); 5];
+        unroll5!(X, {
+            d[X] = _mm256_xor_si256(c[(X + 4) % 5], $rotate!(c[(X + 1) % 5], 1));
+        });
+        // theta's XOR of `d`, rho and pi: lane `(x, y)` moves to `(y, 2x +
+        // 3y)`.
+        let mut b = [_mm256_setzero_si256(); 25];
+        unroll5!(Y, {
+            unroll5!(X, {
+                b[Y + 5 * ((2 * X + 3 * Y) % 5)] =
+                    $rotate!(_mm256_xor_si256($a[X + 5 * Y], d[X]), RHO[X + 5 * Y]);
+            });
+        });
+        // chi.
+        unroll5!(Y, {
+            unroll5!(X, {
+                $a[X + 5 * Y] = _mm256_xor_si256(
+                    b[X + 5 * Y],
+                    _mm256_andnot_si256(b[(X + 1) % 5 + 5 * Y], b[(X + 2) % 5 + 5 * Y]),
+                );
+            });
+        });
+        // iota; the constant's bit pattern is XORed as is.
+        $a[0] = _mm256_xor_si256($a[0], _mm256_set1_epi64x($rc as i64));
+    }};
+}
+
+#[target_feature(enable = "avx2,avx512f,avx512vl")]
+fn rounds_avx512vl_unchecked<const ROUNDS: usize>(a: &mut [__m256i; 25]) {
+    macro_rules! rotate {
+        ($v:expr, $n:expr) => {
+            core::arch::x86_64::_mm256_rol_epi64::<{ $n as i32 }>($v)
+        };
+    }
+    for &rc in &RC[24 - ROUNDS..] {
+        round!(a, rc, rotate);
+    }
+}
+
+#[inline(always)]
+fn rounds_avx512vl<const ROUNDS: usize>(_: Avx512Vl, a: &mut [__m256i; 25]) {
+    // SAFETY: the token proves support for AVX2, AVX-512F and AVX-512VL.
+    unsafe { rounds_avx512vl_unchecked::<ROUNDS>(a) }
 }
 
 /// Keccak-p[1600, `ROUNDS`] on four states.
@@ -177,7 +209,10 @@ fn round(a: &mut [__m256i; 25], rc: u64, bytes: ByteRotations) {
 /// lanes, like every other value that lives only in registers and compiler
 /// spill slots, are out of Rust's reach and are not wiped.
 #[target_feature(enable = "avx2")]
-fn permute4_avx2_unchecked<const ROUNDS: usize>(mut states: [&mut [u64; 25]; 4]) {
+fn permute4_avx2_unchecked<const ROUNDS: usize>(
+    mut states: [&mut [u64; 25]; 4],
+    avx512vl: Option<Avx512Vl>,
+) {
     const { assert!(ROUNDS <= 24) };
     let mut a = [_mm256_setzero_si256(); 25];
     let (blocks, [last]) = a.as_chunks_mut::<4>() else {
@@ -202,9 +237,18 @@ fn permute4_avx2_unchecked<const ROUNDS: usize>(mut states: [&mut [u64; 25]; 4])
         states[3][24] as i64,
     );
 
-    let bytes = ByteRotations::new();
-    for &rc in &RC[24 - ROUNDS..] {
-        round(&mut a, rc, bytes);
+    if let Some(token) = avx512vl {
+        rounds_avx512vl::<ROUNDS>(token, &mut a);
+    } else {
+        let bytes = ByteRotations::new();
+        macro_rules! rotate {
+            ($v:expr, $n:expr) => {
+                rotl!($v, $n, bytes)
+            };
+        }
+        for &rc in &RC[24 - ROUNDS..] {
+            round!(a, rc, rotate);
+        }
     }
 
     let (blocks, [last]) = a.as_chunks::<4>() else {
@@ -227,8 +271,12 @@ fn permute4_avx2_unchecked<const ROUNDS: usize>(mut states: [&mut [u64; 25]; 4])
 
 /// [`permute4_avx2_unchecked`], safe to call with an [`Avx2`] token.
 #[inline(always)]
-fn permute4_avx2<const ROUNDS: usize>(_: Avx2, states: [&mut [u64; 25]; 4]) {
+fn permute4_avx2<const ROUNDS: usize>(
+    _: Avx2,
+    states: [&mut [u64; 25]; 4],
+    avx512vl: Option<Avx512Vl>,
+) {
     // SAFETY: an `Avx2` token exists only after detection of `avx2`,
     // the feature the kernel is compiled for.
-    unsafe { permute4_avx2_unchecked::<ROUNDS>(states) }
+    unsafe { permute4_avx2_unchecked::<ROUNDS>(states, avx512vl) }
 }

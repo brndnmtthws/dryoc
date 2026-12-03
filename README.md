@@ -4,14 +4,14 @@
 
 # dryoc: Don't Roll Your Own Crypto™<sup>[^1]</sup>
 
-**dryoc** is a pure-Rust cryptography library. It is faster than libsodium on common workloads (up to **4x**, see [benchmarks](BENCHMARKS.md)), with post-quantum cryptography (ML-KEM-768, X-Wing hybrid, HPKE), protected memory, and `#![no_std]` support.
+**dryoc** is a pure-Rust cryptography library with post-quantum encryption and signatures, protected memory, and `#![no_std]` support. It outperforms libsodium on common workloads (up to **4x**, see [benchmarks](BENCHMARKS.md)).
 
 ![Granny says no](dryoc.png)
 
 ## Why dryoc?
 
 * **Fast:** Pure Rust kernels with runtime CPU feature detection (AVX-512, AVX2, NEON, SVE2) that outperform libsodium's C implementations on common workloads.
-* **Post-quantum ready:** ML-KEM-768 key encapsulation, X-Wing hybrid (ML-KEM + X25519), and RFC 9180 HPKE sealed boxes.
+* **Post-quantum ready:** ML-KEM-768 key encapsulation, X-Wing hybrid (ML-KEM + X25519), RFC 9180 HPKE sealed boxes, and allocation-free SLH-DSA-SHAKE-128s signatures (FIPS 205).
 * **Type-safe API:** Fixed-size Rust types for keys, nonces, and ciphertexts that catch length and type errors at compile time.
 * **Libsodium compatible:** `crypto_*` API matching libsodium wire formats and functions for integration or migration (see [compatibility notes](COMPATIBILITY.md)).
 * **Hardened and flexible:** Protected memory on Unix and Windows, memory zeroization, `#![no_std]` / `alloc` support, and Serde implementations.
@@ -72,6 +72,7 @@ Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process 
 
 * **ML-KEM-768 and X-Wing hybrid:** NIST FIPS 203 post-quantum key encapsulation mechanism and the X-Wing post-quantum hybrid scheme (ML-KEM-768 + X25519).
 * **HPKE sealed boxes:** RFC 9180 Hybrid Public Key Encryption using X-Wing, HKDF-SHA256, and ChaCha20-Poly1305.
+* **SLH-DSA-SHAKE-128s:** Stateless hash-based signatures (NIST FIPS 205). Signing and verification need no heap allocation.
 * **SHA-3 and XOF:** SHA3-256/512 and SHAKE/TurboSHAKE extendable-output functions based on Keccak.
 
 ---

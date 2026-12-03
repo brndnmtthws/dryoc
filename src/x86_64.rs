@@ -122,10 +122,8 @@ impl Avx2 {
     }
 
     /// The [`Avx512Vl`] token, if the CPU also has `avx512f` and
-    /// `avx512vl`. Only the BLAKE2b kernels, which the portable-SIMD backend
-    /// replaces, detect in this order.
+    /// `avx512vl`.
     #[inline]
-    #[cfg(any(test, not(all(feature = "simd_backend", feature = "nightly"))))]
     pub(crate) fn avx512vl(self) -> Option<Avx512Vl> {
         (has_x86_feature!("avx512f") && has_x86_feature!("avx512vl")).then_some(Avx512Vl(()))
     }

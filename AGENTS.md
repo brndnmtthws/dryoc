@@ -285,10 +285,11 @@ annotated tag, which starts `publish.yml`.
   test modules import `wasm_bindgen_test as test` on wasm so their `#[test]`
   functions run under `wasm-bindgen-test-runner`.
 - `src/keccak/`: the Keccak sponge behind SHA-3 (`src/sha3.rs`) and the
-  SHAKE/TurboSHAKE XOFs (`src/xof.rs`), and the multi-state `ParSponge`
-  behind ML-KEM sampling; the permutation comes from the `keccak` crate,
-  with a runtime-detected 4-way AVX2 kernel (`keccak_x86_64.rs`) for
-  multi-state permutations. On AArch64 a single state runs the in-crate
+  SHAKE/TurboSHAKE XOFs (`src/xof.rs`), the multi-state `ParSponge` behind
+  ML-KEM sampling, and batched SHAKE256 for SLH-DSA. The permutation comes
+  from the `keccak` crate, with runtime-detected 4-way AVX2 and AVX-512VL
+  kernels (`keccak_x86_64.rs`) and a compile-time 2-way WebAssembly `simd128`
+  kernel (`keccak_wasm32.rs`). On AArch64 a single state runs the in-crate
   lazy-rotation scalar permutation (`keccak_soft.rs`), and with the SHA3
   extension a 2-way NEON kernel (`keccak_aarch64.rs`) and a 3-way kernel
   (`keccak3_aarch64.rs`, two NEON states beside one on the integer
@@ -299,6 +300,8 @@ annotated tag, which starts `publish.yml`.
   arithmetic backends (`Arith`); `test-vectors/` holds the ML-KEM and X-Wing
   known answers. X-Wing is in `src/classic/crypto_kem_xwing.rs`; `src/kem.rs`
   is the Rustaceous API for both.
+- `src/slh_dsa/`: SLH-DSA-SHAKE-128s (FIPS 205), with a typed API in
+  `shake_128s.rs` and NIST ACVP known answers in `test-vectors/`.
 - `src/wincode_schema.rs`: the `impl_wincode_schema!` macro behind the
   `wincode_0_6` schemas of every Rustaceous `Vec` box; each box lists its
   wire fields in order.
