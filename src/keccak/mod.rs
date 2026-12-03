@@ -522,11 +522,7 @@ pub(crate) fn shake256_batch_lanes() -> usize {
     if crate::x86_64::Avx2::new().is_some() {
         return 4;
     }
-    if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
-        2
-    } else {
-        1
-    }
+    1
 }
 
 /// SHAKE256 of eight little-endian input words per lane. The caller consumes
@@ -571,12 +567,21 @@ pub(crate) fn wots_chain3(blocks: &mut [[u64; 8]; 3], steps: u8) -> bool {
 
 /// One full permutation on every lane; use the in-crate scalar permutation
 /// for a lone AArch64 state, just as the scalar sponge does.
+/// On WebAssembly use scalar permutations: the SIMD kernel can leave
+/// packed state in linear-memory spill slots in size-optimized builds.
 fn permute_all<const N: usize>(states: &mut [[u64; 25]; N]) {
     #[cfg(target_arch = "aarch64")]
     if let [state] = states.as_mut_slice() {
         keccak_soft::permute::<ROUNDS_FULL>(state);
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    keccak::Keccak::new().with_f1600(|permute| {
+        for state in states {
+            permute(state);
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
     permute_lanes::<ROUNDS_FULL, N>(&keccak::Keccak::new(), states, [true; N], None);
 }
 
