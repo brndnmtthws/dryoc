@@ -32,6 +32,10 @@ pub fn copy_randombytes(dest: &mut [u8]) {
     fill_from(getrandom::fill, dest)
 }
 
+pub(crate) fn try_copy_randombytes(dest: &mut [u8]) -> Result<(), crate::Error> {
+    getrandom::fill(dest).map_err(|_| crate::Error::RandomnessUnavailable)
+}
+
 /// Fills `dest` with `fill`, panicking on failure. The shared body of the
 /// public entry points; takes the source as a parameter so tests can
 /// substitute a failing one.

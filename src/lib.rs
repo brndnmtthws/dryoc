@@ -10,7 +10,8 @@
 //!   NEON, SVE2), using runtime CPU detection with `std` and compile-time
 //!   target features without it.
 //! * **Post-Quantum Cryptography:** ML-KEM-768 (FIPS 203), X-Wing hybrid
-//!   (ML-KEM + X25519), and RFC 9180 HPKE sealed boxes.
+//!   (ML-KEM + X25519), RFC 9180 HPKE sealed boxes, and SLH-DSA-SHAKE-128s
+//!   signatures (FIPS 205).
 //! * **Type-Safe Rustaceous API:** Strongly-typed fixed-size keys, nonces, and
 //!   containers prevent length and type misuse at compile time.
 //! * **Classic Compatibility:** Drop-in libsodium-compatible functions
@@ -76,6 +77,7 @@
 //! | Key derivation (KDF & HKDF) | [`Kdf`](kdf), [`Hkdf`](hkdf) | [`crypto_kdf`](classic::crypto_kdf) |
 //! | Key exchange | [`Session`](kx) | [`crypto_kx`](classic::crypto_kx) |
 //! | Public-key signatures (Ed25519) | [`SigningKeyPair`](sign) | [`crypto_sign`](classic::crypto_sign) |
+//! | Post-quantum signatures (SLH-DSA-SHAKE-128s) | [`slh_dsa::shake_128s`] | N/A |
 #![cfg_attr(
     feature = "alloc",
     doc = "| Password hashing (Argon2id) | [`PwHash`](pwhash) | \
@@ -164,6 +166,9 @@ mod test_prelude {
     pub(crate) use alloc::string::{String, ToString};
     pub(crate) use alloc::vec::Vec;
 }
+#[cfg(test)]
+#[path = "../tests/support/vectors.rs"]
+mod test_vectors;
 #[cfg(any(
     all(feature = "protected", any(unix, windows)),
     all(doc, not(doctest), feature = "std")
@@ -266,6 +271,7 @@ pub mod sha256;
 pub mod sha3;
 pub mod sha512;
 pub mod sign;
+pub mod slh_dsa;
 /// # Base type definitions
 pub mod types;
 pub mod unsafe_code;

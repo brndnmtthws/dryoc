@@ -5,7 +5,80 @@ use std::vec;
 
 #[cfg(feature = "alloc")]
 use dryoc::precalc::PrecalcSecretKey;
-use vector_file::{bytes, records};
+use vector_file::{bytes, field, records};
+
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    wasm_bindgen_test::wasm_bindgen_test
+)]
+#[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
+fn slh_dsa_shake_128s_detached_signatures() {
+    use dryoc::slh_dsa::shake_128s::{KeyPair, SIGNATURE_BYTES, verify};
+    use dryoc::{Error, ErrorContext};
+    use zeroize::Zeroizing;
+
+    let key = KeyPair::generate().unwrap();
+    let imported = KeyPair::from_secret_key_bytes(key.as_secret_key_bytes()).unwrap();
+    let public = key.public_key();
+    assert_eq!(imported.public_key(), public);
+
+    let context = [0x80; 255];
+    let mut signature = [0; SIGNATURE_BYTES];
+    imported.sign_into(&mut signature, b"", &context).unwrap();
+    verify(&public, b"", &context, &signature).unwrap();
+    assert!(matches!(
+        verify(&public, b"", b"", &signature),
+        Err(Error::AuthenticationFailed)
+    ));
+
+    let mut wrong_public = public.clone();
+    wrong_public[0] ^= 1;
+    assert!(matches!(
+        verify(&wrong_public, b"", &context, &signature),
+        Err(Error::AuthenticationFailed)
+    ));
+
+    let oversized_context = [0; 256];
+    let previous_signature = signature;
+    assert!(matches!(
+        imported.sign_into(&mut signature, b"", &oversized_context),
+        Err(Error::InvalidLength {
+            context: ErrorContext::SignatureContext,
+            ..
+        })
+    ));
+    assert!(signature == previous_signature);
+    assert!(matches!(
+        verify(&public, b"", &oversized_context, &signature),
+        Err(Error::InvalidLength {
+            context: ErrorContext::SignatureContext,
+            ..
+        })
+    ));
+    assert!(matches!(
+        verify(&public, b"", &context, &signature[1..]),
+        Err(Error::InvalidLength {
+            context: ErrorContext::Signature,
+            ..
+        })
+    ));
+
+    let mut inconsistent_key = Zeroizing::new(*key.as_secret_key_bytes());
+    *inconsistent_key.last_mut().unwrap() ^= 1;
+    assert!(matches!(
+        KeyPair::from_secret_key_bytes(&inconsistent_key[..]),
+        Err(Error::InvalidKey {
+            context: ErrorContext::SecretKey
+        })
+    ));
+    assert!(matches!(
+        KeyPair::from_secret_key_bytes(&inconsistent_key[1..]),
+        Err(Error::InvalidLength {
+            context: ErrorContext::SecretKey,
+            ..
+        })
+    ));
+}
 
 struct RejectingByteArray<const LENGTH: usize>([u8; LENGTH]);
 
@@ -311,14 +384,14 @@ fn test_kem_public_api() {
     use dryoc::classic::crypto_kem::{crypto_kem_dec, crypto_kem_enc};
     use dryoc::constants::CRYPTO_KEM_CIPHERTEXTBYTES;
     use dryoc::kem::{self, Ciphertext, KeyPair, Seed, SharedSecret, StackKeyPair};
-    use dryoc::types::{ByteArray, Bytes};
+    use dryoc::types::ByteArray;
 
     // draft-connolly-cfrg-xwing-kem Appendix C, first vector.
     let vectors = include_str!("../src/mlkem/test-vectors/xwing_draft.txt");
     let first = &records(vectors)[0];
     let seed = Seed::try_from(bytes(first, "seed").as_slice()).expect("seed");
     let keypair = StackKeyPair::from_seed(&seed);
-    assert_eq!(keypair.public_key.as_slice(), bytes(first, "pk"));
+    assert_eq!(*keypair.public_key.as_array(), field(first, "pk"));
     let restored = StackKeyPair::from_secret_key(keypair.secret_key.clone());
     assert_eq!(restored.public_key, keypair.public_key);
 

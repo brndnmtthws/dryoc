@@ -7,6 +7,10 @@ against libsodium 1.0.22 — Xeon rows at `f33b8f8` (#194), Neoverse V3 rows at
 #194. See [Environment](#environment) for setup. Numbers are relative
 performance on those CPUs, not portable guarantees.
 
+The [SLH-DSA-SHAKE-128s benchmark](benchmarks/slh-dsa/README.md) compares
+key generation, hedged signing, and verification against OpenSSL in a
+separate Cargo workspace.
+
 ## Headline
 
 On the Xeon 6975P-C (at `f33b8f8`, same pinning/median), dryoc's runtime-detected AVX2/AVX-512

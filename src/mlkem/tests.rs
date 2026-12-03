@@ -7,16 +7,13 @@
 //! CCTV accumulated test. Every file was checked against libsodium 1.0.22.
 //! Each KEM test runs on every backend the CPU supports.
 
-#[path = "../../tests/support/vectors.rs"]
-mod vector_file;
-
-pub(crate) use vector_file::{field, records};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
 use super::*;
 use crate::keccak::Sponge;
 use crate::test_prelude::*;
+use crate::test_vectors::{field, records};
 
 fn keypair_vec(
     arith: Arith,

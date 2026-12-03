@@ -359,7 +359,7 @@ pub(crate) fn dec(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mlkem::tests::{field, records};
+    use crate::test_vectors::{field, records};
 
     /// The draft's Appendix C vectors, which libsodium reproduces: seed to
     /// key pair, deterministic encapsulation and decapsulation.

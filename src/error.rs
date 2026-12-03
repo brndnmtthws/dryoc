@@ -88,6 +88,9 @@ pub enum ErrorContext {
     TimeCost,
     /// An extendable-output function (XOF) state.
     Xof,
+    // Append new variants so existing discriminants remain unchanged.
+    /// An application context bound to a signature.
+    SignatureContext,
 }
 
 impl Display for ErrorContext {
@@ -135,6 +138,7 @@ impl Display for ErrorContext {
             Self::Tag => "tag",
             Self::TimeCost => "time cost",
             Self::Xof => "XOF",
+            Self::SignatureContext => "signature context",
         })
     }
 }
@@ -194,6 +198,10 @@ impl Display for ValueConstraint {
 pub enum Error {
     /// Authentication or signature verification failed.
     AuthenticationFailed,
+
+    /// The system or custom random number generator could not supply
+    /// randomness.
+    RandomnessUnavailable,
 
     /// A byte string or buffer had an invalid length.
     InvalidLength {
@@ -295,6 +303,7 @@ impl Display for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::AuthenticationFailed => f.write_str("authentication failed"),
+            Self::RandomnessUnavailable => f.write_str("randomness unavailable"),
             Self::InvalidLength {
                 context,
                 actual,

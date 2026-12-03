@@ -337,3 +337,35 @@ fn permute2_sha3<const ROUNDS: usize>(_: Sha3, a: &mut [u64; 25], b: &mut [u64; 
     // implies the `neon` the kernel is also compiled for.
     unsafe { permute2_sha3_unchecked::<ROUNDS>(a, b) }
 }
+
+/// Fixed-size SHAKE256 for the final two WOTS chains. Only the eight input
+/// words and two digest words per lane need to reach memory. The permutation
+/// uses the same value intrinsics as the full-state kernel.
+#[target_feature(enable = "neon,sha3")]
+fn shake256_64_unchecked(a: &mut [u64; 8], b: &mut [u64; 8]) {
+    macro_rules! load {
+        ($i:literal) => {
+            match $i {
+                i @ 0..=7 => vcombine_u64(vcreate_u64(a[i]), vcreate_u64(b[i])),
+                8 => vdupq_n_u64(u64::from(super::DOMAIN_SHAKE)),
+                16 => vdupq_n_u64(1 << 63),
+                _ => vdupq_n_u64(0),
+            }
+        };
+    }
+    macro_rules! store {
+        ($i:literal, $v:ident) => {
+            if let i @ 0..=1 = $i {
+                a[6 + i] = vgetq_lane_u64::<0>($v);
+                b[6 + i] = vgetq_lane_u64::<1>($v);
+            }
+        };
+    }
+    permute!(ROUNDS_FULL, load, store);
+}
+
+#[inline(always)]
+pub(super) fn shake256_64(_: Sha3, a: &mut [u64; 8], b: &mut [u64; 8]) {
+    // SAFETY: the token proves the required SHA3 and NEON features.
+    unsafe { shake256_64_unchecked(a, b) }
+}

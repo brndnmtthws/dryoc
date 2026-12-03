@@ -36,10 +36,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       # The LLVM engine reads source-based coverage counters instead of
       # single-stepping the tests under ptrace, which made the suite several
-      # times slower. The unoptimized suite still has tests near tarpaulin's
-      # default 60s timeout. python/ is its own Cargo workspace, tested by
-      # pytest; tarpaulin would otherwise report its sources as uncovered.
-      - run: mbx tarpaulin --engine llvm --timeout 300 --features nightly,wincode_0_6 --exclude-files 'python/*' --out Xml
+      # times slower. The ci profile also inlines the crypto kernels:
+      # unoptimized, instrumented SLH-DSA signing exceeds the test timeout.
+      # python/ is a separate workspace covered by pytest.
+      - run: mbx tarpaulin --engine llvm --profile ci --timeout 300 --features nightly,wincode_0_6 --exclude-files 'python/*' --out Xml
       - name: Upload to codecov.io
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         if: github.repository == 'brndnmtthws/dryoc'

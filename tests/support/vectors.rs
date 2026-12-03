@@ -1,15 +1,11 @@
-//! Parser for the known-answer files in `src/mlkem/test-vectors/`, shared by
-//! the unit tests (`src/mlkem/tests.rs`), the integration tests and the
-//! WebAssembly tests through `#[path]`. It uses nothing from the crate, so it
-//! builds in all three.
+//! Shared parser for the ML-KEM and SLH-DSA known-answer files.
 
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
 /// Parses a vector file: `#` comments, then blank-line-separated records of
-/// `key = value` lines. Works line by line, so a CRLF checkout (Windows)
-/// parses the same; a repeated key within a record is an error rather than
-/// a silent merge of two records.
+/// `key = value` lines (`key =` for an empty value). A CRLF checkout parses
+/// the same; a repeated key within a record is an error.
 pub(crate) fn records(text: &str) -> Vec<BTreeMap<&str, &str>> {
     let mut records = vec![BTreeMap::new()];
     for line in text.lines().filter(|line| !line.starts_with('#')) {
@@ -19,7 +15,8 @@ pub(crate) fn records(text: &str) -> Vec<BTreeMap<&str, &str>> {
                 records.push(BTreeMap::new());
             }
         } else {
-            let (key, value) = line.split_once(" = ").expect("key = value");
+            let (key, value) = line.split_once('=').expect("key = value");
+            let (key, value) = (key.trim_end(), value.trim_start());
             assert!(record.insert(key, value).is_none(), "repeated key {key}");
         }
     }
@@ -33,7 +30,8 @@ pub(crate) fn bytes(record: &BTreeMap<&str, &str>, key: &str) -> Vec<u8> {
 }
 
 /// Decodes the hex field `key` of `record` into a fixed-size array.
-#[allow(dead_code)] // The integration tests only use `bytes`.
 pub(crate) fn field<const LEN: usize>(record: &BTreeMap<&str, &str>, key: &str) -> [u8; LEN] {
-    bytes(record, key).try_into().expect("field length")
+    let mut output = [0; LEN];
+    hex::decode_to_slice(record[key], &mut output).expect("hex field of expected length");
+    output
 }

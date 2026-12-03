@@ -32,7 +32,7 @@ use dryoc::pwhash::VecPwHash;
 use dryoc::sign::{SigningKeyPair, VecSignedMessage};
 use dryoc::types::{ByteArray, Bytes, NewByteArray, StackByteArray};
 use dryoc::xof::{Shake128, TurboShake128, TurboShake256};
-use vector_file::{field, records};
+use vector_file::{bytes, field, records};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 fn unhex(hex: &str) -> Vec<u8> {
@@ -640,8 +640,8 @@ fn mlkem768_acvp_known_answer() {
         .try_into()
         .expect("seed length");
     let keypair = StackKeyPair::from_seed(&seed);
-    assert_eq!(keypair.public_key.as_slice(), unhex(keygen["ek"]));
-    assert_eq!(keypair.secret_key.as_slice(), unhex(keygen["dk"]));
+    assert_eq!(keypair.public_key.as_slice(), bytes(keygen, "ek"));
+    assert_eq!(keypair.secret_key.as_slice(), bytes(keygen, "dk"));
 
     let encap = &records(include_str!(
         "../src/mlkem/test-vectors/mlkem768_acvp_encap.txt"
