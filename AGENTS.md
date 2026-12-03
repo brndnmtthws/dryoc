@@ -115,7 +115,7 @@ RUSTFLAGS=-Ctarget-feature=+simd128 cargo test --profile ci-wasm --target wasm32
 Coverage is generated on nightly with:
 
 ```sh
-cargo +nightly tarpaulin --engine llvm --features nightly,wincode_0_6 --out Xml
+cargo +nightly tarpaulin --engine llvm --profile ci --features nightly,wincode_0_6 --out Xml
 ```
 
 Fuzzing lives in `fuzz/` and is isolated as its own workspace:
