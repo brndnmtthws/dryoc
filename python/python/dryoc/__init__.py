@@ -10,7 +10,8 @@ Modules:
 * :mod:`dryoc.box` -- public-key authenticated and anonymous (sealed) boxes
 * :mod:`dryoc.sealedbox` -- post-quantum sealed boxes (HPKE with X-Wing)
 * :mod:`dryoc.secretstream` -- encrypted message streams
-* :mod:`dryoc.sign` -- Ed25519 signatures
+* :mod:`dryoc.sign` -- Ed25519 and ML-DSA signatures
+* :mod:`dryoc.slh_dsa` -- hash-based post-quantum signatures (SLH-DSA)
 * :mod:`dryoc.kx` -- X25519 session-key exchange
 * :mod:`dryoc.kem` -- post-quantum key encapsulation (X-Wing, ML-KEM-768)
 * :mod:`dryoc.hash` -- SHA-2, SHA-3, BLAKE2b and SHAKE with the hashlib API
@@ -33,6 +34,7 @@ from dryoc import (
     secretbox,
     secretstream,
     sign,
+    slh_dsa,
 )
 from dryoc._dryoc import __version__, random_bytes
 from dryoc._types import EncryptedMessage
@@ -60,4 +62,5 @@ __all__ = [
     "secretbox",
     "secretstream",
     "sign",
+    "slh_dsa",
 ]

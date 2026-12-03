@@ -14,6 +14,7 @@ import pytest
 import dryoc
 from dryoc import aead, box, kdf, kem, kx, secretbox, secretstream, sign
 from dryoc import hash as dhash
+from dryoc.slh_dsa import shake_128s
 
 SECRETS: list[tuple[str, Callable[[], Any]]] = [
     ("secretbox.SecretBox", secretbox.SecretBox.generate),
@@ -23,6 +24,9 @@ SECRETS: list[tuple[str, Callable[[], Any]]] = [
     ("box.KeyPair", box.KeyPair.generate),
     ("secretstream.Key", secretstream.Key.generate),
     ("sign.SigningKey", sign.SigningKey.generate),
+    ("sign.mldsa65.SigningKey", sign.mldsa65.SigningKey.generate),
+    ("sign.mldsa87.SigningKey", sign.mldsa87.SigningKey.generate),
+    ("slh_dsa.shake_128s.SigningKey", shake_128s.SigningKey.generate),
     ("kdf.Kdf", lambda: kdf.Kdf.generate(b"context!")),
     ("kdf.HkdfSha256", kdf.HkdfSha256.generate),
     ("kdf.HkdfSha512", kdf.HkdfSha512.generate),
@@ -39,6 +43,9 @@ SECRETS: list[tuple[str, Callable[[], Any]]] = [
 PUBLICS: list[tuple[str, Callable[[], Any]]] = [
     ("box.PublicKey", lambda: box.KeyPair.generate().public_key),
     ("sign.VerifyKey", lambda: sign.SigningKey.generate().verify_key),
+    ("sign.mldsa65.VerifyKey", lambda: sign.mldsa65.SigningKey.generate().verify_key),
+    ("sign.mldsa87.VerifyKey", lambda: sign.mldsa87.SigningKey.generate().verify_key),
+    ("slh_dsa.shake_128s.VerifyKey", lambda: shake_128s.SigningKey.generate().verify_key),
     ("kem.xwing.PublicKey", lambda: kem.xwing.KeyPair.generate().public_key),
     ("kem.mlkem768.PublicKey", lambda: kem.mlkem768.KeyPair.generate().public_key),
 ]

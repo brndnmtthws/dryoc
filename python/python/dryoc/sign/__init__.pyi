@@ -2,7 +2,9 @@ from typing import ClassVar, Self, final
 
 from typing_extensions import Buffer
 
-__all__ = ["Ed25519ph", "SigningKey", "VerifyKey"]
+from dryoc.sign import mldsa65, mldsa87
+
+__all__ = ["Ed25519ph", "SigningKey", "VerifyKey", "mldsa65", "mldsa87"]
 
 @final
 class VerifyKey:

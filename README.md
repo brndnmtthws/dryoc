@@ -14,7 +14,7 @@
 | --- | --- |
 | Encrypt with a shared key | Use [`DryocAeadEnvelope`](src/dryocaead.rs) for XChaCha20-Poly1305 with a generated nonce. Use [`DryocSecretBox`](src/dryocsecretbox.rs) when you need the libsodium secret-box format. |
 | Encrypt to a recipient's public key | Use [`DryocSealedBox`](src/dryocsealedbox.rs) when both ends can use dryoc's X-Wing HPKE profile. It does not authenticate the sender and is not compatible with libsodium sealed boxes. |
-| Add post-quantum signatures | Use the [ML-DSA parameter set](src/sign.rs) your protocol requires. If you need a hash-based alternative, consider [SLH-DSA-SHAKE-128s](src/slh_dsa/mod.rs): larger signatures, slower signing. Both are Rust-only. |
+| Add post-quantum signatures | Use the [ML-DSA parameter set](src/sign.rs) your protocol requires. If you need a hash-based alternative, consider [SLH-DSA-SHAKE-128s](src/slh_dsa/mod.rs): larger signatures, slower signing. Both are [available in Python](python/README.md#post-quantum-signatures). |
 | Upgrade TLS or another established protocol | Follow that protocol's migration path. Don't build a handshake out of dryoc primitives. |
 
 See the [post-quantum migration guide](POST_QUANTUM.md), [API documentation](https://docs.rs/dryoc), and [libsodium compatibility notes](COMPATIBILITY.md).

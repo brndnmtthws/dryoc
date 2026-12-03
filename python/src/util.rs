@@ -210,7 +210,7 @@ pub(crate) fn fixed<const N: usize>(data: &[u8], what: &str) -> PyResult<StackBy
     })
 }
 
-/// Returns an optional associated-data argument as a slice.
+/// Borrows an optional bytes-like argument as a slice.
 pub(crate) fn opt_slice<'a>(data: &'a Option<Buf<'_>>) -> Option<&'a [u8]> {
     data.as_ref().map(Buf::as_slice)
 }
