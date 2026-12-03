@@ -76,8 +76,6 @@ pub enum ErrorContext {
     SecretKey,
     /// A signature.
     Signature,
-    /// An application context bound to a signature.
-    SignatureContext,
     /// A signed message.
     SignedMessage,
     /// A byte slice.
@@ -90,6 +88,9 @@ pub enum ErrorContext {
     TimeCost,
     /// An extendable-output function (XOF) state.
     Xof,
+    // Append new variants so existing discriminants remain unchanged.
+    /// An application context bound to a signature.
+    SignatureContext,
 }
 
 impl Display for ErrorContext {
@@ -131,13 +132,13 @@ impl Display for ErrorContext {
             Self::SecretBox => "secretbox",
             Self::SecretKey => "secret key",
             Self::Signature => "signature",
-            Self::SignatureContext => "signature context",
             Self::SignedMessage => "signed message",
             Self::Slice => "slice",
             Self::Subkey => "subkey",
             Self::Tag => "tag",
             Self::TimeCost => "time cost",
             Self::Xof => "XOF",
+            Self::SignatureContext => "signature context",
         })
     }
 }
