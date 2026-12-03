@@ -25,7 +25,7 @@ jobs:
         with:
           toolchain: nightly
           profile: minimal
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: coverage
       - name: Install cargo-tarpaulin

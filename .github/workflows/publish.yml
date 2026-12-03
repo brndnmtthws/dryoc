@@ -47,7 +47,7 @@ jobs:
           components: clippy
       # Tag pushes never save a cache, so restore the archive that the
       # `features / optional-features` job saves on main.
-      - uses: jdx/mr-boxington-action@v1
+      - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: features-optional-features
       - name: Install cargo-nextest

@@ -1,0 +1,17 @@
+name: Set up mbx
+description: Install the pinned mbx release and restore the job's Cargo target cache
+
+inputs:
+  cache-generation:
+    description: Job-specific cache namespace
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # v1.7.5 keeps build-script OUT_DIR output inside the archived target tree.
+    - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
+      with:
+        version: "1.32.0"
+        github-cache-mode: target
+        cache-generation: ${{ inputs.cache-generation }}
