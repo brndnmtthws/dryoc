@@ -1,19 +1,24 @@
 //! # Key encapsulation
 //!
-//! A key encapsulation mechanism (KEM) lets a sender create a fresh shared
-//! secret for the holder of a public key: [`encapsulate`] returns the shared
-//! secret and a ciphertext, and the recipient recovers the same secret with
-//! [`KeyPair::decapsulate`]. Only the recipient needs a key pair. Feed the
-//! shared secret to a key-derivation function such as [`crate::hkdf`] before
-//! using it as an encryption key. A KEM does not authenticate the sender;
-//! combine it with [`crate::sign`] or an authenticated protocol when that
-//! matters.
+//! Use this module when you need a key encapsulation mechanism (KEM) to
+//! establish a fresh shared secret for the holder of a public key:
+//! [`encapsulate`] returns a shared secret and ciphertext, and the recipient
+//! recovers that secret with [`KeyPair::decapsulate`]. Only the recipient
+//! needs a key pair.
 //!
-//! The items at the top of this module are [`xwing`], the hybrid of
-//! ML-KEM-768 and X25519 that libsodium's `crypto_kem_*` functions use. It
-//! stays secure if either component does, so it protects against quantum
-//! computers without giving up the security of elliptic-curve cryptography.
-//! [`mlkem768`] offers ML-KEM-768 alone for protocols that require it.
+//! A KEM does not encrypt messages or authenticate the sender. Use your
+//! protocol's key-derivation function to derive encryption keys from the
+//! shared secret. If you need sender authentication, use an authenticated
+//! protocol. For anonymous public-key encryption of a single message, see
+//! [`crate::dryocsealedbox`].
+//!
+//! The items re-exported at the top of this module are [`xwing`], the hybrid
+//! of ML-KEM-768 and X25519 behind libsodium's `crypto_kem_*` functions.
+//! X-Wing hedges across its two components under the construction's
+//! assumptions: it preserves classical security if ML-KEM-768 fails and adds
+//! post-quantum protection from ML-KEM-768, though X25519 is not a second
+//! post-quantum defense if ML-KEM-768 is broken. Use [`mlkem768`] when a
+//! protocol specifies ML-KEM-768 (FIPS 203) directly.
 //!
 //! # Example
 //!
@@ -296,8 +301,10 @@ pub mod xwing {
     //! # X-Wing (ML-KEM-768 + X25519)
     //!
     //! The hybrid KEM behind libsodium's `crypto_kem_*` functions; see
-    //! [`crate::classic::crypto_kem_xwing`] for the construction. The secret
-    //! key is a 32-byte seed.
+    //! [`crate::classic::crypto_kem_xwing`] for the construction. X-Wing
+    //! hedges across ML-KEM-768 and X25519; X25519 does not add a second
+    //! post-quantum defense if ML-KEM-768 fails. The secret key is a 32-byte
+    //! seed.
     use crate::classic::crypto_kem_xwing::crypto_kem_xwing_dec;
     use crate::constants::{
         CRYPTO_KEM_XWING_CIPHERTEXTBYTES, CRYPTO_KEM_XWING_PUBLICKEYBYTES,
@@ -328,10 +335,10 @@ pub mod xwing {
 pub mod mlkem768 {
     //! # ML-KEM-768
     //!
-    //! FIPS 203 ML-KEM-768 alone; see [`crate::classic::crypto_kem_mlkem768`].
-    //! Prefer [`super::xwing`] unless a protocol requires ML-KEM-768. The
-    //! secret key is FIPS 203's expanded decapsulation key, which contains
-    //! the public key.
+    //! Use ML-KEM-768 alone when your protocol specifies it (FIPS 203).
+    //! See [`crate::classic::crypto_kem_mlkem768`] for the Classic API or
+    //! [`super::xwing`] for the hybrid. The secret key is the FIPS 203 expanded
+    //! decapsulation key, which contains the public key.
     use crate::classic::crypto_kem_mlkem768::crypto_kem_mlkem768_dec;
     use crate::constants::{
         CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES, CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES,

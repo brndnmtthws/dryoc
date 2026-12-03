@@ -1,25 +1,26 @@
 //! # Public-key signatures
 //!
-//! A signer uses a secret key to sign a message. Anyone with the corresponding
-//! public key can verify that signature and detect changes to the message.
-//! Signatures do not encrypt the message.
+//! A signature lets a verifier check that a message was signed with the
+//! secret key corresponding to a trusted public key. Choose the algorithm
+//! and parameter set required by your protocol or policy:
 //!
-//! [`mldsa65`] and [`mldsa87`] implement Pure ML-DSA
-//! ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)): randomized detached
-//! signatures over complete messages, with an optional context. Signing time
-//! varies with the number of attempts. Secret sampling uses fixed memory
-//! access patterns except when an initial sample runs short, which is
-//! exceptionally rare.
+//! * [`mldsa65`] and [`mldsa87`]: Pure ML-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final))
+//!   randomized detached signatures over complete messages, with an optional
+//!   context. Signing time varies with the number of attempts. Secret sampling
+//!   uses fixed memory access patterns except when an initial sample runs
+//!   short, which is exceptionally rare.
+//! * [`SLH-DSA-SHAKE-128s`](crate::slh_dsa::shake_128s): a hash-based
+//!   alternative (FIPS 205), with 7,856-byte signatures, slower signing, and no
+//!   heap allocation.
+//! * [`SigningKeyPair::sign`] (top-level items in this module):
+//!   libsodium-compatible Ed25519 for protocols that require it. Use
+//!   [`Ed25519phSigner`] when a message is too large to keep in memory or
+//!   arrives in parts; it implements Ed25519ph (RFC 8032), a distinct scheme
+//!   whose signatures do not verify under single-part Ed25519 or vice versa.
 //!
-//! [`SigningKeyPair::sign`] signs a complete message with libsodium-compatible
-//! Ed25519. Use [`Ed25519phSigner`] when the message is too large to keep in
-//! memory or arrives in parts. It implements Ed25519ph (prehashed Ed25519,
-//! RFC 8032), which is a different signature scheme: its signatures cannot be
-//! verified by the single-part Ed25519 API, or vice versa.
-//!
-//! The verifier must obtain the signer's public key through a trusted channel.
-//! A signature only proves control of the matching secret key; it does not
-//! establish who owns that key.
+//! Signatures do not encrypt the message. A valid signature proves only
+//! control of the matching secret key, not who owns that key: verifiers must
+//! obtain the signer's public key through a trusted channel.
 //!
 //! Keep signing and encryption keys separate. Although Ed25519 keys can be
 //! converted to X25519 keys or derived from the same seed, doing so couples two
@@ -95,8 +96,9 @@
 //!
 //! ## Additional resources
 //!
+//! * For hash-based post-quantum signatures, see [`crate::slh_dsa`]
 //! * See the [libsodium documentation](https://doc.libsodium.org/public-key_cryptography/public-key_signatures)
-//!   for more about public-key signatures
+//!   for more about Ed25519 public-key signatures
 //! * For shared-key encryption, see [`DryocSecretBox`](crate::dryocsecretbox)
 //! * For encrypted message streams, see [`DryocStream`](crate::dryocstream)
 #![cfg_attr(

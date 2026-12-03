@@ -14,7 +14,9 @@ here.
 
 ## Implemented
 
-Implemented below, libsodium mirrors checked against [1.0.22](https://github.com/jedisct1/libsodium/releases/tag/1.0.22-RELEASE):
+Supported libsodium operations are checked against
+[1.0.22](https://github.com/jedisct1/libsodium/releases/tag/1.0.22-RELEASE).
+APIs marked as [dryoc extensions](#dryoc-extensions) are not part of libsodium.
 
 * [Public-key authenticated encryption](https://docs.rs/dryoc/latest/dryoc/dryocbox/index.html) (`crypto_box_*`) [libsodium link](https://doc.libsodium.org/public-key_cryptography/authenticated_encryption)
 * [Secret-key authenticated encryption](https://docs.rs/dryoc/latest/dryoc/dryocsecretbox/index.html) (`crypto_secretbox_*`) [libsodium link](https://doc.libsodium.org/secret-key_cryptography/secretbox)
@@ -33,9 +35,10 @@ Implemented below, libsodium mirrors checked against [1.0.22](https://github.com
 * [Key derivation](https://docs.rs/dryoc/latest/dryoc/kdf/index.html) (`crypto_kdf_*`) [libsodium link](https://doc.libsodium.org/key_derivation)
 * [Key exchange](https://docs.rs/dryoc/latest/dryoc/kx/index.html) (`crypto_kx_*`) [libsodium link](https://doc.libsodium.org/key_exchange)
 * [Post-quantum key encapsulation](https://docs.rs/dryoc/latest/dryoc/kem/index.html) with X-Wing and ML-KEM-768 (`crypto_kem_*`, `crypto_kem_xwing_*`, `crypto_kem_mlkem768_*`) [libsodium link](https://doc.libsodium.org/public-key_cryptography/key_encapsulation)
-* [Post-quantum sealed boxes](https://docs.rs/dryoc/latest/dryoc/dryocsealedbox/index.html): HPKE (RFC 9180) with X-Wing, HKDF-SHA256 and ChaCha20-Poly1305 (dryoc extension) [RFC 9180 link](https://www.rfc-editor.org/rfc/rfc9180.html)
+* [Post-quantum sealed boxes](src/dryocsealedbox.rs): dryoc's fixed HPKE profile with X-Wing (dryoc extension)
 * [Public-key signatures](https://docs.rs/dryoc/latest/dryoc/sign/index.html) (`crypto_sign_*`) [libsodium link](https://doc.libsodium.org/public-key_cryptography/public-key_signatures)
-* [Post-quantum signatures](src/slh_dsa/shake_128s.rs): SLH-DSA-SHAKE-128s (Rustaceous only) [NIST FIPS 205](https://doi.org/10.6028/NIST.FIPS.205)
+* [Post-quantum signatures (ML-DSA)](src/sign.rs): Pure ML-DSA-65 and ML-DSA-87 detached signatures (dryoc extension, Rustaceous only) [NIST FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)
+* [Post-quantum signatures (SLH-DSA)](src/slh_dsa/shake_128s.rs): SLH-DSA-SHAKE-128s detached signatures (dryoc extension, Rustaceous only) [NIST FIPS 205](https://doi.org/10.6028/NIST.FIPS.205)
 * [Ed25519 to Curve25519](https://docs.rs/dryoc/latest/dryoc/classic/crypto_sign_ed25519/index.html) (`crypto_sign_ed25519_*`) [libsodium link](https://doc.libsodium.org/advanced/ed25519-curve25519)
 * [Signature secret-key extraction helpers](https://docs.rs/dryoc/latest/dryoc/classic/crypto_sign_ed25519/index.html) (`crypto_sign_ed25519_sk_to_seed`, `crypto_sign_ed25519_sk_to_pk`) [libsodium link](https://doc.libsodium.org/public-key_cryptography/public-key_signatures)
 * [SHA-2 hashing](https://docs.rs/dryoc/latest/dryoc/classic/crypto_hash/index.html) (`crypto_hash_sha256_*`, `crypto_hash_sha512_*`) [libsodium link](https://doc.libsodium.org/advanced/sha-2_hash_function)
@@ -116,12 +119,18 @@ implemented. Other crates may provide equivalent functionality.
 
 ## dryoc extensions
 
-These APIs go beyond libsodium compatibility.
+These APIs go beyond libsodium compatibility and do not correspond to
+libsodium wire formats.
 
-* Post-quantum sealed boxes: HPKE (RFC 9180) with X-Wing, HKDF-SHA256, and
-  ChaCha20-Poly1305 (`src/dryocsealedbox.rs`).
-* Post-quantum signatures: pure SLH-DSA-SHAKE-128s with hedged signing and
-  standard FIPS 205 key and signature encodings (`src/slh_dsa/shake_128s.rs`).
+* Post-quantum sealed boxes: dryoc's fixed HPKE (RFC 9180) base-mode profile
+  with X-Wing, HKDF-SHA256, ChaCha20-Poly1305, empty `info`/AAD, no suite ID,
+  and fixed +1,136-byte overhead (`src/dryocsealedbox.rs`).
+* Post-quantum signatures (ML-DSA): Pure ML-DSA-65 and ML-DSA-87 detached
+  signatures with FIPS 204 key and signature encodings (`src/sign.rs`,
+  `src/sign/mldsa.rs`).
+* Post-quantum signatures (SLH-DSA): pure SLH-DSA-SHAKE-128s with hedged
+  signing and standard FIPS 205 key and signature encodings
+  (`src/slh_dsa/shake_128s.rs`).
 * AEAD envelopes: `DryocAeadEnvelope` / `VecEnvelope` store
   `nonce || ciphertext || tag` with a freshly generated nonce (`seal` /
   `open`); libsodium interop is at the `ciphertext || tag` box level

@@ -4,54 +4,57 @@
 
 # dryoc: Don't Roll Your Own Crypto™<sup>[^1]</sup>
 
-**dryoc** is a pure-Rust cryptography library with post-quantum encryption and signatures, protected memory, and `#![no_std]` support. It outperforms libsodium on common workloads (up to **4x**, see [benchmarks](BENCHMARKS.md)).
+**dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. The docs tell you which API to use, what it protects, and when to use something else.
 
 ![Granny says no](dryoc.png)
 
-## Why dryoc?
+## Choose an API
 
-* **Fast:** Pure Rust kernels with runtime CPU feature detection (AVX-512, AVX2, NEON, SVE2) that outperform libsodium's C implementations on common workloads.
-* **Post-quantum ready:** ML-KEM-768 key encapsulation, X-Wing hybrid (ML-KEM + X25519), RFC 9180 HPKE sealed boxes, ML-DSA-65 and ML-DSA-87 signatures (FIPS 204), and allocation-free SLH-DSA-SHAKE-128s signatures (FIPS 205).
-* **Type-safe API:** Fixed-size Rust types for keys, nonces, and ciphertexts that catch length and type errors at compile time.
-* **Libsodium compatible:** `crypto_*` API matching libsodium wire formats and functions for integration or migration (see [compatibility notes](COMPATIBILITY.md)).
-* **Hardened and flexible:** Protected memory on Unix and Windows, memory zeroization, `#![no_std]` / `alloc` support, and Serde implementations.
-* **Python and Wasm support:** Python 3.11+ bindings (`pip install dryoc`, including free-threaded CPython support) and WebAssembly (`wasm32-unknown-unknown`) with optional SIMD.
+| If you need to… | Start here |
+| --- | --- |
+| Encrypt with a shared key | Use [`DryocAeadEnvelope`](src/dryocaead.rs) for XChaCha20-Poly1305 with a generated nonce. Use [`DryocSecretBox`](src/dryocsecretbox.rs) when you need the libsodium secret-box format. |
+| Encrypt to a recipient's public key | Use [`DryocSealedBox`](src/dryocsealedbox.rs) when both ends can use dryoc's X-Wing HPKE profile. It does not authenticate the sender and is not compatible with libsodium sealed boxes. |
+| Add post-quantum signatures | Use the [ML-DSA parameter set](src/sign.rs) your protocol requires. If you need a hash-based alternative, consider [SLH-DSA-SHAKE-128s](src/slh_dsa/mod.rs): larger signatures, slower signing. Both are Rust-only. |
+| Upgrade TLS or another established protocol | Follow that protocol's migration path. Don't build a handshake out of dryoc primitives. |
+
+See the [post-quantum migration guide](POST_QUANTUM.md), [API documentation](https://docs.rs/dryoc), and [libsodium compatibility notes](COMPATIBILITY.md).
 
 ---
 
 ## Quick Start
 
-Add `dryoc` to your `Cargo.toml`:
+Add `dryoc` to your `Cargo.toml` (Rust 1.89+):
 
 ```toml
 [dependencies]
 dryoc = "2"
 ```
 
-Upgrading from dryoc 1.x? See [UPGRADING.md](UPGRADING.md).
+Upgrading from dryoc 1.x? See [UPGRADING.md](UPGRADING.md). For Python (`pip install dryoc` or `uv add dryoc`), see [python/README.md](python/README.md).
 
-### Type-Safe Rustaceous API (Recommended)
+### Shared-Key Encryption (`DryocAeadEnvelope`)
 
 ```rust
-use dryoc::dryocsecretbox::*;
-use dryoc::types::*;
+use dryoc::dryocaead::{DryocAeadEnvelope, Key};
+use dryoc::types::NewByteArray;
 
-// Generate a random key and nonce using type-safe fixed-size arrays
 let key = Key::generate();
-let nonce = Nonce::generate();
-let message = b"Hello, post-quantum world!";
+let message = b"Hello, world!";
 
-// Encrypt and authenticate in one step
-let box_ = DryocSecretBox::encrypt_to_vecbox(message, &nonce, &key).expect("encryption failed");
-let decrypted = box_.decrypt_to_vec(&nonce, &key).expect("authentication failed");
-assert_eq!(message, &decrypted[..]);
+// The envelope generates and stores a fresh nonce.
+let envelope =
+    DryocAeadEnvelope::seal_to_vecbox(message, None, &key).expect("seal failed");
+let decrypted = envelope.open_to_vec(None, &key).expect("open failed");
+assert_eq!(message, decrypted.as_slice());
 ```
+
+Pass `Some(aad)` instead of `None` to authenticate unencrypted metadata alongside the ciphertext.
 
 ---
 
 ## Performance
 
-Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process and buffers) comparing `dryoc` against libsodium 1.0.22:
+Pure-Rust kernels with runtime CPU feature detection (AVX-512, AVX2, NEON, SVE2, SHA-2/SHA-3) outperform libsodium 1.0.22 by up to **4x** on common workloads in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process and buffers):
 
 | Workload | Intel Xeon 6975P-C (AVX-512) | Arm Neoverse V3 (NEON/SVE2) |
 | --- | ---: | ---: |
@@ -62,19 +65,7 @@ Measured in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process 
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 
-*No special compiler flags required:* CPU extensions (AVX-512, AVX2, NEON, SVE2, SHA-2/SHA-3) are detected at runtime with `std`. Post-quantum operations (ML-KEM-768, X-Wing) achieve **1.5x–3.8x** performance gains over reference C code. Detailed benchmarks and methodology are available in [BENCHMARKS.md](BENCHMARKS.md).
-
----
-
-## Post-Quantum & Modern Features
-
-`dryoc` goes beyond classic NaCl/libsodium algorithms with these additional primitives:
-
-* **ML-KEM-768 and X-Wing hybrid:** NIST FIPS 203 post-quantum key encapsulation mechanism and the X-Wing post-quantum hybrid scheme (ML-KEM-768 + X25519).
-* **ML-DSA-65 and ML-DSA-87:** Pure ML-DSA detached signatures (FIPS 204) with an optional context, available in the Rust API under `dryoc::sign`.
-* **HPKE sealed boxes:** RFC 9180 Hybrid Public Key Encryption using X-Wing, HKDF-SHA256, and ChaCha20-Poly1305.
-* **SLH-DSA-SHAKE-128s:** Stateless hash-based signatures (NIST FIPS 205). Signing and verification need no heap allocation.
-* **SHA-3 and XOF:** SHA3-256/512 and SHAKE/TurboSHAKE extendable-output functions based on Keccak.
+*No special compiler flags required:* CPU extensions are detected at runtime with `std` (or selected from compile-time target features without `std`). Post-quantum KEM operations (ML-KEM-768, X-Wing) achieve **1.5x–3.8x** speedups over reference C code. Detailed methodology and numbers are in [BENCHMARKS.md](BENCHMARKS.md).
 
 ---
 
@@ -111,16 +102,16 @@ Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 
 ---
 
-## Security & Unsafe Code
+## Security, Compliance & Unsafe Code
 
-`dryoc` has not undergone a third-party security audit.
+`dryoc` has **not** undergone a third-party security audit. Implementing standard algorithms (such as FIPS 203, FIPS 204, or FIPS 205) does not provide FIPS module validation or CNSA product compliance.
 
-`dryoc` minimizes `unsafe` code: most of it is in OS protected-memory calls, zeroization, and vectorized SIMD/assembly kernels, plus a few small helpers. Every use is documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
+`dryoc` minimizes `unsafe` code: most of it is in OS protected-memory calls, zeroization, and vectorized SIMD/assembly kernels, plus a few small helpers. Every non-test use is documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
 
 ---
 
 ## License & Acknowledgements
 
-Licensed under the MIT License. Inspired by and compatible with [libsodium](https://doc.libsodium.org/) and [NaCl](https://nacl.cr.yp.to/).
+Licensed under the MIT License. Inspired by [libsodium](https://doc.libsodium.org/) and [NaCl](https://nacl.cr.yp.to/).
 
 [^1]: Not actually trademarked.

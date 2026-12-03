@@ -1,18 +1,21 @@
 //! # Post-quantum sealed boxes
 //!
-//! [`DryocSealedBox`] encrypts a message to a recipient's [`kem`](crate::kem)
-//! public key so that only the holder of the matching secret key can read
-//! it. Like [`DryocBox::seal`](crate::dryocbox::DryocBox::seal), it is
-//! anonymous: the sender needs no key pair, and the box does not identify the
-//! sender. Unlike it, the key agreement uses X-Wing, the hybrid of ML-KEM-768
-//! and X25519, so recorded boxes stay confidential even if a quantum computer
-//! later breaks X25519.
+//! Use [`DryocSealedBox`] to encrypt a message to one recipient. Obtain
+//! their [X-Wing public key](crate::kem::xwing::PublicKey) through a trusted
+//! channel. Anyone with that public key can seal a message; a sealed box
+//! does not authenticate its sender.
 //!
-//! Moving from [`DryocBox::seal`](crate::dryocbox::DryocBox::seal) takes two
-//! changes: generate the recipient's key pair with [`KeyPair`] from this
-//! module (a [`kem`](crate::kem) key pair), and use [`DryocSealedBox`] in
-//! place of [`DryocBox`](crate::dryocbox::DryocBox). The method names are the
-//! same. Boxes are larger: 1136 bytes of overhead instead of 48.
+//! X-Wing combines ML-KEM-768 and X25519. Under the construction's
+//! assumptions, either component can protect the shared secret if the
+//! other fails. X25519 alone does not protect against quantum attacks.
+//!
+//! This is dryoc's own fixed wire format, not a libsodium sealed box or a
+//! generic RFC 9180 container. Both ends must use matching X-Wing keys and
+//! this format. Moving from [`DryocBox::seal`](crate::dryocbox::DryocBox::seal)
+//! takes two changes: generate the recipient's key pair with [`KeyPair`] from
+//! this module, and use [`DryocSealedBox`] in place of
+//! [`DryocBox`](crate::dryocbox::DryocBox). The method names are the same;
+//! overhead is 1,136 bytes instead of 48.
 //!
 //! ## Format
 //!
@@ -27,11 +30,13 @@
 //! * KDF `0x0001`, HKDF-SHA256.
 //! * AEAD `0x0003`, ChaCha20-Poly1305.
 //!
-//! A box is HPKE's `(enc, ct)` output concatenated: `enc` (the 1120-byte
-//! X-Wing ciphertext), then the AEAD ciphertext, then its 16-byte tag. The box
-//! carries no suite identifier. Any HPKE implementation that supports this
-//! ciphersuite can open it. The tests check the implementation against the
-//! known-answer vector in [draft-ietf-hpke-pq-05][hpke-pq] Appendix A.5.
+//! A box is HPKE's `(enc, ct)` output concatenated: `enc` (the 1,120-byte
+//! X-Wing ciphertext), then the AEAD ciphertext, then its 16-byte tag, for
+//! 1,136 bytes of fixed overhead and no suite identifier. Other HPKE
+//! implementations interoperate only if configured for this exact base-mode
+//! profile, empty `info`/AAD, and `(enc, ct)` concatenation. The tests check
+//! the implementation against the known-answer vector in
+//! [draft-ietf-hpke-pq-05][hpke-pq] Appendix A.5.
 //! [draft-ietf-hpke-hpke-04][hpke-hpke], the RFC 9180 revision in IESG review,
 //! is backwards-compatible with RFC 9180 for this ciphersuite.
 //!
@@ -53,6 +58,11 @@
 //! [hpke-hpke]: https://datatracker.ietf.org/doc/draft-ietf-hpke-hpke/04/
 //!
 //! ## Example
+//!
+//! The `seal_to_vecbox`, `open_to_vec`, and `to_vec` convenience methods
+//! require `alloc`. Without `alloc`, use [`DryocSealedBox::seal`],
+//! [`DryocSealedBox::open`], and [`DryocSealedBox::to_bytes`] with
+//! [custom buffer types](crate::types::ResizableBytes).
 //!
 //! ```
 //! # #[cfg(feature = "alloc")]
