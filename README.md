@@ -4,7 +4,7 @@
 
 # dryoc: Don't Roll Your Own Crypto™<sup>[^1]</sup>
 
-**dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. The docs tell you which API to use, what it protects, and when to use something else.
+**dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. The docs offer concise recommendations for common use cases and explain the tradeoffs.
 
 ![Granny says no](dryoc.png)
 
