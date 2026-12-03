@@ -5,17 +5,17 @@ from pathlib import Path
 import pytest
 
 # Known-answer vectors vendored in the Rust crate (repository checkout only).
-RUST_VECTORS = Path(__file__).resolve().parents[2] / "src" / "mlkem" / "test-vectors"
+RUST_SRC = Path(__file__).resolve().parents[2] / "src"
 
 
-def load_vectors(name: str) -> list[dict[str, str]]:
+def load_vectors(name: str, *, algorithm: str = "mlkem") -> list[dict[str, str]]:
     """Parses a ``key = value`` record file from the Rust crate's vectors.
 
     Records are separated by blank lines; ``#`` lines are comments. Skips the
     calling test when the repository's vector directory is not available
     (for example, when testing an unpacked sdist).
     """
-    path = RUST_VECTORS / name
+    path = RUST_SRC / algorithm / "test-vectors" / name
     if not path.is_file():
         pytest.skip(f"Rust test vectors not found at {path} (not a repository checkout)")
     records: list[dict[str, str]] = [{}]
@@ -26,9 +26,9 @@ def load_vectors(name: str) -> list[dict[str, str]]:
             if records[-1]:
                 records.append({})
             continue
-        key, value = line.split(" = ", 1)
+        key, value = line.split(" =", 1)
         assert key not in records[-1], f"repeated key {key} in {name}"
-        records[-1][key] = value
+        records[-1][key] = value.lstrip()
     return [record for record in records if record]
 
 

@@ -63,6 +63,12 @@ from dryoc.secretstream import Key as secretstream_Key
 from dryoc.sign import Ed25519ph as sign_Ed25519ph
 from dryoc.sign import SigningKey as sign_SigningKey
 from dryoc.sign import VerifyKey as sign_VerifyKey
+from dryoc.sign.mldsa65 import SigningKey as mldsa65_SigningKey
+from dryoc.sign.mldsa65 import VerifyKey as mldsa65_VerifyKey
+from dryoc.sign.mldsa87 import SigningKey as mldsa87_SigningKey
+from dryoc.sign.mldsa87 import VerifyKey as mldsa87_VerifyKey
+from dryoc.slh_dsa.shake_128s import SigningKey as shake_128s_SigningKey
+from dryoc.slh_dsa.shake_128s import VerifyKey as shake_128s_VerifyKey
 
 __all__ = [
     "__version__",
@@ -111,6 +117,10 @@ __all__ = [
     "mac_hmac_sha512",
     "mac_hmac_sha512256",
     "mac_poly1305",
+    "mldsa65_SigningKey",
+    "mldsa65_VerifyKey",
+    "mldsa87_SigningKey",
+    "mldsa87_VerifyKey",
     "mlkem768_KeyPair",
     "mlkem768_PublicKey",
     "mlkem768_SecretKey",
@@ -124,6 +134,8 @@ __all__ = [
     "secretstream_Decryptor",
     "secretstream_Encryptor",
     "secretstream_Key",
+    "shake_128s_SigningKey",
+    "shake_128s_VerifyKey",
     "sign_Ed25519ph",
     "sign_SigningKey",
     "sign_VerifyKey",

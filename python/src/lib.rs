@@ -25,6 +25,7 @@ mod pwhash;
 mod secretbox;
 mod secretstream;
 mod sign;
+mod slh_dsa;
 mod util;
 
 fn add<T: pyo3::PyTypeInfo>(module: &Bound<'_, PyModule>, name: &str) -> PyResult<()> {
@@ -129,6 +130,12 @@ fn _dryoc(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add::<sign::SigningKey>(m, "sign_SigningKey")?;
     add::<sign::VerifyKey>(m, "sign_VerifyKey")?;
     add::<sign::Ed25519ph>(m, "sign_Ed25519ph")?;
+    add::<sign::mldsa65::SigningKey>(m, "mldsa65_SigningKey")?;
+    add::<sign::mldsa65::VerifyKey>(m, "mldsa65_VerifyKey")?;
+    add::<sign::mldsa87::SigningKey>(m, "mldsa87_SigningKey")?;
+    add::<sign::mldsa87::VerifyKey>(m, "mldsa87_VerifyKey")?;
+    add::<slh_dsa::SigningKey>(m, "shake_128s_SigningKey")?;
+    add::<slh_dsa::VerifyKey>(m, "shake_128s_VerifyKey")?;
 
     m.add(
         "pwhash_hash_password",

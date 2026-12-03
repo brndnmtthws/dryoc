@@ -2,12 +2,12 @@
 
 **Don't Roll Your Own Crypto.** Typed Python bindings to
 [dryoc](https://github.com/brndnmtthws/dryoc), a pure-Rust cryptography
-library with SIMD acceleration and post-quantum encryption.
+library with SIMD acceleration and post-quantum encryption and signatures.
 
 - Authenticated encryption, public-key boxes, classic and post-quantum sealed
-  boxes, encrypted streams, Ed25519 signatures, key exchange, Argon2 password
-  hashing, BLAKE2b/SHA-2/SHA-3/SHAKE hashing, HMAC, HKDF, and post-quantum
-  key encapsulation (ML-KEM-768 and X-Wing).
+  boxes, encrypted streams, Ed25519, ML-DSA and SLH-DSA signatures, key
+  exchange, Argon2 password hashing, BLAKE2b/SHA-2/SHA-3/SHAKE hashing,
+  HMAC, HKDF, and post-quantum key encapsulation (ML-KEM-768 and X-Wing).
 - Output interoperates with libsodium (and so with PyNaCl, libsodium.js,
   and friends) for the libsodium-defined formats listed in
   [Compatibility](#compatibility).
@@ -151,8 +151,32 @@ except CryptoError:
 ```
 
 `dryoc.sign.Ed25519ph` signs messages too large to hold in memory,
-incrementally. Post-quantum signatures (ML-DSA-65/87 and SLH-DSA-SHAKE-128s)
-are currently available in the Rust crate only.
+incrementally.
+
+### Post-quantum signatures
+
+ML-DSA-65, ML-DSA-87, and SLH-DSA-SHAKE-128s debuted in Rust in 2.1.0.
+Python bindings are available starting in 2.1.1.
+
+```python
+from dryoc.sign import mldsa65
+
+signing_key = mldsa65.SigningKey.generate()
+context = b"manifest-v1"
+message = b"release manifest"
+signature = signing_key.sign(message, context=context)
+
+verify_key = mldsa65.VerifyKey.from_bytes(bytes(signing_key.verify_key))
+verify_key.verify(signature, message, context=context)
+```
+
+Use `dryoc.sign.mldsa87` if your protocol requires ML-DSA-87, or
+`dryoc.slh_dsa.shake_128s` for a hash-based alternative with larger signatures
+and slower signing. These schemes produce detached signatures, not the
+libsodium `crypto_sign` format. The verifier needs a trusted verification
+key and the same context, if supplied; the context is not part of the
+signature. Keep `bytes(signing_key)` secret: it exports a 32-byte seed for
+ML-DSA or the raw FIPS 205 secret key for SLH-DSA.
 
 ### Password hashing
 
@@ -247,10 +271,11 @@ authenticator `Poly1305`.
   atomically with respect to its own methods, even on free-threaded CPython;
   writing to other buffers (a `memoryview`, `array`, NumPy array) from
   another thread while a call copies them is a race, as with `hashlib`.
-- **Threads.** Password hashing and operations on inputs of 2 KiB or more run
-  with the GIL released. Key objects are immutable; stateful objects
-  (hashers, MACs, streams) serialize concurrent calls. The extension declares
-  support for free-threaded CPython.
+- **Threads.** Password hashing, post-quantum signing, verification and key
+  generation, and operations on inputs of 2 KiB or more run with the GIL
+  released. Key objects are immutable; stateful objects (hashers, MACs,
+  streams) serialize concurrent calls. The extension supports free-threaded
+  CPython.
 
 ## Compatibility
 

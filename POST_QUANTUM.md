@@ -36,9 +36,10 @@ symmetric encryption and follow its nonce rules.
   construction's assumptions. X25519 alone does not protect against quantum
   attacks if ML-KEM-768 fails. Both KEMs are also available in Python.
 - **Signatures:** [`sign`](src/sign.rs) and [`slh_dsa`](src/slh_dsa/mod.rs)
-  document the available schemes and their tradeoffs. Post-quantum signatures
-  are Rust-only. Whether you are changing algorithms or not, verifiers need a
-  trusted way to obtain the correct verification key.
+  document the available schemes and their tradeoffs. Python exposes
+  [the same post-quantum schemes](python/README.md#post-quantum-signatures).
+  Whether you are changing algorithms or not, verifiers need a trusted way
+  to obtain the correct verification key.
 
 ## Designing for safe migration
 

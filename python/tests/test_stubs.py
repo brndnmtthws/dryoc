@@ -11,14 +11,20 @@ import pytest
 import dryoc
 
 PACKAGE = Path(dryoc.__file__).parent
-STUBS = sorted(path for path in PACKAGE.rglob("*.pyi") if not path.name.startswith("_"))
+STUBS = sorted(
+    path
+    for path in PACKAGE.rglob("*.pyi")
+    if not path.name.startswith("_") or path.name == "__init__.pyi"
+)
 
 # Dunders whose behavior is implied by the protocol; they need no docstring.
 UNDOCUMENTED = {"__enter__", "__eq__", "__exit__", "__hash__", "__iter__", "__len__", "__repr__"}
 
 
 def module_name(stub: Path) -> str:
-    return ".".join(("dryoc", *stub.relative_to(PACKAGE).with_suffix("").parts))
+    path = stub.relative_to(PACKAGE)
+    module = path.parent if path.name == "__init__.pyi" else path.with_suffix("")
+    return ".".join(("dryoc", *module.parts))
 
 
 def members(stub: Path) -> list[tuple[str, str | None, list[object]]]:

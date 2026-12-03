@@ -16,8 +16,10 @@ use crate::util::{
     Buf, CryptoError, DryocError, Locked, OrRaise, fixed, maybe_detach, public_key_class,
 };
 
-/// Every verification failure, including a malformed signature or public
-/// key, is reported as `CryptoError`.
+mod mldsa;
+pub use mldsa::{mldsa65, mldsa87};
+
+/// Maps Ed25519 authentication failures to `CryptoError`.
 fn verification_failed(error: dryoc::Error) -> PyErr {
     CryptoError::new_err(format!("signature verification failed: {error}"))
 }
