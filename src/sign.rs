@@ -1,15 +1,21 @@
 //! # Public-key signatures
 //!
-//! This module provides libsodium-compatible Ed25519 signatures. A signer uses
-//! a secret key to sign a message. Anyone with the corresponding public key can
-//! verify that signature and detect changes to the message. Signatures do not
-//! encrypt the message.
+//! A signer uses a secret key to sign a message. Anyone with the corresponding
+//! public key can verify that signature and detect changes to the message.
+//! Signatures do not encrypt the message.
 //!
-//! [`SigningKeyPair::sign`] signs a complete message with Ed25519. Use
-//! [`Ed25519phSigner`] when the message is too large to keep in memory or
-//! arrives in parts. It implements Ed25519ph (prehashed Ed25519, RFC 8032),
-//! which is a different signature scheme: its signatures cannot be verified by
-//! the single-part Ed25519 API, or vice versa.
+//! [`mldsa65`] and [`mldsa87`] implement Pure ML-DSA
+//! ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)): randomized detached
+//! signatures over complete messages, with an optional context. Signing time
+//! varies with the number of attempts. Secret sampling uses fixed memory
+//! access patterns except when an initial sample runs short, which is
+//! exceptionally rare.
+//!
+//! [`SigningKeyPair::sign`] signs a complete message with libsodium-compatible
+//! Ed25519. Use [`Ed25519phSigner`] when the message is too large to keep in
+//! memory or arrives in parts. It implements Ed25519ph (prehashed Ed25519,
+//! RFC 8032), which is a different signature scheme: its signatures cannot be
+//! verified by the single-part Ed25519 API, or vice versa.
 //!
 //! The verifier must obtain the signer's public key through a trusted channel.
 //! A signature only proves control of the matching secret key; it does not
@@ -19,7 +25,7 @@
 //! converted to X25519 keys or derived from the same seed, doing so couples two
 //! distinct security roles.
 //!
-//! Signing secret keys include both the seed and public key. Use
+//! Ed25519 secret keys include both the seed and public key. Use
 //! [`secret_key_to_seed`], [`secret_key_to_public_key`],
 //! [`SigningKeyPair::to_seed`], or [`SigningKeyPair::to_public_key`] to extract
 //! those parts when interoperating with libsodium-style key storage.
@@ -121,6 +127,9 @@ use crate::constants::{
 use crate::error::{Error, ErrorContext};
 use crate::types::*;
 use crate::utils::{ct_eq_bytes, split_prefix};
+
+mod mldsa;
+pub use mldsa::{mldsa65, mldsa87};
 
 /// Stack-allocated public key for message signing.
 pub type PublicKey = StackByteArray<CRYPTO_SIGN_PUBLICKEYBYTES>;

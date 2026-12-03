@@ -1,5 +1,5 @@
 //! AVX2 and AVX-512 helpers shared by the x86-64 kernels (`chacha20`,
-//! `salsa20`, `blake2b`, `argon2`, `mlkem`, `keccak`, `poly1305`,
+//! `salsa20`, `blake2b`, `argon2`, `mlkem`, `mldsa`, `keccak`, `poly1305`,
 //! `edwards25519`): the CPU feature tokens, the stream ciphers' kernel
 //! variants, vector loads and stores, the lane-set input, counter and
 //! transposes, the keystream XOR into a [`Dest`], the feed-forward XOR of a

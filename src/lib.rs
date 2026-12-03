@@ -10,8 +10,8 @@
 //!   NEON, SVE2), using runtime CPU detection with `std` and compile-time
 //!   target features without it.
 //! * **Post-Quantum Cryptography:** ML-KEM-768 (FIPS 203), X-Wing hybrid
-//!   (ML-KEM + X25519), RFC 9180 HPKE sealed boxes, and SLH-DSA-SHAKE-128s
-//!   signatures (FIPS 205).
+//!   (ML-KEM + X25519), RFC 9180 HPKE sealed boxes, ML-DSA-65 and ML-DSA-87
+//!   signatures (FIPS 204), and SLH-DSA-SHAKE-128s signatures (FIPS 205).
 //! * **Type-Safe Rustaceous API:** Strongly-typed fixed-size keys, nonces, and
 //!   containers prevent length and type misuse at compile time.
 //! * **Classic Compatibility:** Drop-in libsodium-compatible functions
@@ -77,6 +77,7 @@
 //! | Key derivation (KDF & HKDF) | [`Kdf`](kdf), [`Hkdf`](hkdf) | [`crypto_kdf`](classic::crypto_kdf) |
 //! | Key exchange | [`Session`](kx) | [`crypto_kx`](classic::crypto_kx) |
 //! | Public-key signatures (Ed25519) | [`SigningKeyPair`](sign) | [`crypto_sign`](classic::crypto_sign) |
+//! | Post-quantum signatures (ML-DSA) | [`sign::mldsa65`], [`sign::mldsa87`] | N/A |
 //! | Post-quantum signatures (SLH-DSA-SHAKE-128s) | [`slh_dsa::shake_128s`] | N/A |
 #![cfg_attr(
     feature = "alloc",
@@ -188,6 +189,7 @@ mod chacha20;
 mod edwards25519;
 mod fe25519;
 mod keccak;
+mod mldsa;
 mod mlkem;
 #[cfg(all(test, dryoc_native_tests))]
 mod native_test_util;

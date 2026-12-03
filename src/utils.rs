@@ -110,6 +110,15 @@ pub(crate) fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).unwrap_u8() == 1
 }
 
+/// Byte equality with subtle's `Choice` barrier and operands passed by value.
+/// This avoids an unwiped stack slot for secret operands when optimizing for
+/// size.
+#[inline(always)]
+pub(crate) fn ct_eq_u8(a: u8, b: u8) -> subtle::Choice {
+    let diff = a ^ b;
+    subtle::Choice::from(((diff | diff.wrapping_neg()) >> 7) ^ 1)
+}
+
 /// Zeroizes `bytes` with volatile stores like [`zeroize::Zeroize`], but
 /// sixteen bytes at a time. The `zeroize` crate issues one volatile store per
 /// byte, which dominates the cost of small-message operations whose state

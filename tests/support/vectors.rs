@@ -1,4 +1,5 @@
-//! Shared parser for the ML-KEM and SLH-DSA known-answer files.
+//! Shared parser for ML-KEM, ML-DSA, and SLH-DSA known-answer files.
+//! Included by unit, integration, and WebAssembly tests through `#[path]`.
 
 use std::collections::BTreeMap;
 use std::vec::Vec;

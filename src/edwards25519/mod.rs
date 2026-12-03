@@ -17,7 +17,7 @@
 //!
 //! Both tables are precomputed constants in [`tables`].
 
-use subtle::{Choice, ConditionallySelectable};
+use subtle::ConditionallySelectable;
 use zeroize::Zeroize;
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
@@ -712,19 +712,10 @@ fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
 fn select_row_scalar(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     let mut acc = Niels::IDENTITY;
     for (j, entry) in row.iter().enumerate() {
-        acc = Niels::conditional_select(&acc, entry, ct_eq_u8(magnitude, j as u8 + 1));
+        acc =
+            Niels::conditional_select(&acc, entry, crate::utils::ct_eq_u8(magnitude, j as u8 + 1));
     }
     *out = acc;
-}
-
-/// `a == b` as a [`Choice`]: the arithmetic of subtle's `u8::ct_eq` and its
-/// `Choice` barrier, with both operands by value. `ConstantTimeEq::ct_eq`
-/// takes references and is out of line at opt-level `z`, which puts the
-/// secret digit magnitude in a stack slot that nothing wipes.
-#[inline(always)]
-fn ct_eq_u8(a: u8, b: u8) -> Choice {
-    let x = a ^ b;
-    Choice::from(((x | x.wrapping_neg()) >> 7) ^ 1)
 }
 
 /// Selects `[digit * 256^k] B` for `digit` in `-8..=8` from `row` in the
