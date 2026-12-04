@@ -1,7 +1,5 @@
 [![Docs](https://docs.rs/dryoc/badge.svg)](https://docs.rs/dryoc) [![Crates.io](https://img.shields.io/crates/v/dryoc)](https://crates.io/crates/dryoc) [![Build & test](https://github.com/brndnmtthws/dryoc/actions/workflows/build-and-test.yml/badge.svg)](https://github.com/brndnmtthws/dryoc/actions/workflows/build-and-test.yml) [![Codecov](https://img.shields.io/codecov/c/github/brndnmtthws/dryoc)](https://app.codecov.io/gh/brndnmtthws/dryoc/)
 
-[💬 Join the Matrix chat](https://matrix.to/#/#dryoc:frens.io)
-
 # dryoc: Don't Roll Your Own Crypto™<sup>[^1]</sup>
 
 **dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. The docs offer concise recommendations for common use cases and explain the tradeoffs.
