@@ -1,25 +1,17 @@
 //! # SHA-3 hash algorithms
 //!
-//! Provides implementations of the SHA3-256 and SHA3-512 hash algorithms.
-//!
-//! SHA-3 hashes are unkeyed cryptographic hash functions. They turn arbitrary
-//! input bytes into fixed-size digests. Hashes are useful for fingerprints and
-//! compatibility with protocols that require SHA-3, but they do not
-//! authenticate messages by themselves. Use [`crate::auth`] or [`crate::hmac`]
-//! when a secret key must be involved.
+//! Use [`Sha3256`] or [`Sha3512`] to fingerprint data or match a protocol
+//! that requires SHA-3. They produce 32- and 64-byte digests, respectively.
+//! Compare the result with a trusted digest to check the data; use
+//! [`Auth`](crate::auth::Auth) to authenticate a message with a shared secret
+//! key.
 //!
 //! ## Example
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::sha3::Sha3256;
+//! use dryoc::sha3::{Digest256, Sha3256};
 //!
-//! let mut state = Sha3256::new();
-//! state.update(b"The web of our life is of a mingled yarn.");
-//! let hash = state.finalize_to_vec();
-//! assert_eq!(hash.len(), 32);
-//! # }
+//! let digest: Digest256 = Sha3256::compute(b"file contents");
 //! ```
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;

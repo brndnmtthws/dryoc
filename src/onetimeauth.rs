@@ -1,31 +1,25 @@
 //! # One-time authentication
 //!
-//! [`OnetimeAuth`] implements libsodium's one-time authentication, based on the
-//! Poly1305 message authentication code.
+//! Use [`OnetimeAuth`] when your protocol specifies Poly1305 and provides a
+//! fresh secret key for each message. It computes and verifies tags compatible
+//! with libsodium's `crypto_onetimeauth`.
 //!
-//! Use [`OnetimeAuth`] to authenticate messages when:
+//! Never use the same key to create tags for two different messages: an
+//! attacker could forge tags. Verify a received message with the key assigned
+//! to that message. If you need to authenticate many messages with one shared
+//! key, use [`Auth`](crate::auth::Auth) instead.
 //!
-//! * you need to authenticate a message with a one-time Poly1305 key
-//! * your protocol derives a unique key for every distinct message
-//!
-//! Never use the same key to authenticate two different messages. Poly1305 key
-//! reuse can let an attacker forge authentication codes. Reusing the key to
-//! verify the authentication code for the same message is safe.
-//!
-//! # Rustaceous API example, single-part interface
+//! # Example
 //!
 //! ```
-//! use dryoc::onetimeauth::*;
-//! use dryoc::types::*;
+//! use dryoc::onetimeauth::{Key, Mac, OnetimeAuth};
+//! use dryoc::types::NewByteArray;
 //!
-//! // Generate a random key
-//! let key = Key::generate();
+//! let key = Key::generate(); // The secret key is for this message only.
+//! let message = b"Data to authenticate";
 //!
-//! // Compute the MAC. Use the key only for this message.
-//! let mac: Mac = OnetimeAuth::compute(&key, b"Data to authenticate");
-//!
-//! // Verify the MAC
-//! OnetimeAuth::compute_and_verify(&mac, &key, b"Data to authenticate").expect("verify failed");
+//! let tag: Mac = OnetimeAuth::compute(&key, message);
+//! OnetimeAuth::compute_and_verify(&tag, &key, message).expect("verification failed");
 //! ```
 //!
 //! # Rustaceous API example, incremental interface

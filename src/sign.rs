@@ -1,102 +1,106 @@
 //! # Public-key signatures
 //!
-//! A signature lets a verifier check that a message was signed with the
-//! secret key corresponding to a trusted public key. Choose the algorithm
-//! and parameter set required by your protocol or policy:
+//! Sign a message, such as a release manifest, so others can verify it using
+//! your public key. Signing does not hide the message. Keep the signing key
+//! secret and separate from encryption keys. Verifiers must get the signer's
+//! public key through a trusted channel: a valid signature does not tell them
+//! who owns an unfamiliar key.
 //!
-//! * [`mldsa65`] and [`mldsa87`]: Pure ML-DSA ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final))
-//!   randomized detached signatures over complete messages, with an optional
-//!   context. Signing time varies with the number of attempts. Secret sampling
-//!   uses fixed memory access patterns except when an initial sample runs
-//!   short, which is exceptionally rare.
-//! * [`SLH-DSA-SHAKE-128s`](crate::slh_dsa::shake_128s): a hash-based
-//!   alternative (FIPS 205), with 7,856-byte signatures, slower signing, and no
-//!   heap allocation.
-//! * [`SigningKeyPair::sign`] (top-level items in this module):
-//!   libsodium-compatible Ed25519 for protocols that require it. Use
-//!   [`Ed25519phSigner`] when a message is too large to keep in memory or
-//!   arrives in parts; it implements Ed25519ph (RFC 8032), a distinct scheme
-//!   whose signatures do not verify under single-part Ed25519 or vice versa.
+//! Follow the algorithm, parameters and signature format your peers or
+//! protocol require. This module provides libsodium-compatible Ed25519 and
+//! post-quantum ML-DSA. Use [`Ed25519phSigner`] to process a message in parts
+//! only if both sides use Ed25519ph; its signatures are not interchangeable
+//! with Ed25519 signatures. For a hash-based post-quantum alternative, see
+//! [`crate::slh_dsa`].
 //!
-//! Signatures do not encrypt the message. A valid signature proves only
-//! control of the matching secret key, not who owns that key: verifiers must
-//! obtain the signer's public key through a trusted channel.
+//! Generate new signing keys with the algorithm's `generate` method. A
+//! password is not a signing seed.
 //!
-//! Keep signing and encryption keys separate. Although Ed25519 keys can be
-//! converted to X25519 keys or derived from the same seed, doing so couples two
-//! distinct security roles.
-//!
-//! Ed25519 secret keys include both the seed and public key. Use
-//! [`secret_key_to_seed`], [`secret_key_to_public_key`],
-//! [`SigningKeyPair::to_seed`], or [`SigningKeyPair::to_public_key`] to extract
-//! those parts when interoperating with libsodium-style key storage.
-//!
-//! ## Rustaceous API example, single-part
+//! ## Sign and verify a complete message with Ed25519
 //!
 //! ```
 //! # #[cfg(feature = "alloc")]
 //! # {
-//! use dryoc::sign::*;
+//! use dryoc::sign::{StackSigningKeyPair, VecSignedMessage};
 //!
-//! // Generate a random keypair, using default types
-//! let keypair = StackSigningKeyPair::generate();
-//! let message = b"Fair is foul, and foul is fair: Hover through the fog and filthy air.";
+//! let signer = StackSigningKeyPair::generate();
+//! let message = b"release manifest";
 //!
-//! // Sign the message into a Vec-backed signed message
-//! let signed_message = keypair.sign_to_vecbox(message);
+//! // The combined Ed25519 format stores the signature before the message.
+//! let signed = signer.sign_to_vecbox(message).to_vec();
 //!
-//! // Verify the message signature
-//! signed_message
-//!     .verify(&keypair.public_key)
+//! // In an application, obtain this public key through a trusted channel,
+//! // not from the unverified message.
+//! let trusted_signer_key = &signer.public_key;
+//! let received = VecSignedMessage::from_bytes(&signed).expect("read signed message");
+//! received
+//!     .verify(trusted_signer_key)
 //!     .expect("verification failed");
+//! assert_eq!(received.message().as_slice(), message);
 //! # }
 //! ```
 //!
-//! ## Extracting key material
+//! ## Extracting Ed25519 key material
+//!
+//! Ed25519 secret keys contain the seed and public key in libsodium's format.
+//! Use [`secret_key_to_seed`], [`secret_key_to_public_key`],
+//! [`SigningKeyPair::to_seed`] or [`SigningKeyPair::to_public_key`] to extract
+//! them. Keep the seed secret: it can recreate the signing key.
+//!
+//! Although Ed25519 keys can be converted to X25519 keys or derived from the
+//! same seed, doing so couples the signing and encryption keys. Generate
+//! them separately.
 //!
 //! ```
 //! use dryoc::sign::*;
 //!
-//! let seed = Seed::from([7u8; dryoc::constants::CRYPTO_SIGN_SEEDBYTES]);
-//! let keypair = StackSigningKeyPair::from_seed(&seed);
-//!
+//! let keypair = StackSigningKeyPair::generate();
 //! let extracted_seed: Seed = keypair.to_seed();
 //! let extracted_public_key: PublicKey = keypair.to_public_key();
 //!
-//! assert_eq!(extracted_seed, seed);
+//! let restored = StackSigningKeyPair::from_seed(&extracted_seed);
+//! assert_eq!(restored.public_key, keypair.public_key);
 //! assert_eq!(extracted_public_key, keypair.public_key);
 //! ```
 //!
 //! ## Ed25519ph (multi-part) interface
 //!
+//! Ed25519ph is the distinct prehashed signature scheme defined in RFC 8032.
+//! Sign and verify the same bytes in the same order. The chunk boundaries do
+//! not have to match.
+//!
 //! ```
-//! use dryoc::sign::*;
+//! use dryoc::sign::{Ed25519phSigner, Signature, StackSigningKeyPair};
 //!
-//! // Generate a random keypair, using default types
 //! let keypair = StackSigningKeyPair::generate();
-//!
-//! // Initialize the Ed25519ph signer
 //! let mut signer = Ed25519phSigner::new();
-//! signer.update(b"This above all: to thine ownself be true.");
-//! signer.update(b"And it must follow, as the night the day,");
-//! signer.update(b"Thou canst not then be false to any man.");
-//!
+//! signer.update(b"release ");
+//! signer.update(b"manifest");
 //! let signature: Signature = signer.finalize(&keypair.secret_key);
 //!
-//! // Ed25519ph signatures are verified with an `Ed25519phSigner` fed the same
-//! // message, not with `SignedMessage::verify`
 //! let mut verifier = Ed25519phSigner::new();
-//! verifier.update(b"This above all: to thine ownself be true.");
-//! verifier.update(b"And it must follow, as the night the day,");
-//! verifier.update(b"Thou canst not then be false to any man.");
+//! verifier.update(b"release manifest");
 //! verifier
 //!     .verify(&signature, &keypair.public_key)
 //!     .expect("verification failed");
 //! ```
 //!
+//! ## Post-quantum signatures
+//!
+//! [`mldsa65`] and [`mldsa87`] implement Pure ML-DSA
+//! ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)). They produce
+//! randomized detached signatures over complete messages. If you use a
+//! context, the verifier must supply the same bytes. Signing time varies
+//! with the number of attempts. Secret sampling uses fixed memory access
+//! patterns except when an initial sample runs short, which is exceptionally
+//! rare.
+//!
+//! [`SLH-DSA-SHAKE-128s`](crate::slh_dsa::shake_128s) is a hash-based
+//! alternative (FIPS 205) with 7,856-byte signatures, slower signing and no
+//! heap allocation.
+//!
 //! ## Additional resources
 //!
-//! * For hash-based post-quantum signatures, see [`crate::slh_dsa`]
 //! * See the [libsodium documentation](https://doc.libsodium.org/public-key_cryptography/public-key_signatures)
 //!   for more about Ed25519 public-key signatures
 //! * For shared-key encryption, see [`DryocSecretBox`](crate::dryocsecretbox)

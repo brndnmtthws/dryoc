@@ -1,19 +1,68 @@
 //! # Authenticated encryption with additional data
 //!
-//! [`DryocAead`] provides libsodium-compatible XChaCha20-Poly1305-IETF
-//! authenticated encryption. The [`chacha20poly1305_ietf`] module provides the
-//! RFC 8439 variant with shorter, 96-bit nonces. Both encrypt a message and can
-//! authenticate unencrypted metadata, called _additional data_. If the
-//! ciphertext or additional data changes, decryption fails.
+//! Use [`DryocAeadEnvelope`] to encrypt a message with a shared secret key.
+//! It uses XChaCha20-Poly1305 and generates and stores a random nonce for
+//! each message. Anyone with the key can open an envelope or make a new one.
 //!
-//! Use [`DryocAead`] when your application manages nonces and needs libsodium's
-//! `ciphertext || tag` wire format. Use [`DryocAeadEnvelope`] to have dryoc
-//! generate a random XChaCha20 nonce and store it as
-//! `nonce || ciphertext || tag`.
+//! Pass `None` to protect just the message. To bind it to a record, pass the
+//! record ID as *additional data*. The envelope does not store or encrypt
+//! that ID. When opening the envelope, pass the ID of the record you expect.
 //!
-//! Nonces are public, but a nonce must never repeat with the same key.
-//! [`DryocAeadEnvelope`] generates and stores a nonce for each message. Callers
-//! using [`DryocAead`] must enforce nonce uniqueness themselves.
+//! ## Encrypt with a generated nonce
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocaead::{DryocAeadEnvelope, Key, VecEnvelope};
+//! use dryoc::types::NewByteArray;
+//!
+//! let key = Key::generate();
+//! let message = b"A message to encrypt";
+//!
+//! let envelope = DryocAeadEnvelope::seal_to_vecbox(message, None, &key).expect("seal failed");
+//! let bytes = envelope.to_vec(); // nonce || ciphertext || tag
+//! let received = VecEnvelope::from_bytes(&bytes).expect("invalid envelope");
+//! let decrypted = received.open_to_vec(None, &key).expect("open failed");
+//!
+//! assert_eq!(message, decrypted.as_slice());
+//! # }
+//! ```
+//!
+//! ## Use a caller-managed nonce
+//!
+//! Use [`DryocAead`] if your protocol expects libsodium's XChaCha20-Poly1305
+//! `ciphertext || tag` format. The nonce is public and not part of those
+//! bytes. Never reuse a nonce with the same key. If your protocol specifies
+//! RFC 8439 ChaCha20-Poly1305 instead, use [`chacha20poly1305_ietf`] and follow
+//! its rules for 96-bit nonces.
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocaead::{DryocAead, Key, Nonce, VecBox};
+//! use dryoc::types::NewByteArray;
+//!
+//! let key = Key::generate();
+//! let nonce = Nonce::generate(); // A random 24-byte XChaCha20 nonce.
+//! let message = b"A message to encrypt";
+//! let record_id = b"record 42";
+//!
+//! let boxed = DryocAead::encrypt_to_vecbox(message, Some(record_id), &nonce, &key)
+//!     .expect("encrypt failed");
+//! // Send or store the nonce alongside the libsodium-format bytes.
+//! let packet = (nonce, boxed.to_vec());
+//!
+//! let (nonce, bytes) = packet;
+//! let received = VecBox::from_bytes(&bytes).expect("invalid box");
+//! let decrypted = received
+//!     .decrypt_to_vec(Some(record_id), &nonce, &key)
+//!     .expect("decrypt failed");
+//!
+//! assert_eq!(message, decrypted.as_slice());
+//! # }
+//! ```
+//!
+//! ## Serialization
 //!
 //! If the `serde` feature is enabled,
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
@@ -26,53 +75,6 @@
            [`wincode::SchemaWrite`](https://docs.rs/wincode/0.6/wincode/trait.SchemaWrite.html) \
            are implemented for [`VecBox`] and [`VecEnvelope`]."
 )]
-//!
-//! ## Rustaceous API example
-//!
-//! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::dryocaead::*;
-//! use dryoc::types::*;
-//!
-//! let key = Key::generate();
-//! let nonce = Nonce::generate();
-//! let message = b"Arbitrary data to encrypt";
-//! let aad = b"metadata";
-//!
-//! let dryocaead =
-//!     DryocAead::encrypt_to_vecbox(message, Some(aad), &nonce, &key).expect("encrypt failed");
-//! let bytes = dryocaead.to_vec();
-//! let dryocaead = VecBox::from_bytes(&bytes).expect("from bytes");
-//! let decrypted = dryocaead
-//!     .decrypt_to_vec(Some(aad), &nonce, &key)
-//!     .expect("decrypt failed");
-//!
-//! assert_eq!(message, decrypted.as_slice());
-//! # }
-//! ```
-//!
-//! ## Generated nonce envelope example
-//!
-//! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::dryocaead::*;
-//! use dryoc::types::*;
-//!
-//! let key = Key::generate();
-//! let message = b"Arbitrary data to encrypt";
-//! let aad = b"metadata";
-//!
-//! let envelope =
-//!     DryocAeadEnvelope::seal_to_vecbox(message, Some(aad), &key).expect("seal failed");
-//! let bytes = envelope.to_vec();
-//! let envelope = VecEnvelope::from_bytes(&bytes).expect("from bytes");
-//! let decrypted = envelope.open_to_vec(Some(aad), &key).expect("open failed");
-//!
-//! assert_eq!(message, decrypted.as_slice());
-//! # }
-//! ```
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;

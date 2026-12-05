@@ -1,71 +1,38 @@
-//! # Memory protection utilities
+//! # Keep long-lived secrets in locked memory
 //!
-//! Provides access to the memory locking system calls, such as `mlock()` and
-//! `mprotect()` on UNIX-like systems, `VirtualLock()` and `VirtualProtect()` on
-//! Windows. Similar to libsodium's `sodium_mlock` and `sodium_mprotect_*`
-//! functions.
+//! Use locked memory for a private key that stays in memory between requests.
+//! Locking asks the operating system to keep that allocation in RAM rather
+//! than writing it to swap. Mark a key read-only if you only need to use it,
+//! not change it. Neither option hides it from a debugger with access to your
+//! process or protects copies stored elsewhere.
 //!
-//! On Linux, sets `MADV_DONTDUMP` with `madvise()` on locked regions.
+//! Available on Unix and Windows with the `protected` feature (on by default).
+//! Each allocation uses extra pages, and locking can fail if the process
+//! reaches its operating system limit. For short-lived values, a type that
+//! wipes its ordinary storage on drop, such as [`StackByteArray`], may be
+//! enough.
 //!
-//! The protected memory features are available on Unix and Windows targets with
-//! the `protected` feature flag enabled. This feature is enabled by default.
+//! ## Generate a key in locked memory
 //!
-//! ## Bottom line
+//! ```
+//! use dryoc::dryocaead::DryocAeadEnvelope;
+//! use dryoc::dryocaead::protected::Key;
+//! use dryoc::protected::NewLocked;
 //!
-//! - Use protected memory for long-lived secrets such as private keys,
-//!   key-encryption keys, password-hash inputs, and session keys.
-//! - Locked memory asks the OS to keep those pages resident in RAM, reducing
-//!   the chance that secret bytes are written to swap.
-//! - On Linux, locked memory is also marked with `MADV_DONTDUMP`, reducing the
-//!   chance that secret bytes appear in ordinary core dumps.
-//! - Protected allocations are surrounded by no-access guard pages, which can
-//!   turn some out-of-bounds reads or writes into immediate process faults.
-//! - Read-only and no-access modes change OS page permissions, so invalid reads
-//!   or writes can fault instead of silently exposing or corrupting data.
-//! - Explicit zeroization preserves the value's lock and page-protection state.
-//! - Dropping a protected value zeroizes its allocation and, if it is locked,
-//!   unlocks it exactly once before releasing it.
-//! - If cleanup cannot make memory writable, restore its protection, or unlock
-//!   it, the process aborts rather than continuing with uncertain secret-memory
-//!   state.
-//! - It does not make bytes invisible to the current process, privileged OS
-//!   tooling, debuggers, other processes with permission to inspect this
-//!   process's address space, or copies made before data enters protected
-//!   memory.
-//! - It is heavier than ordinary allocation: each protected allocation uses
-//!   page-aligned storage with guard pages, and protection changes require
-//!   fallible system calls.
-//! - Platform behavior differs: Linux gets best-effort dump exclusion with
-//!   `MADV_DONTDUMP`; macOS and other Unix-like targets use `mlock()` and
-//!   `mprotect()` without that dump flag; Windows uses `VirtualLock()` and
-//!   `VirtualProtect()`.
-//!
-//! ## When to use protected memory
-//!
-//! Protected memory is most useful for secrets that remain in memory after an
-//! operation returns. It gives the operating system more information about how
-//! those bytes should be handled and makes accidental misuse easier to catch.
-//!
-//! The tradeoff is cost and complexity: small values can consume multiple pages
-//! of virtual memory, protection changes require system calls, and those system
-//! calls can fail because of platform limits or permissions. For short-lived
-//! buffers that are created, used, and dropped immediately, zeroizing ordinary
-//! stack or heap storage may be simpler and faster.
+//! let key = Key::generate_readonly_locked()?;
+//! let envelope = DryocAeadEnvelope::seal_to_vecbox(b"private message", None, &key)?;
+//! # Ok::<(), dryoc::Error>(())
+//! ```
 //!
 //! ## What protection means in practice
 //!
-//! These APIs reduce exposure, but they do not make secret bytes invisible to
-//! the process that owns them. Code with a valid reference can still read
-//! read-write memory, and copies made before a value enters protected memory
-//! are outside this module's control. For example,
-//! [`NewLockedFromSlice::from_slice_into_locked`] copies the source slice into
-//! a protected allocation; callers remain responsible for the lifetime and
-//! cleanup policy of the original slice.
-//!
-//! Protected memory also is not a cross-process isolation mechanism. Another
-//! process's ability to inspect these bytes is determined by the operating
-//! system's process-memory access controls, such as debugger permissions,
-//! sandbox policy, user identity, and privileges.
+//! Protection applies only to the allocation. For example,
+//! [`NewLockedFromSlice::from_slice_into_locked`] copies data into locked
+//! memory; you are still responsible for the original slice. Guard pages on
+//! either side of the allocation catch some out-of-bounds accesses. Explicitly
+//! wiping a value preserves its lock and page permissions. Dropping it wipes
+//! the allocation before releasing it. If cleanup cannot restore permissions
+//! or unlock the pages as required, the process aborts.
 //!
 //! In practice, a protected value is an owned heap allocation whose state is
 //! tracked in the type: locked or unlocked, and read-write, read-only, or
@@ -101,26 +68,13 @@
 //! then grows with the bytes actually read, and allocation or locking failures
 //! are returned as deserialization errors. Owned byte buffers handed over by a
 //! deserializer are wiped before they are freed.
+//! Other copies, including the original serialized input, are not wiped by
+//! this module.
 //!
-//! ## Example
+//! ## Read-only access
 //!
-//! ```
-//! use dryoc::protected::*;
-//!
-//! // Create a read-only, locked region of memory
-//! let readonly_locked = HeapBytes::from_slice_into_readonly_locked(b"some locked bytes")
-//!     .expect("failed to get locked bytes");
-//!
-//! // ... now do stuff with `readonly_locked` ...
-//! println!("{:?}", readonly_locked.as_slice());
-//! ```
-//!
-//! ## Protection features
-//!
-//! The type safe API uses traits to guard against misuse of protected memory.
-//! For example, memory that is set as read-only can be accessed with immutable
-//! accessors (such as `.as_slice()` or `.as_array()`), but not with mutable
-//! accessors like `.as_mut_slice()` or `.as_mut_array()`.
+//! A read-only value offers no mutable accessors. For example, this attempt
+//! to edit the bytes fails at compile time:
 //!
 //! ```compile_fail
 //! use dryoc::protected::*;
@@ -129,29 +83,11 @@
 //! let readonly_locked = HeapBytes::from_slice_into_readonly_locked(b"some locked bytes")
 //!     .expect("failed to get locked bytes");
 //!
-//! // Try to access the memory mutably
-//! println!("{:?}", readonly_locked.as_mut_slice()); // fails to compile, cannot access mutably
+//! readonly_locked.as_mut_slice()[0] = 0;
 //! ```
 //!
-//! Memory that has been protected as read-only or no-access will cause the
-//! process to crash if you attempt to access the memory improperly. To test
-//! this, try the following code (which requires an `unsafe` block):
-//!
-//! ```should_panic
-//! use dryoc::protected::*;
-//!
-//! // Create a read-only, locked region of memory
-//! let readonly_locked = HeapBytes::from_slice_into_readonly_locked(b"some locked bytes")
-//!     .expect("failed to get locked bytes");
-//!
-//! // Write to a protected region of memory, causing a crash.
-//! unsafe {
-//!     std::ptr::write(readonly_locked.as_slice().as_ptr() as *mut u8, 0) // <- crash happens here
-//! };
-//! ```
-//!
-//! Running the code above produces as `signal: 10, SIGBUS: access to undefined
-//! memory` panic.
+//! Bypassing these accessors with a raw pointer does not bypass the operating
+//! system’s page permissions: an invalid access can terminate the process.
 #[cfg(feature = "nightly")]
 use std::alloc::{AllocError, Allocator};
 use std::fmt;

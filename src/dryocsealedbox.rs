@@ -1,26 +1,88 @@
 //! # Post-quantum sealed boxes
 //!
-//! Use [`DryocSealedBox`] to encrypt a message to one recipient. Obtain
-//! their [X-Wing public key](crate::kem::xwing::PublicKey) through a trusted
-//! channel. Anyone with that public key can seal a message; a sealed box
-//! does not authenticate its sender.
+//! Use [`DryocSealedBox`] to send a private message to one recipient if their
+//! software supports dryoc's sealed-box format. Get a trusted copy of their
+//! [X-Wing public key](crate::kem::xwing::PublicKey). Opening the box requires
+//! the matching secret key. Anyone with the public key can seal a message,
+//! so the box does not identify the sender.
+//!
+//! This format is designed to resist attacks by future quantum computers.
+//! It is not a libsodium sealed box or a generic HPKE container. If the
+//! recipient expects libsodium's format, use
+//! [`DryocBox::seal`](crate::dryocbox::DryocBox::seal) instead; it does not
+//! provide post-quantum protection.
+//!
+//! ## Seal and open a message
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocsealedbox::{DryocSealedBox, StackKeyPair, open_from_bytes};
+//!
+//! // The recipient generates the key pair and shares only the public key.
+//! let recipient_keypair = StackKeyPair::generate();
+//! let message = b"A message to encrypt";
+//!
+//! let sealed = DryocSealedBox::seal_to_vecbox(message, &recipient_keypair.public_key)
+//!     .expect("unable to seal");
+//! let bytes = sealed.to_vec();
+//!
+//! let decrypted: Vec<u8> = open_from_bytes(&bytes, &recipient_keypair).expect("unable to open");
+//! assert_eq!(message, decrypted.as_slice());
+//! # }
+//! ```
+//!
+//! The `seal_to_vecbox`, `open_to_vec`, and `to_vec` convenience methods
+//! require `alloc`. Without `alloc`, use [`DryocSealedBox::seal`],
+//! [`DryocSealedBox::open`], and [`DryocSealedBox::to_bytes`] with
+//! [custom buffer types](crate::types::ResizableBytes).
+//!
+//! ## Migrating from libsodium sealed boxes
+//!
+//! Generate a fresh X-Wing [`KeyPair`] for each recipient; do not reuse the
+//! old secret key as a seed. Once senders have a trusted copy of the new public
+//! key, they can use [`DryocSealedBox::seal`] for new messages. Allow 1,136
+//! bytes of overhead per message instead of 48.
+//!
+//! Keep the old key pair to read existing boxes. Record the format and key ID
+//! with each message. Use the expected format and its key when reading; don’t
+//! retry a failed decryption with the other format. For example, a reader that
+//! supports both formats can make the choice explicit:
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::{dryocbox, dryocsealedbox};
+//!
+//! enum RecipientKey<'a> {
+//!     Libsodium(&'a dryocbox::StackKeyPair),
+//!     XWing(&'a dryocsealedbox::StackKeyPair),
+//! }
+//!
+//! fn open_record(bytes: &[u8], key: RecipientKey<'_>) -> Result<Vec<u8>, dryoc::Error> {
+//!     match key {
+//!         RecipientKey::Libsodium(key) => dryocbox::VecBox::from_sealed_bytes(bytes)?.open_to_vec(key),
+//!         RecipientKey::XWing(key) => dryocsealedbox::open_from_bytes(bytes, key),
+//!     }
+//! }
+//! # let old = dryocbox::StackKeyPair::generate();
+//! # let new = dryocsealedbox::StackKeyPair::generate();
+//! # let message = b"stored message";
+//! # let legacy = dryocbox::DryocBox::seal_to_vecbox(message, &old.public_key)?.to_vec();
+//! # let current = dryocsealedbox::DryocSealedBox::seal_to_vecbox(message, &new.public_key)?.to_vec();
+//! # assert_eq!(open_record(&legacy, RecipientKey::Libsodium(&old))?, message);
+//! # assert_eq!(open_record(&current, RecipientKey::XWing(&new))?, message);
+//! # assert!(open_record(&legacy, RecipientKey::XWing(&new)).is_err());
+//! # assert!(open_record(&current, RecipientKey::Libsodium(&old)).is_err());
+//! # }
+//! # Ok::<(), dryoc::Error>(())
+//! ```
+//!
+//! ## Format
 //!
 //! X-Wing combines ML-KEM-768 and X25519. Under the construction's
 //! assumptions, either component can protect the shared secret if the
 //! other fails. X25519 alone does not protect against quantum attacks.
-//!
-//! This is dryoc's own fixed wire format, not a libsodium sealed box or a
-//! generic RFC 9180 container. Both ends must use matching X-Wing keys and
-//! this format. Moving from [`DryocBox::seal`](crate::dryocbox::DryocBox::seal)
-//! takes two changes: generate the recipient's key pair with [`KeyPair`] from
-//! this module, and use [`DryocSealedBox`] in place of
-//! [`DryocBox`](crate::dryocbox::DryocBox). The method names are the same;
-//! overhead is 1,136 bytes instead of 48. Generate a fresh X-Wing seed and
-//! distribute its public key through a trusted channel. Keep the classical
-//! key under a separate ID to read legacy records. Store the format version
-//! and key ID with each record and enforce the expected profile when reading.
-//!
-//! ## Format
 //!
 //! The format is dryoc's application profile of [HPKE (RFC 9180)][rfc9180],
 //! which leaves the wire encoding to applications (section 10). The profile
@@ -62,31 +124,6 @@
 //! [xwing]: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/11/
 //! [hpke-pq]: https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/05/
 //! [hpke-hpke]: https://datatracker.ietf.org/doc/draft-ietf-hpke-hpke/04/
-//!
-//! ## Example
-//!
-//! The `seal_to_vecbox`, `open_to_vec`, and `to_vec` convenience methods
-//! require `alloc`. Without `alloc`, use [`DryocSealedBox::seal`],
-//! [`DryocSealedBox::open`], and [`DryocSealedBox::to_bytes`] with
-//! [custom buffer types](crate::types::ResizableBytes).
-//!
-//! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::dryocsealedbox::*;
-//!
-//! let recipient_keypair = StackKeyPair::generate();
-//! let message = b"Now is the winter of our discontent.";
-//!
-//! let sealed = DryocSealedBox::seal_to_vecbox(message, &recipient_keypair.public_key)
-//!     .expect("unable to seal");
-//!
-//! // Serialize, send, and read the box back.
-//! let bytes = sealed.to_vec();
-//! let decrypted: Vec<u8> = open_from_bytes(&bytes, &recipient_keypair).expect("unable to open");
-//! assert_eq!(message, decrypted.as_slice());
-//! # }
-//! ```
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;

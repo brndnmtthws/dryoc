@@ -1,18 +1,16 @@
 //! # SHA-512 hash algorithm
 //!
-//! Provides an implementation of the SHA-512 hash algorithm.
+//! Use [`Sha512`] to fingerprint data or match a protocol that requires
+//! SHA-512. It produces a 64-byte digest. Compare it with a trusted digest to
+//! check the data; use [`Auth`](crate::auth::Auth) to authenticate a message
+//! with a shared secret key.
 //!
 //! ## Example
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::sha512::Sha512;
+//! use dryoc::sha512::{Digest, Sha512};
 //!
-//! let mut state = Sha512::new();
-//! state.update(b"bytes");
-//! let hash = state.finalize_to_vec();
-//! # }
+//! let digest: Digest = Sha512::compute(b"file contents");
 //! ```
 use crate::constants::CRYPTO_HASH_SHA512_BYTES;
 use crate::sha2_impl::sha2_hasher;

@@ -1,96 +1,83 @@
 //! # dryoc: Don't Roll Your Own Crypto™[^1]
 //!
-//! **dryoc** is a high-performance, pure-Rust cryptography library. It provides
-//! both a type-safe Rustaceous API and a Classic compatibility surface
-//! interoperative with libsodium wire formats.
+//! dryoc is a pure-Rust library for encrypting messages, signing files, and
+//! verifying passwords. Its high-level APIs handle details that are easy to
+//! get wrong. For example, the shared-key envelope generates a fresh random
+//! number (a *nonce*) for each message and stores it with the encrypted data.
 //!
-//! ## Highlights
+//! dryoc includes fast native SIMD implementations for ARM64 and x86-64.
+//! To resist timing attacks, dryoc compares message authentication tags in
+//! constant time.
+//! See the [benchmarks](https://github.com/brndnmtthws/dryoc/blob/main/BENCHMARKS.md)
+//! for comparisons with libsodium on both architectures.
 //!
-//! * **High Performance:** Native SIMD and assembly kernels (AVX-512, AVX2,
-//!   NEON, SVE2), using runtime CPU detection with `std` and compile-time
-//!   target features without it.
-//! * **Post-Quantum Cryptography:** ML-KEM-768 (FIPS 203), X-Wing hybrid
-//!   (ML-KEM-768 + X25519), HPKE-based sealed boxes using dryoc's fixed
-//!   profile, ML-DSA-65 and ML-DSA-87 signatures (FIPS 204), and
-//!   SLH-DSA-SHAKE-128s signatures (FIPS 205).
-//! * **Type-Safe Rustaceous API:** Strongly-typed fixed-size keys, nonces, and
-//!   containers prevent length and type misuse at compile time.
-//! * **Classic Compatibility:** Drop-in libsodium-compatible functions
-//!   (`crypto_*`) and wire formats.
-//! * **Hardened Memory:** Protected memory allocations (page-aligned, locked,
-//!   guard pages) on Unix and Windows, plus automatic secret zeroization via
-//!   [`zeroize`](https://crates.io/crates/zeroize).
-//! * **Flexible & `#![no_std]`:** Core APIs work without `std` or `alloc` using
-//!   fixed-size arrays and caller-provided slices. `alloc` (required for
-//!   `pwhash` and `Vec`-returning APIs) and `serde` are enabled by default;
-//!   `wincode_0_6` is opt-in.
+//! The high-level API is called *Rustaceous* in these docs. Start there unless
+//! you are porting libsodium code or need its byte-oriented [Classic API](classic).
+//! Check the format before exchanging messages with another application: not
+//! every dryoc format is a libsodium format.
 //!
-//! Requires Rust 1.89 or newer (Rust 2024 edition).
+//! ## Encrypt a message with a shared key
 //!
-//! ## APIs
-//!
-//! `dryoc` provides two complementary API surfaces built on the same underlying
-//! cryptographic kernels:
-//!
-//! * **Rustaceous API (Recommended):** Uses strongly-typed, fixed-size array
-//!   wrappers (e.g., [`Key`](dryocsecretbox::Key),
-//!   [`Nonce`](dryocsecretbox::Nonce),
-//!   [`DryocSecretBox`](dryocsecretbox::DryocSecretBox)). Ensures correct key
-//!   and nonce sizes at compile time and provides convenient helper methods.
-//! * **Classic API:** Low-level byte-slice and array functions matching
-//!   libsodium standard signatures (`crypto_box_*`, `crypto_secretbox_*`,
-//!   etc.).
-//!
-//! ### Rustaceous Quick Start
+//! Generate a secret key once. Anyone with that key can open messages and
+//! send new ones, so keep it separate from the envelopes you send or store.
 //!
 //! ```
 //! # #[cfg(feature = "alloc")]
 //! # {
-//! use dryoc::dryocsecretbox::*;
-//! use dryoc::types::*;
+//! use dryoc::dryocaead::{DryocAeadEnvelope, Key};
+//! use dryoc::types::NewByteArray;
 //!
 //! let key = Key::generate();
-//! let nonce = Nonce::generate();
-//! let message = b"Hello, post-quantum world!";
-//!
-//! let box_ = DryocSecretBox::encrypt_to_vecbox(message, &nonce, &key).expect("encryption failed");
-//! let decrypted = box_
-//!     .decrypt_to_vec(&nonce, &key)
-//!     .expect("authentication failed");
-//! assert_eq!(message, &decrypted[..]);
+//! let message = b"Hello, world!";
+//! let envelope = DryocAeadEnvelope::seal_to_vecbox(message, None, &key)?;
+//! let plaintext = envelope.open_to_vec(None, &key)?;
+//! assert_eq!(plaintext.as_slice(), message);
 //! # }
+//! # Ok::<(), dryoc::Error>(())
 //! ```
 //!
-//! ## Feature & API Overview
+//! Opening an envelope fails if the key is wrong or the encrypted message has
+//! been changed. See [`dryocaead`] to bind a message to a particular record,
+//! or [`dryocsecretbox`] if the recipient expects libsodium’s `secretbox`
+//! format.
 //!
-//! | Primitive / Operation | Rustaceous API | Classic API |
-//! |-|-|-|
-//! | Public-key authenticated boxes | [`DryocBox`](dryocbox) | [`crypto_box`](classic::crypto_box) |
-//! | Secret-key authenticated boxes | [`DryocSecretBox`](dryocsecretbox) | [`crypto_secretbox`](classic::crypto_secretbox) |
-//! | Post-quantum key encapsulation | [`kem`], [`kem::mlkem768`] | [`crypto_kem`](classic::crypto_kem) |
-//! | Post-quantum sealed boxes (dryoc HPKE profile) | [`DryocSealedBox`](dryocsealedbox) | N/A |
-//! | AEAD (ChaCha20-Poly1305-IETF / XChaCha20) | [`DryocAead`](dryocaead) | [`crypto_aead_xchacha20poly1305_ietf`](classic::crypto_aead_xchacha20poly1305_ietf) |
-//! | Streaming encryption | [`DryocStream`](dryocstream) | [`crypto_secretstream_xchacha20poly1305`](classic::crypto_secretstream_xchacha20poly1305) |
-//! | Generic hashing (BLAKE2b) | [`GenericHash`](generichash) | [`crypto_generichash`](classic::crypto_generichash) |
-//! | SHA-2 & SHA-3 hashing | [`Sha256`](sha256::Sha256), [`Sha3256`](sha3::Sha3256) | [`crypto_hash`](classic::crypto_hash) |
-//! | XOF (SHAKE128/256, TurboSHAKE) | [`Shake128`](xof::Shake128) | [`crypto_xof`](classic::crypto_xof) |
-//! | Secret-key & HMAC authentication | [`Auth`](auth), [`Hmac`](hmac) | [`crypto_auth`](classic::crypto_auth) |
-//! | Key derivation (KDF & HKDF) | [`Kdf`](kdf), [`Hkdf`](hkdf) | [`crypto_kdf`](classic::crypto_kdf) |
-//! | Key exchange | [`Session`](kx) | [`crypto_kx`](classic::crypto_kx) |
-//! | Public-key signatures (Ed25519) | [`SigningKeyPair`](sign) | [`crypto_sign`](classic::crypto_sign) |
-//! | Post-quantum signatures (ML-DSA) | [`sign::mldsa65`], [`sign::mldsa87`] | N/A |
-//! | Post-quantum signatures (SLH-DSA-SHAKE-128s) | [`slh_dsa::shake_128s`] | N/A |
+//! ## Which API should I use?
+//!
+//! - **Send a private message to one recipient:** use [`dryocsealedbox`] if
+//!   their software supports dryoc’s sealed-box format. Get a trusted copy of
+//!   their X-Wing public key. Anyone with that key can send a message, so the
+//!   box does not identify the sender. For libsodium’s sealed-box format, use
+//!   [`DryocBox::seal`](dryocbox::DryocBox::seal). If the recipient needs to
+//!   check the sender’s key, use
+//!   [`DryocBox::encrypt`](dryocbox::DryocBox::encrypt).
+//! - **Encrypt a file in chunks:** [`dryocstream`] checks each chunk in order.
+//!   Check for the final tag before treating the file as complete.
+//! - **Let others verify a file you publish:** [`sign`] provides digital
+//!   signatures. Readers need a trusted copy of your public key. Use the
+//!   signature format they expect. For signatures designed to resist attacks by
+//!   future quantum computers, see [`sign::mldsa65`], [`sign::mldsa87`], and
+//!   [`slh_dsa`].
+//! - **Check a message without hiding it:** use [`auth`] if you share a secret
+//!   key. For a fingerprint that anyone can compute, use [`generichash`]. An
+//!   unkeyed hash alone doesn’t prove who sent the message.
 #![cfg_attr(
     feature = "alloc",
-    doc = "| Password hashing (Argon2id) | [`PwHash`](pwhash) | \
-           [`crypto_pwhash`](classic::crypto_pwhash) |"
-)]
-#![cfg_attr(
-    feature = "protected",
-    doc = "| Protected memory | [`protected`] | N/A |"
+    doc = "- **Verify a password at sign-in:** use [`pwhash`] to store a salted password hash, \
+           not the password itself. Fast file hashes are unsuitable for passwords."
 )]
 //!
+//! If you’re implementing an existing protocol, use the algorithms it
+//! specifies. See [`kdf`] and [`hkdf`] to derive keys, [`kx`] and [`kem`] to
+//! establish shared keys, and [`hmac`], [`sha256`], [`sha512`], [`sha3`], or
+//! [`xof`] for specific authentication and hash functions. To upgrade HTTPS,
+//! follow your TLS provider’s guidance rather than building a handshake from
+//! these APIs.
+//!
 //! ## Cargo Features
+//!
+//! Requires Rust 1.89 or newer. With no default features, core operations
+//! work with fixed-size arrays and caller-provided buffers. Enable `alloc`
+//! to use methods that return a `Vec`, including the quick start above.
 //!
 //! | Feature | Default | Description |
 //! |-|-|-|
@@ -100,16 +87,15 @@
 //! | `base64` | Yes | Password-hash string formatting helpers. |
 //! | `serde` | Yes | Serde serialization support for keys, nonces, and containers. |
 //! | `wincode_0_6` | No | `wincode` 0.6 `SchemaRead`/`SchemaWrite` impls for the `Vec`-backed `DryocBox`, `DryocSecretBox`, and `DryocAead` box and envelope types. |
-//! | `simd_backend` | No | Portable-SIMD backends (effective only with `nightly`). BLAKE2b always uses portable SIMD, replacing its native kernels; Argon2 uses it only when no AVX2/AVX-512 or SVE2 kernel is selected; Poly1305 and XSalsa20 keep their native kernels on x86-64, little-endian AArch64 (outside Miri), and wasm `simd128`. |
+//! | `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
 //! | `nightly` | No | Nightly compiler features (`portable_simd`, `Allocator` impls). |
 //!
 //! ## Security Notes
 //!
-//! `dryoc` has not undergone a third-party security audit, and implementing
-//! NIST standards does not confer FIPS module validation or CNSA compliance.
-//! We test wire compatibility with libsodium where supported. The
-//! [`unsafe_code`] inventory documents every use of `unsafe`, including
-//! SIMD and assembly kernels and protected-memory operations.
+//! dryoc has **not** had an independent security audit. Using standard
+//! algorithms does not, by itself, make a product FIPS validated or CNSA
+//! compliant. See [`unsafe_code`] for the inventory of non-test `unsafe` code
+//! and its safety requirements.
 //!
 //! [^1]: Not actually trademarked.
 #![no_std]
@@ -209,9 +195,12 @@ mod x86_64;
 pub mod classic {
     //! # Classic API
     //!
-    //! The Classic API follows libsodium's interface closely. Use it to port
-    //! libsodium code or when fixed-size byte arrays and byte slices are a
-    //! better fit than the Rustaceous types.
+    //! Use these functions when porting libsodium code or working with its
+    //! message formats. They take byte arrays and slices. When encrypting,
+    //! never reuse a nonce with the same key. To open a message, use the
+    //! nonce it was encrypted with. For new code, start with the [high-level
+    //! APIs](crate#which-api-should-i-use). They include a [shared-key
+    //! envelope](crate::dryocaead) that manages nonces for you.
     mod crypto_aead_chacha20poly1305_impl;
     pub(crate) mod crypto_auth_hmac_impl;
     mod crypto_box_impl;
@@ -248,7 +237,7 @@ pub mod classic {
 }
 
 pub mod auth;
-/// # Constant value definitions
+/// Key, nonce, tag, and message sizes for the supported algorithms.
 pub mod constants;
 pub mod dryocaead;
 pub mod dryocbox;
@@ -267,17 +256,19 @@ pub mod precalc;
 #[cfg(feature = "alloc")]
 #[cfg_attr(all(feature = "nightly", doc), doc(cfg(feature = "alloc")))]
 pub mod pwhash;
-/// # Random number generation utilities
+/// Random bytes for keys and other values that must be unpredictable.
 pub mod rng;
 pub mod sha256;
 pub mod sha3;
 pub mod sha512;
 pub mod sign;
 pub mod slh_dsa;
-/// # Base type definitions
+/// Byte arrays and traits shared by the high-level APIs. Import
+/// [`NewByteArray`](types::NewByteArray) to generate a random fixed-size key
+/// with `Key::generate()`; a zero-filled buffer is not a fresh key.
 pub mod types;
 pub mod unsafe_code;
-/// # Various utility functions
+/// Increment a little-endian counter in place.
 pub mod utils;
 pub mod xof;
 

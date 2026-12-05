@@ -1,31 +1,29 @@
 //! # Secret-key message authentication
 //!
-//! [`Auth`] implements libsodium's secret-key authentication, based on
-//! HMAC-SHA512-256.
+//! Use [`Auth`] to check that a message came from someone who shares your
+//! secret key and hasn't been changed. The sender computes a tag, and the
+//! recipient verifies it with the same key before trusting the message.
 //!
-//! Use [`Auth`] to authenticate messages when:
+//! Keep the key secret. You can reuse it for multiple messages, subject to
+//! your protocol's rules for which messages share a key. The message and tag
+//! can be public; use authenticated encryption if the message must also be
+//! private.
 //!
-//! * you want to authenticate arbitrary messages
-//! * you have a pre-shared key between both parties
-//! * (optionally) you want to share the authentication tag publicly
+//! `Auth` uses HMAC-SHA-512 truncated to 32 bytes, matching libsodium's
+//! `crypto_auth`. If your protocol specifies a particular HMAC variant, see
+//! [`crate::hmac`].
 //!
-//! The same HMAC key can authenticate multiple messages. Keep the key secret,
-//! and use separate keys when protocols require domain separation.
-//!
-//! # Rustaceous API example, single-part interface
+//! # Example
 //!
 //! ```
-//! use dryoc::auth::*;
-//! use dryoc::types::*;
+//! use dryoc::auth::{Auth, Key, Mac};
+//! use dryoc::types::NewByteArray;
 //!
-//! // Generate a random key
-//! let key = Key::generate();
+//! let key = Key::generate(); // Keep this key secret and share it securely.
+//! let message = b"Data to authenticate";
 //!
-//! // Compute the MAC in one shot
-//! let mac: Mac = Auth::compute(&key, b"Data to authenticate");
-//!
-//! // Verify the MAC
-//! Auth::compute_and_verify(&mac, &key, b"Data to authenticate").expect("verify failed");
+//! let tag: Mac = Auth::compute(&key, message);
+//! Auth::compute_and_verify(&tag, &key, message).expect("verification failed");
 //! ```
 //!
 //! # Rustaceous API example, incremental interface

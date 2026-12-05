@@ -1,28 +1,45 @@
 //! # Secret-key authenticated encryption
 //!
-//! [`DryocSecretBox`] provides libsodium-compatible authenticated encryption
-//! with a shared secret key. It uses XSalsa20 to encrypt the message and
-//! Poly1305 to detect tampering.
+//! Use [`DryocSecretBox`] to encrypt a message with a shared secret key when
+//! you need libsodium's `secretbox` format (XSalsa20-Poly1305). Otherwise,
+//! use [`DryocAeadEnvelope`](crate::dryocaead::DryocAeadEnvelope), which
+//! generates and stores the nonce for you.
 //!
-//! Use a [`DryocSecretBox`] when all parties already share a secret key.
-#![cfg_attr(
-    feature = "alloc",
-    doc = "The key can be generated directly or derived with [`Kdf`](crate::kdf), \
-           [`Session`](crate::kx), or a password-hashing function such as \
-           [`PwHash`](crate::pwhash)."
-)]
-#![cfg_attr(
-    not(feature = "alloc"),
-    doc = "The key can be generated directly or derived with [`Kdf`](crate::kdf) or \
-           [`Session`](crate::kx)."
-)]
+//! Anyone with the secret key can decrypt a box or make a new one. A valid
+//! box does not tell you which key holder sent the message.
 //!
-//! Anyone who knows the key can create valid messages. In a group, a secretbox
-//! proves that a member created the message, not which member created it.
+//! Generate a fresh nonce for each message. The nonce is public and must not
+//! repeat with the same key. The libsodium box bytes contain `tag ||
+//! ciphertext`, so send or store the nonce alongside them.
 //!
-//! Nonces are public, but a nonce must never repeat with the same key. Store
-//! each nonce with its ciphertext, or use a counter that cannot repeat for that
-//! key.
+//! ## Encrypt and open a libsodium secret box
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocsecretbox::{DryocSecretBox, Key, Nonce, VecBox};
+//! use dryoc::types::NewByteArray;
+//!
+//! let secret_key = Key::generate();
+//! let nonce = Nonce::generate();
+//! let message = b"A message to encrypt";
+//!
+//! let boxed =
+//!     DryocSecretBox::encrypt_to_vecbox(message, &nonce, &secret_key).expect("encrypt failed");
+//! // Send or store the public nonce alongside the box bytes.
+//! let packet = (nonce, boxed.to_vec());
+//!
+//! let (nonce, bytes) = packet;
+//! let received = VecBox::from_bytes(&bytes).expect("invalid box");
+//! let decrypted = received
+//!     .decrypt_to_vec(&nonce, &secret_key)
+//!     .expect("decrypt failed");
+//!
+//! assert_eq!(message, decrypted.as_slice());
+//! # }
+//! ```
+//!
+//! ## Serialization
 //!
 //! With the `serde` feature,
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
@@ -36,40 +53,15 @@
            are implemented for [`VecBox`]."
 )]
 //!
-//! ## Rustaceous API example
-//!
-//! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::dryocsecretbox::*;
-//! use dryoc::types::*;
-//!
-//! // Generate a random secret key and nonce
-//! let secret_key = Key::generate();
-//! let nonce = Nonce::generate();
-//! let message = b"A message to encrypt";
-//!
-//! // Encrypt the message into a vector-backed box.
-//! let dryocsecretbox =
-//!     DryocSecretBox::encrypt_to_vecbox(message, &nonce, &secret_key).expect("encrypt failed");
-//!
-//! // Serialize the box in libsodium's wire format, then read it back.
-//! let sodium_box = dryocsecretbox.to_vec();
-//! let dryocsecretbox = DryocSecretBox::from_bytes(&sodium_box).expect("unable to load box");
-//!
-//! // Decrypt the box.
-//! let decrypted = dryocsecretbox
-//!     .decrypt_to_vec(&nonce, &secret_key)
-//!     .expect("unable to decrypt");
-//!
-//! assert_eq!(message, decrypted.as_slice());
-//! # }
-//! ```
-//!
 //! ## Additional resources
 //!
 //! * See the [libsodium documentation](https://doc.libsodium.org/secret-key_cryptography/secretbox)
 //!   for more about secret boxes
+//! * To derive keys, see [`Kdf`](crate::kdf) or [`Session`](crate::kx).
+#![cfg_attr(
+    feature = "alloc",
+    doc = "* To derive a key from a password, see [`PwHash`](crate::pwhash)."
+)]
 //! * For public-key encryption, see [`DryocBox`](crate::dryocbox)
 //! * For encrypted message streams, see [`DryocStream`](crate::dryocstream)
 #![cfg_attr(

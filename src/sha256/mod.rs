@@ -1,26 +1,19 @@
 //! # SHA-256 hash algorithm
 //!
-//! Provides an implementation of the SHA-256 hash algorithm.
-//!
-//! SHA-256 is an unkeyed cryptographic hash function. It turns arbitrary input
-//! bytes into a 32-byte digest. Hashes are useful for fingerprints and
-//! compatibility with protocols that require SHA-256, but they do not
-//! authenticate messages by themselves. Use [`crate::auth`] or [`crate::hmac`]
-//! when a secret key must be involved.
+//! Use [`Sha256`] to fingerprint data or match a protocol that requires
+//! SHA-256. It produces a 32-byte digest. Compare it with a trusted digest to
+//! check the data; use [`Auth`](crate::auth::Auth) to authenticate a message
+//! with a shared secret key.
 //!
 //! ## Example
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::sha256::Sha256;
+//! use dryoc::sha256::{Digest, Sha256};
 //!
-//! let mut state = Sha256::new();
-//! state.update(b"All the world's a stage, ");
-//! state.update(b"and all the men and women merely players.");
-//! let hash = state.finalize_to_vec();
-//! assert_eq!(hash.len(), 32);
-//! # }
+//! let mut hasher = Sha256::new();
+//! hasher.update(b"first chunk of file contents");
+//! hasher.update(b"next chunk of file contents");
+//! let digest: Digest = hasher.finalize();
 //! ```
 use crate::constants::CRYPTO_HASH_SHA256_BYTES;
 use crate::sha2_impl::sha2_hasher;
