@@ -2,7 +2,7 @@
 
 # dryoc: Don't Roll Your Own Crypto™<sup>[^1]</sup>
 
-**dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. On ARM64 and x86-64, the default build speeds up encryption and hashing with native vector instructions (SIMD). No nightly compiler or special flags are needed. See [how dryoc compares with libsodium](#performance).
+**dryoc** is a type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. It includes fast native SIMD implementations for ARM64 and x86-64. To resist timing attacks, dryoc compares message authentication tags in constant time. See [how dryoc compares with libsodium](#performance).
 
 ![Granny says no](dryoc.png)
 

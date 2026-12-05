@@ -5,9 +5,9 @@
 //! get wrong. For example, the shared-key envelope generates a fresh random
 //! number (a *nonce*) for each message and stores it with the encrypted data.
 //!
-//! On ARM64 and x86-64, dryoc uses native vector instructions (SIMD) to
-//! speed up encryption and hashing. The default build detects supported CPU
-//! features at runtime; no nightly compiler or special flags are needed.
+//! dryoc includes fast native SIMD implementations for ARM64 and x86-64.
+//! To resist timing attacks, dryoc compares message authentication tags in
+//! constant time.
 //! See the [benchmarks](https://github.com/brndnmtthws/dryoc/blob/main/BENCHMARKS.md)
 //! for comparisons with libsodium on both architectures.
 //!
