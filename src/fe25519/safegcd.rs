@@ -69,7 +69,7 @@ fn divsteps_59(zeta: i64, f0: u64, g0: u64) -> (i64, Trans) {
     // SAFETY: register-only arithmetic: every written register is a declared
     // output or scratch operand, the flags are clobbered (no
     // `preserves_flags`), and the block reads and writes no memory and
-    // uses no stack. `csel`, `csneg` and `ccmp` take the same time whatever
+    // uses no stack. `csel` and `csneg` take the same time whatever
     // the condition, so the step is branch-free in the secret values; the
     // only branch is the fixed 59-iteration loop.
     unsafe {
@@ -80,25 +80,26 @@ fn divsteps_59(zeta: i64, f0: u64, g0: u64) -> (i64, Trans) {
             "lsl {f}, {h}, #1",
             "sub {zm}, {zeta}, #1",
             "add {zp}, {zeta}, #2",
+            // Form the swap bit before testing parity. The later swap test
+            // then depends on data only, not also on the parity flags.
+            "and {swap_bit}, {bit}, {zeta}, asr #63",
             // `ne` iff `g` is odd.
             "tst {g}, {bit}",
             "csel {t1}, {u}, xzr, ne",
             "csel {t2}, {v}, xzr, ne",
             "csel {sp}, {sp}, {g}, ne",
-            // `lt` iff `g` is odd and `zeta < 0` (flags cleared when even).
-            "ccmp {zeta}, #0, #0, ne",
+            // `ne` iff `g` is odd and `zeta < 0`.
+            "tst {g}, {swap_bit}",
             // The swap: `f` takes `g` (halved: `h`), and `g` becomes `g - f`
             // rather than `g + f` (or `g`, when even).
-            "csel {h}, {g}, {f}, lt",
-            "csel {g}, {sm}, {sp}, lt",
-            // `-zeta - 2` when `lt`, else `zeta - 1`.
-            "csneg {zeta}, {zm}, {zp}, ge",
-            // Negated when `lt`: the terms added to `q`, `r`.
-            "csneg {t1}, {t1}, {u}, ge",
-            "csneg {t2}, {t2}, {v}, ge",
-            // The swap: `u`, `v` take `q`, `r` when `lt`.
-            "csel {u}, {q}, {u}, lt",
-            "csel {v}, {r}, {v}, lt",
+            "csel {h}, {g}, {f}, ne",
+            "csel {g}, {sm}, {sp}, ne",
+            // On a swap negate the precomputed zeta and matrix terms.
+            "csneg {zeta}, {zm}, {zp}, eq",
+            "csneg {t1}, {t1}, {u}, eq",
+            "csneg {t2}, {t2}, {v}, eq",
+            "csel {u}, {q}, {u}, ne",
+            "csel {v}, {r}, {v}, ne",
             "add {q}, {q}, {t1}",
             "add {r}, {r}, {t2}",
             "lsl {u}, {u}, #1",
@@ -122,6 +123,7 @@ fn divsteps_59(zeta: i64, f0: u64, g0: u64) -> (i64, Trans) {
             bit = inout(reg) 2u64 => _,
             t1 = out(reg) _,
             t2 = out(reg) _,
+            swap_bit = out(reg) _,
             options(pure, nomem, nostack),
         );
     }
@@ -300,8 +302,12 @@ pub(super) fn invert(a: &Fe) -> Fe {
     let mut f = MODULUS;
     let mut d = [0i64; 5];
     let mut e = [1i64, 0, 0, 0, 0];
-    let mut zeta = -1i64;
-    for _ in 0..10 {
+    // In the first update f is the sparse modulus and (d,e) is (0,1).
+    // Expose those constants to the limb products before the general loop.
+    let (mut zeta, first) = divsteps_59(-1, MODULUS[0] as u64, g[0] as u64);
+    update_de(&mut d, &mut e, &first);
+    update_fg(&mut f, &mut g, &first);
+    for _ in 1..10 {
         let (next, t) = divsteps_59(zeta, f[0] as u64, g[0] as u64);
         zeta = next;
         update_de(&mut d, &mut e, &t);

@@ -223,6 +223,28 @@ pub fn crypto_core_hsalsa20(
     key: &HSalsa20Key,
     constants: Option<(u32, u32, u32, u32)>,
 ) {
+    let [x0, x5, x10, x15, x6, x7, x8, x9] = hsalsa20_words(input, key, constants);
+    // Array chunk stores: at opt-level `z` and `s` `copy_from_slice` is out
+    // of line and took each subkey word through a stack temporary.
+    let (out, _) = output.as_chunks_mut::<4>();
+    out[0] = x0.to_le_bytes();
+    out[1] = x5.to_le_bytes();
+    out[2] = x10.to_le_bytes();
+    out[3] = x15.to_le_bytes();
+    out[4] = x6.to_le_bytes();
+    out[5] = x7.to_le_bytes();
+    out[6] = x8.to_le_bytes();
+    out[7] = x9.to_le_bytes();
+}
+
+/// Keep the subkey words in the caller's registers, whether the caller
+/// serializes them or constructs the XSalsa20 state from them directly.
+#[inline(always)]
+pub(crate) fn hsalsa20_words(
+    input: &HSalsa20Input,
+    key: &HSalsa20Key,
+    constants: Option<(u32, u32, u32, u32)>,
+) -> [u32; 8] {
     let (mut x0, mut x5, mut x10, mut x15) =
         constants.unwrap_or((SIGMA[0], SIGMA[1], SIGMA[2], SIGMA[3]));
     let (
@@ -287,18 +309,7 @@ pub fn crypto_core_hsalsa20(
         x14 ^= salsa20_rotl32(x13, x12, 13);
         x15 ^= salsa20_rotl32(x14, x13, 18);
     }
-
-    // Array chunk stores: at opt-level `z` and `s` `copy_from_slice` is out
-    // of line and took each subkey word through a stack temporary.
-    let (out, _) = output.as_chunks_mut::<4>();
-    out[0] = x0.to_le_bytes();
-    out[1] = x5.to_le_bytes();
-    out[2] = x10.to_le_bytes();
-    out[3] = x15.to_le_bytes();
-    out[4] = x6.to_le_bytes();
-    out[5] = x7.to_le_bytes();
-    out[6] = x8.to_le_bytes();
-    out[7] = x9.to_le_bytes();
+    [x0, x5, x10, x15, x6, x7, x8, x9]
 }
 
 #[cfg(test)]
@@ -820,5 +831,64 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "nightly", dryoc_native_tests))]
+mod benches {
+    extern crate test;
+
+    use core::hint::black_box;
+
+    use super::*;
+    use crate::native_test_util as sodium;
+    use crate::utils::test_util::hex_array;
+
+    // RFC 7748 §6.1: time Alice's public key or Alice's side of the exchange.
+    const ALICE_SK: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+
+    fn bench_base(b: &mut test::Bencher, derive: impl Fn(&[u8; 32]) -> [u8; 32]) {
+        let scalar = hex_array(ALICE_SK);
+        let public = hex_array("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        assert_eq!(derive(&scalar), public);
+        b.iter(|| derive(black_box(&scalar)));
+    }
+
+    fn bench_exchange(b: &mut test::Bencher, exchange: impl Fn(&[u8; 32], &[u8; 32]) -> [u8; 32]) {
+        let scalar = hex_array(ALICE_SK);
+        let peer = hex_array("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let shared = hex_array("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        assert_eq!(exchange(&scalar, &peer), shared);
+        b.iter(|| exchange(black_box(&scalar), black_box(&peer)));
+    }
+
+    #[bench]
+    fn x25519_base_bench(b: &mut test::Bencher) {
+        bench_base(b, |scalar| {
+            let mut point = [0; 32];
+            crypto_scalarmult_base(&mut point, scalar);
+            point
+        });
+    }
+
+    #[bench]
+    fn libsodium_x25519_base_bench(b: &mut test::Bencher) {
+        bench_base(b, |scalar| sodium::scalarmult_curve25519_base(scalar));
+    }
+
+    #[bench]
+    fn x25519_exchange_bench(b: &mut test::Bencher) {
+        bench_exchange(b, |scalar, peer| {
+            let mut point = [0; 32];
+            crypto_scalarmult(&mut point, scalar, peer).unwrap();
+            point
+        });
+    }
+
+    #[bench]
+    fn libsodium_x25519_exchange_bench(b: &mut test::Bencher) {
+        bench_exchange(b, |scalar, peer| {
+            sodium::scalarmult_curve25519(scalar, peer).unwrap()
+        });
     }
 }

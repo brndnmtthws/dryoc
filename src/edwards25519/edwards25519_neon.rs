@@ -1,12 +1,10 @@
 //! NEON constant-time lookup in a row of the edwards25519 basepoint table:
-//! `select_row64` on the four-limb copy of the table that [`super::mul_base`]
-//! uses, and `select_row` on the radix-2^51 table (under Miri, and in the
-//! tests).
+//! `select_row64_pair` on the four-limb copy of the table that
+//! [`super::mul_base`] uses, and `select_row` on the radix-2^51 table (under
+//! Miri, and in the tests).
 //!
-//! The 15 limbs of every entry are masked and merged two at a time, so a
-//! lookup is 8 * 8 vector `and`/`orr` pairs instead of 8 * 15 scalar mask
-//! steps. Memory access is the same for every digit: all eight entries are
-//! always read.
+//! Both lookups access all eight entries independently of the digit. The
+//! paired lookup selects bytes in NEON registers, not memory.
 
 use core::arch::aarch64::*;
 
@@ -102,57 +100,53 @@ pub(super) fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     }
 }
 
-/// [`select_row`] of a four-limb row ([`super::tables::BASE64`]): each
-/// coordinate is two whole vectors, so an entry is six loads and six
-/// `and`/`orr` pairs with no lane inserts, and the result needs no
-/// conversion. Returned by value: inlined, it stays in registers.
+/// Select the half-scaled odd and even entries. For magnitude zero, TBX
+/// supplies 1/2 for both sum coordinates and TBL supplies zero for `xy2d`.
 #[cfg(not(miri))]
 #[inline(always)]
-pub(super) fn select_row64(row: &[Niels<Fe64>; 8], magnitude: u8) -> Niels<Fe64> {
-    // SAFETY: as for `select_row`; each `vld1q_u64` reads the two `u64`s of
-    // a two-element subslice of a table limb array, in bounds and aligned
-    // for `u64`, which is all the instruction requires.
+pub(super) fn select_row64_pair(row: &[[u8; 64]; 12], a: u8, b: u8) -> (Niels<Fe64>, Niels<Fe64>) {
+    // SAFETY: NEON is statically enabled. Each four-vector load consumes
+    // one complete 64-byte row limb, independent of the selected digits.
+    // The other operations access vector registers only.
     unsafe {
-        let pair = |a: u64, b: u64| vcombine_u64(vcreate_u64(a), vcreate_u64(b));
-        let magnitude = vdupq_n_u64(u64::from(magnitude));
-        macro_rules! hit {
-            ($j:expr) => {
-                vceqq_u64(magnitude, vdupq_n_u64($j))
+        let base = |m: u8| vdup_n_u8(m.wrapping_sub(1).wrapping_mul(8));
+        let offsets = vcreate_u8(u64::from_ne_bytes([0, 1, 2, 3, 4, 5, 6, 7]));
+        let index = vaddq_u8(vcombine_u8(base(a), base(b)), vcombine_u8(offsets, offsets));
+        macro_rules! word {
+            ($i:literal) => {
+                vreinterpretq_u64_u8(vqtbl4q_u8(vld1q_u8_x4(row[$i].as_ptr()), index))
             };
         }
-        let mut acc = [vdupq_n_u64(0); 6];
-        macro_rules! merge {
-            ($j:literal) => {{
-                let mask = hit!($j + 1);
-                let p = &row[$j].y_plus_x.0;
-                let m = &row[$j].y_minus_x.0;
-                let d = &row[$j].xy2d.0;
-                acc[0] = vorrq_u64(acc[0], vandq_u64(vld1q_u64(p[..2].as_ptr()), mask));
-                acc[1] = vorrq_u64(acc[1], vandq_u64(vld1q_u64(p[2..].as_ptr()), mask));
-                acc[2] = vorrq_u64(acc[2], vandq_u64(vld1q_u64(m[..2].as_ptr()), mask));
-                acc[3] = vorrq_u64(acc[3], vandq_u64(vld1q_u64(m[2..].as_ptr()), mask));
-                acc[4] = vorrq_u64(acc[4], vandq_u64(vld1q_u64(d[..2].as_ptr()), mask));
-                acc[5] = vorrq_u64(acc[5], vandq_u64(vld1q_u64(d[2..].as_ptr()), mask));
-            }};
+        // 1/2 mod p = (p + 1)/2 = 2^254 - 9.
+        macro_rules! unit_word {
+            ($i:literal, $unit:expr) => {
+                vreinterpretq_u64_u8(vqtbx4q_u8(
+                    vreinterpretq_u8_u64(vdupq_n_u64($unit)),
+                    vld1q_u8_x4(row[$i].as_ptr()),
+                    index,
+                ))
+            };
         }
-        merge!(0);
-        merge!(1);
-        merge!(2);
-        merge!(3);
-        merge!(4);
-        merge!(5);
-        merge!(6);
-        merge!(7);
-        // Digit 0 selects the identity (1, 1, 0).
-        let one = vandq_u64(hit!(0), pair(1, 0));
-        acc[0] = vorrq_u64(acc[0], one);
-        acc[2] = vorrq_u64(acc[2], one);
+        let (p0, p1) = (unit_word!(0, u64::MAX - 8), unit_word!(1, u64::MAX));
+        let (p2, p3) = (unit_word!(2, u64::MAX), unit_word!(3, u64::MAX >> 2));
+        let (m0, m1) = (unit_word!(4, u64::MAX - 8), unit_word!(5, u64::MAX));
+        let (m2, m3) = (unit_word!(6, u64::MAX), unit_word!(7, u64::MAX >> 2));
+        let (d0, d1, d2, d3) = (word!(8), word!(9), word!(10), word!(11));
         let lo = |v: uint64x2_t| vgetq_lane_u64::<0>(v);
         let hi = |v: uint64x2_t| vgetq_lane_u64::<1>(v);
-        Niels {
-            y_plus_x: Fe64([lo(acc[0]), hi(acc[0]), lo(acc[1]), hi(acc[1])]),
-            y_minus_x: Fe64([lo(acc[2]), hi(acc[2]), lo(acc[3]), hi(acc[3])]),
-            xy2d: Fe64([lo(acc[4]), hi(acc[4]), lo(acc[5]), hi(acc[5])]),
-        }
+        // Spelled out rather than a closure building one `Niels`: a closure
+        // may stay out of line and return the entry through a stack slot.
+        (
+            Niels {
+                y_plus_x: Fe64([lo(p0), lo(p1), lo(p2), lo(p3)]),
+                y_minus_x: Fe64([lo(m0), lo(m1), lo(m2), lo(m3)]),
+                xy2d: Fe64([lo(d0), lo(d1), lo(d2), lo(d3)]),
+            },
+            Niels {
+                y_plus_x: Fe64([hi(p0), hi(p1), hi(p2), hi(p3)]),
+                y_minus_x: Fe64([hi(m0), hi(m1), hi(m2), hi(m3)]),
+                xy2d: Fe64([hi(d0), hi(d1), hi(d2), hi(d3)]),
+            },
+        )
     }
 }

@@ -3,9 +3,8 @@
 dryoc measured against libsodium on the same machine, in the same process, on
 the same buffers. Two machines: an Intel Xeon 6975P-C (Granite Rapids,
 AVX-512/IFMA) and an Arm Neoverse V3 (NEON, SVE2, SHA-2/SHA-3 extensions), both
-against libsodium 1.0.22 — Xeon rows at `f33b8f8` (#194), Neoverse V3 rows at
-#194. See [Environment](#environment) for setup. Numbers are relative
-performance on those CPUs, not portable guarantees.
+against libsodium 1.0.22. The [environment table](#environment) identifies the
+code measured on each CPU. The timings are not portable performance guarantees.
 
 The [SLH-DSA-SHAKE-128s benchmark](benchmarks/slh-dsa/README.md) compares
 key generation, hedged signing, and verification against OpenSSL in a
@@ -29,23 +28,22 @@ portable-SIMD BLAKE2b row, which needs native to lead) with no build flags:
 | BLAKE2b, 694,200 B (portable SIMD) | `486,884 ns` | `611,619 ns` | `1.26x faster` |
 | BLAKE2b, 694,200 B (default) | `523,856 ns` | `611,391 ns` | `1.17x faster` |
 
-On the Neoverse V3 (below: `-Ctarget-cpu=native`, pinned to one core, median
-of three runs), dryoc leads on every default-backend row, including the
-64-byte ones, and the no-flags build is within 2.4% on each of those rows.
-Only the opt-in portable-SIMD BLAKE2b backend loses to libsodium:
+On the Neoverse V3, dryoc leads on every default-backend row below with and without
+`-Ctarget-cpu=native`. The opt-in portable-SIMD BLAKE2b backend is slower
+than libsodium in both builds. The table below uses native flags.
 
 | Workload | dryoc | libsodium | dryoc vs libsodium |
 | --- | ---: | ---: | ---: |
-| Poly1305, 1 MiB | `7,134 MB/s` | `1,976 MB/s` | `3.61x faster` |
-| Poly1305, 16 KiB | `6,931 MB/s` | `1,975 MB/s` | `3.51x faster` |
-| XSalsa20-Poly1305 secretbox, 1 MiB | `2,699 MB/s` | `674 MB/s` | `4.00x faster` |
-| XSalsa20-Poly1305 secretbox, 1 KiB | `1,618 MB/s` | `621 MB/s` | `2.60x faster` |
-| Argon2id, `t=2 m=64 KiB` | `4,000 MB/s` | `1,410 MB/s` | `2.84x faster` |
-| Argon2id, `t=2 m=1 MiB` | `5,032 MB/s` | `1,637 MB/s` | `3.07x faster` |
-| BLAKE2b, 694,200 B (default) | `417,771 ns` | `594,888 ns` | `1.42x faster` |
-| BLAKE2b, 694,200 B (portable SIMD) | `792,951 ns` | `595,068 ns` | `1.33x slower` |
-| ML-KEM-768 decapsulation | `6,952 ns` | `26,405 ns` | `3.80x faster` |
-| X-Wing decapsulation | `40,556 ns` | `94,106 ns` | `2.32x faster` |
+| Poly1305, 1 MiB | `7,170 MB/s` | `1,968 MB/s` | `3.64x faster` |
+| Poly1305, 16 KiB | `6,943 MB/s` | `1,967 MB/s` | `3.53x faster` |
+| XSalsa20-Poly1305 secretbox, 1 MiB | `2,680 MB/s` | `671 MB/s` | `3.99x faster` |
+| XSalsa20-Poly1305 secretbox, 1 KiB | `1,648 MB/s` | `619 MB/s` | `2.66x faster` |
+| Argon2id, `t=2 m=64 KiB` | `4,031 MB/s` | `1,424 MB/s` | `2.83x faster` |
+| Argon2id, `t=2 m=1 MiB` | `5,051 MB/s` | `1,666 MB/s` | `3.03x faster` |
+| BLAKE2b, 694,200 B (default) | `420,458 ns` | `598,107 ns` | `1.42x faster` |
+| BLAKE2b, 694,200 B (portable SIMD) | `792,793 ns` | `597,842 ns` | `1.33x slower` |
+| ML-KEM-768 decapsulation | `7,051 ns` | `24,315 ns` | `3.45x faster` |
+| X-Wing decapsulation | `35,318 ns` | `86,736 ns` | `2.46x faster` |
 
 Part of the Argon2id margin is libsodium's: 1.0.22 always picks its NEON
 block compression on AArch64, which is slower than 1.0.18's portable code on
@@ -69,33 +67,35 @@ on the Xeon that row also needs `target-cpu=native` to lead.
 
 | Item | Intel Xeon 6975P-C | Arm Neoverse V3 |
 | --- | --- | --- |
-| Machine | Cloud VM (c8i.8xlarge), 32 vCPUs, pinned to one core with `taskset -c 7` | Cloud VM, 192 vCPUs |
+| Machine | Cloud VM (c8i.8xlarge), 32 vCPUs, pinned to one core with `taskset -c 7` | Cloud VM, 64 vCPUs |
 | CPU | Intel Xeon 6975P-C (Granite Rapids; AVX2, AVX-512F/VL, AVX-512 IFMA) | Arm Neoverse V3 r0p1 (NEON, SVE/SVE2, `sha2`, `sha3`, `sha512`) |
 | Architecture | `x86_64-unknown-linux-gnu` | `aarch64-unknown-linux-gnu` |
-| OS | Debian 13, Linux `6.12.107+deb13-cloud-amd64` | Debian 13, Linux `6.12.107+deb13-cloud-arm64` |
-| Rust | `rustc 1.100.0-nightly (5ceaf6608 2026-09-25)` | `rustc 1.100.0-nightly (6eeff9a52 2026-09-23)` |
-| Cargo | `cargo 1.100.0-nightly (3d7cf6e93 2026-09-25)` | `cargo 1.100.0-nightly (98a09e7e7 2026-09-21)` |
+| OS | Debian 13, Linux `6.12.107+deb13-cloud-amd64` | Debian 13, Linux `6.12.118+deb13-cloud-arm64` |
+| Rust | `rustc 1.100.0-nightly (5ceaf6608 2026-09-25)` | `rustc 1.102.0-nightly (137d1d494 2026-11-22)` |
+| Cargo | `cargo 1.100.0-nightly (3d7cf6e93 2026-09-25)` | `cargo 1.102.0-nightly (ae8f06eb4 2026-11-21)` |
 | Target CPU | `native` unless stated otherwise | `native` unless stated otherwise |
-| dryoc revision | `f33b8f8` (#194) | #194 |
-| libsodium | `1.0.22`, statically linked from the `libsodium-sys-stable 1.24.0` bundled source, built with its default flags | `1.0.22`, statically linked from the `libsodium-sys-stable 1.24.0` bundled source, built with its default flags |
+| dryoc revision | `f33b8f8` (#194) | `d653d98` (`src/` tree `1916bb2e4d08`), measured 2026-12-05 |
+| libsodium | `1.0.22`, statically linked from the `libsodium-sys-stable 1.24.0` bundled source, built with its default flags | `1.0.22`, statically linked from `libsodium-sys-stable 1.24.6` with its default C flags |
 | Sampling | pinned to one core with `taskset -c 7`, median of three runs | pinned to one core with `taskset -c 7`, median of three runs |
 
 ```sh
 export RUSTFLAGS="-Ctarget-cpu=native"
 
-# Software backends, plus the libsodium baseline rows.
-cargo +nightly bench --features nightly
+# Default backends and same-process libsodium baselines.
+taskset -c 7 cargo +nightly bench --lib --features nightly -- _bench
 
-# Portable-SIMD backends (BLAKE2b, and Argon2 block mixing on AArch64; on
-# x86-64 the runtime-detected Argon2 kernel is used either way).
-cargo +nightly bench --features simd_backend,nightly
+# Also measure the portable-SIMD implementations.
+taskset -c 7 cargo +nightly bench --lib --features simd_backend,nightly -- _bench
 ```
 
-Each command ran under `taskset -c 7` three times, with and without
-`-Ctarget-cpu=native`, on an otherwise idle core; the median `ns/iter` is
-reported. Across the 146 Neoverse V3 rows the run-to-run spread was below 1%
-on 139 rows and below 1.7% on all but four; the noisiest was dryoc's
-secretbox 16 KiB no-flags build at 3.0%. On the Xeon rerun every Poly1305,
+Each configuration ran three times on core 7, both with the flag above and
+with `RUSTFLAGS` unset. Tables use medians of the three `ns/iter` readings;
+MB/s is decimal and is calculated from those medians. The main Arm tables were
+measured before the X25519 and secretstream benchmarks were added; the library
+code was identical. Of the 146 rows in that four-build comparison, 132 had
+less than 1% spread (max/min − 1) and 141 had less than 2%. The
+noisiest was the default 64-byte Poly1305 implementation in the native SIMD-enabled build (27.4%).
+On the Xeon rerun every Poly1305,
 secretbox, BLAKE2b and KEM row was within 0.6%; the noisiest fresh rows were
 Poly1305 1 MiB (3.6%) and Argon2id 1 MiB (dryoc 2.5%, libsodium 1.3%).
 Ratios rounding to `1.00x`–`1.03x` are within that noise.
@@ -119,7 +119,7 @@ Kernels picked at runtime on each CPU:
 | Salsa20 (secretbox) | AVX-512F/VL 16-block lane set (`salsa20_x86_64`) | `xmm6int` AVX2 | SVE2 `xar` 4-block vector set plus scalar blocks in the same `asm!` block, with secretbox's Poly1305 in that block too (`salsa20_neon`) | `ref` (scalar) |
 | Argon2 block mixing | AVX-512F (`argon2_x86_64`) | `avx512f` | SVE2 `asm!`, three states in vectors beside five on the integer registers (`argon2_neon`) | `neon` |
 | BLAKE2b | AVX-512VL `vprorq` rotations on a 256-bit lane set (`blake2b_x86_64`), or portable SIMD with `simd_backend,nightly` | `avx2` | scalar `asm!` rounds (`blake2b_aarch64`), or portable SIMD with `simd_backend,nightly` | `ref` (scalar) |
-| ML-KEM-768 and X-Wing | AVX2 NTT/multiply-add (`mlkem_x86_64`), 4-way AVX2 Keccak | reference C + reference Keccak | NEON NTT/multiply-add, 3-way (`keccak3_aarch64`) or 2-way SHA3-extension Keccak, X25519 on the `fe64_aarch64` field | reference C + reference Keccak |
+| ML-KEM-768 and X-Wing | AVX2 NTT/multiply-add (`mlkem_x86_64`), 4-way AVX2 Keccak | reference C + reference Keccak | NEON NTT/multiply-add, 3-way (`keccak3_aarch64`) or 2-way SHA3-extension Keccak, X25519 ladder with four-limb integer doubling and paired NEON differential addition | reference C + reference Keccak |
 
 libsodium 1.0.22 has AArch64 NEON code only for Argon2 here; its
 Poly1305/Salsa20/BLAKE2b Neoverse V3 rows are portable C. Confirmed with `nm`
@@ -159,10 +159,10 @@ picks on x86-64.
 
 | Message size | dryoc time | dryoc throughput | libsodium time | libsodium throughput | Relative |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 B | `23.04 ns/iter` | `2,778 MB/s` | `39.80 ns/iter` | `1,608 MB/s` | `1.73x faster` |
-| 1 KiB | `208.69 ns/iter` | `4,907 MB/s` | `525.07 ns/iter` | `1,950 MB/s` | `2.52x faster` |
-| 16 KiB | `2,363.95 ns/iter` | `6,931 MB/s` | `8,294.04 ns/iter` | `1,975 MB/s` | `3.51x faster` |
-| 1 MiB | `146,985.10 ns/iter` | `7,134 MB/s` | `530,544.90 ns/iter` | `1,976 MB/s` | `3.61x faster` |
+| 64 B | `22.67 ns/iter` | `2,823 MB/s` | `39.97 ns/iter` | `1,601 MB/s` | `1.76x faster` |
+| 1 KiB | `210.40 ns/iter` | `4,867 MB/s` | `527.02 ns/iter` | `1,943 MB/s` | `2.50x faster` |
+| 16 KiB | `2,359.68 ns/iter` | `6,943 MB/s` | `8,330.22 ns/iter` | `1,967 MB/s` | `3.53x faster` |
+| 1 MiB | `146,248.30 ns/iter` | `7,170 MB/s` | `532,744.00 ns/iter` | `1,968 MB/s` | `3.64x faster` |
 
 Here the block loops are `asm!` on the integer multipliers in radix 2^64: ten
 `mul`/`umulh` per block versus eighteen for 3x44-bit limbs. Runs of 384 bytes
@@ -174,11 +174,9 @@ key-power setup cost more than the four-lane join.
 
 The portable-SIMD backend (`poly1305_simd`) is test-only on x86-64/AArch64 —
 slower than the target kernels. For reference with `simd_backend,nightly` and
-`target-cpu=native`: ~`1,120 MB/s` on the Xeon, ~`2,537 MB/s` on the Neoverse
-V3 — ahead of libsodium's scalar code from 1 KiB up, 2.8x behind the `asm!`
-loops. Portable SIMD can't express the widening multiply-accumulates
-(`vpmuludq`, `vpmadd52luq`) behind the x86-64 kernels, and vectors don't beat
-this core's integer multipliers.
+`target-cpu=native` at 1 MiB: ~`1,120 MB/s` on the Xeon and ~`2,518 MB/s`
+on the Neoverse V3. On Arm it leads libsodium from 1 KiB up, but the native
+`asm!` reaches 2.8× its throughput at 1 MiB.
 
 References: [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439),
 [Improved SIMD Implementation of Poly1305, ePrint 2019/842](https://eprint.iacr.org/2019/842.pdf),
@@ -214,10 +212,10 @@ ns/iter`, within noise.
 
 | Message size | dryoc time | dryoc throughput | libsodium time | libsodium throughput | Relative |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 B | `181.26 ns/iter` | `353 MB/s` | `227.72 ns/iter` | `281 MB/s` | `1.26x faster` |
-| 1 KiB | `633.00 ns/iter` | `1,618 MB/s` | `1,647.86 ns/iter` | `621 MB/s` | `2.60x faster` |
-| 16 KiB | `6,907.57 ns/iter` | `2,372 MB/s` | `24,444.73 ns/iter` | `670 MB/s` | `3.54x faster` |
-| 1 MiB | `388,473.70 ns/iter` | `2,699 MB/s` | `1,554,919.20 ns/iter` | `674 MB/s` | `4.00x faster` |
+| 64 B | `177.73 ns/iter` | `360 MB/s` | `228.62 ns/iter` | `280 MB/s` | `1.29x faster` |
+| 1 KiB | `621.51 ns/iter` | `1,648 MB/s` | `1,653.57 ns/iter` | `619 MB/s` | `2.66x faster` |
+| 16 KiB | `6,980.94 ns/iter` | `2,347 MB/s` | `24,476.56 ns/iter` | `669 MB/s` | `3.51x faster` |
+| 1 MiB | `391,218.10 ns/iter` | `2,680 MB/s` | `1,562,083.90 ns/iter` | `671 MB/s` | `3.99x faster` |
 
 Detection picks the SVE2 kernel: a four-block vector set (`add`+`xar`+`xar`
 per quarter round) with scalar blocks on the integer pipes in the same `asm!`
@@ -227,8 +225,8 @@ NEON and NEON+`sha3` kernels cover cores without SVE2. libsodium has only
 scalar `ref` Salsa20 + 64-bit donna here. The 64-byte row is fixed HSalsa20 +
 two blocks; dryoc interleaves the two on the integer registers.
 
-`simd_backend` doesn't change this path either: `180.08` / `629.32` /
-`6,930.94` / `389,094.90 ns/iter`.
+With `simd_backend,nightly`, the same native secretbox path measured `176.97` /
+`625.06` / `6,974.23` / `390,377.10 ns/iter` at the four message sizes.
 
 ## Password Hashing: Argon2id
 
@@ -255,29 +253,22 @@ With `simd_backend,nightly` these rows barely move (`33,843.92` /
 
 | Memory cost | dryoc time | dryoc throughput | libsodium time | libsodium throughput | Relative |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 64 KiB | `32,768.21 ns/iter` | `4,000 MB/s` | `92,972.52 ns/iter` | `1,410 MB/s` | `2.84x faster` |
-| 1 MiB | `416,792.90 ns/iter` | `5,032 MB/s` | `1,280,744.20 ns/iter` | `1,637 MB/s` | `3.07x faster` |
+| 64 KiB | `32,518.26 ns/iter` | `4,031 MB/s` | `92,064.37 ns/iter` | `1,424 MB/s` | `2.83x faster` |
+| 1 MiB | `415,175.70 ns/iter` | `5,051 MB/s` | `1,258,872.70 ns/iter` | `1,666 MB/s` | `3.03x faster` |
 
 dryoc runs the SVE2 kernel: each pass (rows, then columns) is one `asm!` block
 with three of eight 16-word states in vectors and five on the integer
 registers, so both pipes stay busy. A vector `G` is `add`/`umullb`/`adr`/`xar`.
 
-libsodium 1.0.22 runs NEON compression on every AArch64 build, which is slower
-than 1.0.18's portable code on this core (`63,409.51` / `826,501.80 ns/iter`
-then vs `92,972.52` / `1,280,744.20` now). Against 1.0.18 dryoc would be
-`1.94x`/`1.98x` faster, so part of the table margin is libsodium's regression.
-dryoc itself is `1.22x`/`1.30x` ahead of its previous scalar revision
-(`40,817` / `544,960 ns/iter`, no-flags builds).
+libsodium 1.0.22 runs NEON compression here. Its 64 KiB and 1 MiB
+times were `92.06 µs` and `1.26 ms`, respectively. In an earlier run on a
+different Neoverse V3 VM, libsodium 1.0.18's portable code measured `63.41 µs`
+and `826.50 µs`; those figures are not a same-session version comparison.
 
-`-Ctarget-cpu=native` no longer matters here (within 2.4%): compression is
-`asm!` once SVE2 is detected. Previously the flag made it 30–37% *slower* by
-auto-vectorizing the scalar rounds with SVE.
-
-With `simd_backend,nightly` these rows lose 11–12 µs native (18–19 µs without
-flags) — the same at both memory costs, so it's the fixed per-hash BLAKE2b
-outside the block fill, whose portable-SIMD backend is the slow option on this
-core (next section). The default backend is the right Argon2 choice on
-AArch64.
+The no-flags default dryoc build is within 1.9% of native at both memory
+costs. Enabling `simd_backend,nightly` adds about 8–9 µs per hash with native
+flags and 17–18 µs without them. It also changes the BLAKE2b implementation
+used outside the memory fill (see below).
 
 ## Generic Hashing: BLAKE2b
 
@@ -309,19 +300,18 @@ baseline target it lowers to SSE2 width and loses to the default.
 
 | Implementation | Feature set | Time | vs libsodium | vs default |
 | --- | --- | ---: | ---: | ---: |
-| libsodium `ref` | – | `594,887.80 ns/iter` | `1.00x` | `1.42x slower` |
-| Default (`asm!` rounds) | `nightly` | `417,771.30 ns/iter` | `1.42x faster` | `1.00x` |
-| Portable SIMD | `simd_backend,nightly` | `792,951.20 ns/iter` | `1.33x slower` | `1.90x slower` |
+| libsodium `ref` | – | `598,106.90 ns/iter` | `1.00x` | `1.42x slower` |
+| Default (`asm!` rounds) | `nightly` | `420,458.05 ns/iter` | `1.42x faster` | `1.00x` |
+| Portable SIMD | `simd_backend,nightly` | `792,792.70 ns/iter` | `1.33x slower` | `1.89x slower` |
 
 The default here is scalar `asm!`: each `G` step is `ror`+`eor` with a rotated
 operand (two dependent instructions, not three), message words loaded at
-immediate offsets so state stays in registers — 42% past libsodium's scalar
-`ref` on integer pipes alone.
+immediate offsets so state stays in registers. It delivered 1.42× the
+throughput of libsodium’s `ref` implementation with native flags.
 
-Portable SIMD is 1.9x slower than that with native flags (`792,951.20
-ns/iter`), 3.4x slower without (`1,396,414.70 ns/iter`). LLVM lowers it to
-SVE2 `xar` + `ext` with native flags; why it loses hasn't been profiled. Don't
-enable `simd_backend` for BLAKE2b on AArch64.
+The portable-SIMD backend took `792,792.70 ns/iter` with native flags and
+`1,402,285.20 ns/iter` without. That is 1.89× and 3.37× the time of the
+respective default builds; the default is faster on this CPU.
 
 ## Key Encapsulation: ML-KEM-768 and X-Wing
 
@@ -332,11 +322,10 @@ libsodium 1.0.22 (1.0.18 has no KEM). Same pinning/median method as above.
 On the Xeon dryoc uses AVX2 polynomial arithmetic with 4-way AVX2 Keccak, and
 portable five-limb X25519; libsodium is reference C + reference Keccak (the
 1.0.22 SHA3-extension Keccak isn't in the binary). On the Neoverse V3 dryoc
-uses NEON NTT/multiply-add/rejection/decompression/decoding with 3-way or
-2-way SHA3-extension Keccak, X25519 on a four-limb `asm!` field. X-Wing adds
-X25519 work (1 multiplication at keygen, 2 at encaps/decaps plus an ML-KEM
-regen); on the Neoverse V3 the base-point multiply shares one inversion with
-the exchange, so X-Wing speedups run smaller than ML-KEM's.
+uses NEON polynomial arithmetic and the SHA3-extension Keccak kernels. Its
+X25519 ladder pairs integer doubling with NEON differential addition. X-Wing
+also needs an X25519 public key at keygen, an exchange and public key at
+encapsulation and decapsulation, and ML-KEM key regeneration at decapsulation.
 
 ### Intel Xeon 6975P-C
 
@@ -358,16 +347,47 @@ kernels; why they differ hasn't been profiled.
 
 | Operation | dryoc | libsodium | dryoc vs libsodium |
 | --- | ---: | ---: | ---: |
-| ML-KEM-768 key generation | `5,807 ns` | `17,360 ns` | `2.99x faster` |
-| ML-KEM-768 encapsulation | `5,914 ns` | `20,138 ns` | `3.40x faster` |
-| ML-KEM-768 decapsulation | `6,952 ns` | `26,405 ns` | `3.80x faster` |
-| X-Wing key generation | `13,699 ns` | `31,113 ns` | `2.27x faster` |
-| X-Wing encapsulation | `35,781 ns` | `69,871 ns` | `1.95x faster` |
-| X-Wing decapsulation | `40,556 ns` | `94,106 ns` | `2.32x faster` |
+| ML-KEM-768 key generation | `5,842 ns` | `17,510 ns` | `3.00x faster` |
+| ML-KEM-768 encapsulation | `5,963 ns` | `20,397 ns` | `3.42x faster` |
+| ML-KEM-768 decapsulation | `7,051 ns` | `24,315 ns` | `3.45x faster` |
+| X-Wing key generation | `12,853 ns` | `28,553 ns` | `2.22x faster` |
+| X-Wing encapsulation | `30,533 ns` | `64,834 ns` | `2.12x faster` |
+| X-Wing decapsulation | `35,318 ns` | `86,736 ns` | `2.46x faster` |
 
-libsodium is unchanged from the previous revision (within 0.4%); dryoc's rows
-were `9,280` / `10,643` / `13,687` / `21,508` / `52,348` / `66,048 ns` before
-#194.
+X-Wing encapsulation and decapsulation take `30.53 µs` and `35.32 µs`
+respectively. Both derive the X25519 shared secret and public key with one
+field inversion; decapsulation also regenerates the ML-KEM key.
+
+## X25519 and secretstream on Arm
+
+These Neoverse V3 timings are from `d653d98`, before the change to how the
+X25519 ladder stores and wipes its output. X25519 public-key derivation multiplies
+by the fixed base point; shared-secret computation multiplies by a peer’s public
+key. Both use the [RFC 7748 §6.1](https://www.rfc-editor.org/rfc/rfc7748#section-6.1)
+inputs and check the expected output before timing.
+
+Secretstream push encrypts one `TAG_MESSAGE` record with no associated data. Both
+implementations start from the same key and header, check the first ciphertext and
+advanced stream state against each other, then push successive records into a reused
+output buffer. Header generation, stream initialization, and allocation are not timed.
+
+| Operation | dryoc, native | libsodium, native | Speedup | dryoc, no flags | libsodium, no flags | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| X25519 public-key derivation | 5,963.88 ns | 10,397.38 ns | 1.74× | 6,029.94 ns | 10,399.45 ns | 1.72× |
+| X25519 shared-secret computation | 18,250.91 ns | 33,541.64 ns | 1.84× | 18,256.77 ns | 33,576.53 ns | 1.84× |
+| Secretstream push, 64 B | 182.44 ns | 382.02 ns | 2.09× | 183.46 ns | 384.07 ns | 2.09× |
+| Secretstream push, 16 KiB | 4,930.70 ns | 29,749.91 ns | 6.03× | 5,055.01 ns | 29,814.58 ns | 5.90× |
+
+Speedup is libsodium latency divided by dryoc latency. Each column uses the median
+of three runs on core 7 with the default backends (`--features nightly`); only the
+native build sets `RUSTFLAGS=-Ctarget-cpu=native`. All run-to-run spreads were
+below 0.5%. To run these pairs alone:
+
+```sh
+taskset -c 7 cargo +nightly bench --lib --features nightly -- \
+    'classic::crypto_core::benches::' \
+    'classic::crypto_secretstream_xchacha20poly1305::tests::native_tests::benches::'
+```
 
 ## Without `target-cpu=native`
 
@@ -410,30 +430,29 @@ noise either way.
 
 | Workload | dryoc time | dryoc throughput | libsodium time | libsodium throughput | Relative |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Poly1305, 64 B | `22.52 ns/iter` | `2,842 MB/s` | `39.80 ns/iter` | `1,608 MB/s` | `1.77x faster` |
-| Poly1305, 1 KiB | `209.24 ns/iter` | `4,894 MB/s` | `525.15 ns/iter` | `1,950 MB/s` | `2.51x faster` |
-| Poly1305, 16 KiB | `2,346.78 ns/iter` | `6,981 MB/s` | `8,294.27 ns/iter` | `1,975 MB/s` | `3.53x faster` |
-| Poly1305, 1 MiB | `145,859.03 ns/iter` | `7,189 MB/s` | `530,500.30 ns/iter` | `1,977 MB/s` | `3.64x faster` |
-| Secretbox, 64 B | `177.02 ns/iter` | `362 MB/s` | `227.72 ns/iter` | `281 MB/s` | `1.29x faster` |
-| Secretbox, 1 KiB | `628.89 ns/iter` | `1,628 MB/s` | `1,648.61 ns/iter` | `621 MB/s` | `2.62x faster` |
-| Secretbox, 16 KiB | `6,894.74 ns/iter` | `2,376 MB/s` | `24,469.43 ns/iter` | `670 MB/s` | `3.55x faster` |
-| Secretbox, 1 MiB | `389,432.10 ns/iter` | `2,693 MB/s` | `1,553,692.60 ns/iter` | `675 MB/s` | `3.99x faster` |
-| Argon2id, 64 KiB | `33,565.00 ns/iter` | `3,905 MB/s` | `92,988.13 ns/iter` | `1,410 MB/s` | `2.77x faster` |
-| Argon2id, 1 MiB | `418,857.40 ns/iter` | `5,007 MB/s` | `1,280,757.60 ns/iter` | `1,637 MB/s` | `3.06x faster` |
-| BLAKE2b, 694,200 B (default) | `416,176.15 ns/iter` | – | `595,433.70 ns/iter` | – | `1.43x faster` |
-| BLAKE2b, 694,200 B (portable SIMD) | `1,396,414.70 ns/iter` | – | `595,304.30 ns/iter` | – | `2.35x slower` |
-| ML-KEM-768 key generation | `5,847.78 ns/iter` | – | `17,374.14 ns/iter` | – | `2.97x faster` |
-| ML-KEM-768 encapsulation | `5,877.16 ns/iter` | – | `20,134.39 ns/iter` | – | `3.43x faster` |
-| ML-KEM-768 decapsulation | `6,822.12 ns/iter` | – | `26,407.69 ns/iter` | – | `3.87x faster` |
-| X-Wing key generation | `13,734.76 ns/iter` | – | `31,096.76 ns/iter` | – | `2.26x faster` |
-| X-Wing encapsulation | `35,302.57 ns/iter` | – | `69,826.22 ns/iter` | – | `1.98x faster` |
-| X-Wing decapsulation | `40,131.50 ns/iter` | – | `94,104.02 ns/iter` | – | `2.34x faster` |
+| Poly1305, 64 B | `23.02 ns/iter` | `2,780 MB/s` | `40.55 ns/iter` | `1,578 MB/s` | `1.76x faster` |
+| Poly1305, 1 KiB | `209.64 ns/iter` | `4,885 MB/s` | `527.55 ns/iter` | `1,941 MB/s` | `2.52x faster` |
+| Poly1305, 16 KiB | `2,358.08 ns/iter` | `6,948 MB/s` | `8,339.31 ns/iter` | `1,965 MB/s` | `3.54x faster` |
+| Poly1305, 1 MiB | `146,442.30 ns/iter` | `7,160 MB/s` | `533,428.10 ns/iter` | `1,966 MB/s` | `3.64x faster` |
+| Secretbox, 64 B | `173.99 ns/iter` | `368 MB/s` | `228.75 ns/iter` | `280 MB/s` | `1.31x faster` |
+| Secretbox, 1 KiB | `622.91 ns/iter` | `1,644 MB/s` | `1,653.89 ns/iter` | `619 MB/s` | `2.66x faster` |
+| Secretbox, 16 KiB | `6,824.48 ns/iter` | `2,401 MB/s` | `24,476.21 ns/iter` | `669 MB/s` | `3.59x faster` |
+| Secretbox, 1 MiB | `405,066.15 ns/iter` | `2,589 MB/s` | `1,563,045.30 ns/iter` | `671 MB/s` | `3.86x faster` |
+| Argon2id, 64 KiB | `33,120.07 ns/iter` | `3,957 MB/s` | `92,016.66 ns/iter` | `1,424 MB/s` | `2.78x faster` |
+| Argon2id, 1 MiB | `415,569.30 ns/iter` | `5,046 MB/s` | `1,255,196.60 ns/iter` | `1,671 MB/s` | `3.02x faster` |
+| BLAKE2b, 694,200 B (default) | `416,716.60 ns/iter` | – | `597,667.80 ns/iter` | – | `1.43x faster` |
+| BLAKE2b, 694,200 B (portable SIMD) | `1,402,285.20 ns/iter` | – | `597,998.90 ns/iter` | – | `2.34x slower` |
+| ML-KEM-768 key generation | `5,856.65 ns/iter` | – | `17,519.61 ns/iter` | – | `2.99x faster` |
+| ML-KEM-768 encapsulation | `5,933.88 ns/iter` | – | `20,375.56 ns/iter` | – | `3.43x faster` |
+| ML-KEM-768 decapsulation | `6,934.91 ns/iter` | – | `24,317.14 ns/iter` | – | `3.51x faster` |
+| X-Wing key generation | `12,935.49 ns/iter` | – | `28,576.60 ns/iter` | – | `2.21x faster` |
+| X-Wing encapsulation | `30,574.81 ns/iter` | – | `64,916.44 ns/iter` | – | `2.12x faster` |
+| X-Wing decapsulation | `35,245.07 ns/iter` | – | `86,730.07 ns/iter` | – | `2.46x faster` |
 
-The baseline AArch64 target already has NEON, the SVE2/`sha3` kernels carry
-their own `target_feature`s, and the Poly1305/BLAKE2b/field code is baseline
-`asm!` — so every default row lands within 2.4% of native either way
-(ML-KEM decapsulation is 1.9% faster without the flag). Only the already-slow
-portable-SIMD BLAKE2b gets worse without native (another 1.8x).
+Without native flags, the largest change among the default dryoc timings was
+3.5% for 1 MiB secretbox (`405,066.15 ns/iter` without the flag,
+`391,218.10 ns/iter` with it). The CPU still selects the same kernels.
+Portable-SIMD BLAKE2b took 1.77× as long without native flags.
 
 ## Benchmark Coverage
 
@@ -445,7 +464,7 @@ Which implementation each build uses on each machine:
 | XSalsa20-Poly1305 secretbox | `salsa20_x86_64` (AVX2 / AVX-512) + Poly1305 above | same; `salsa20_simd` compiled for tests only | `salsa20_neon` (NEON / NEON+`sha3` / SVE2) + Poly1305 above | same; `salsa20_simd` compiled for tests only | `libsodium_secretbox_detached_*_bench` |
 | Argon2id password hashing | runtime `argon2_x86_64` (AVX2 / AVX-512F), else `argon2_soft` | runtime `argon2_x86_64`, else `argon2_simd` | runtime `argon2_neon` (SVE2), else `argon2_soft` | runtime `argon2_neon`, else `argon2_simd` | `libsodium_argon2id_*_bench` |
 | BLAKE2b | `blake2b_soft` + runtime `blake2b_x86_64` (AVX2 / AVX-512VL) | `blake2b_simd` | `blake2b_soft` + `blake2b_aarch64` rounds | `blake2b_simd` | `libsodium_blake2b_bench` |
-| ML-KEM-768 and X-Wing | `mlkem_soft` + runtime `mlkem_x86_64` (AVX2), 4-way AVX2 Keccak | same kernels, yet 12–44% faster in this run (see above) | `mlkem_soft` + runtime `mlkem_neon`, 3-way (`keccak3_aarch64`) or 2-way SHA3-extension Keccak, X25519 on the `fe64_aarch64` field | same | `libsodium_mlkem768_*_bench`, `libsodium_xwing_*_bench` |
+| ML-KEM-768 and X-Wing | `mlkem_soft` + runtime `mlkem_x86_64` (AVX2), 4-way AVX2 Keccak | same kernels, yet 12–44% faster in this run (see above) | `mlkem_soft` + runtime `mlkem_neon`, 3-way (`keccak3_aarch64`) or 2-way SHA3-extension Keccak, integer/NEON X25519 ladder | same | `libsodium_mlkem768_*_bench`, `libsodium_xwing_*_bench` |
 
 Add a section when a second implementation lands or performance work starts on
 an uncovered algorithm.

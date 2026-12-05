@@ -136,9 +136,15 @@ impl Fe64 {
     /// same operations either way.
     #[inline(always)]
     pub(crate) fn select(&self, b: &Fe64, mask: u64) -> Fe64 {
-        Fe64(core::array::from_fn(|i| {
-            self.0[i] ^ ((self.0[i] ^ b.0[i]) & mask)
-        }))
+        // `array::from_fn` can stay out of line at opt-level `z`, taking
+        // the selected point coordinates and result through stack slots.
+        let select = |a: u64, b: u64| a ^ ((a ^ b) & mask);
+        Fe64([
+            select(self.0[0], b.0[0]),
+            select(self.0[1], b.0[1]),
+            select(self.0[2], b.0[2]),
+            select(self.0[3], b.0[3]),
+        ])
     }
 
     /// The same element in radix 2^51, weakly reduced like a multiply

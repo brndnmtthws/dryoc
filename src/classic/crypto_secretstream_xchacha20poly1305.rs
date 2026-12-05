@@ -338,6 +338,37 @@ pub fn crypto_secretstream_xchacha20poly1305_rekey(state: &mut State) {
     _crypto_secretstream_xchacha20poly1305_counter_reset(state);
 }
 
+/// Keep a short record's MAC key, encrypted tag block and payload in one
+/// vector run. A four-block batch has space for at most two payload blocks.
+#[cfg(dryoc_stream_kernel)]
+#[inline(never)]
+fn push_short(state: &State, ciphertext: &mut [u8], message: &[u8], ad: &[u8], tag: u8) -> bool {
+    let blocks = 2 + message.len().div_ceil(64);
+    ChaCha20::with_ietf_prefix::<4>(&state.k, &state.nonce, blocks, |batch| {
+        batch[1][0] ^= tag;
+        let mut mac = Poly1305::new(batch[0].first_chunk::<32>().unwrap());
+        mac.update(ad);
+        mac.update(&[0; 16][..pad16(ad.len())]);
+        mac.update(&batch[1]);
+        ciphertext[0] = batch[1][0];
+        let body = &mut ciphertext[1..1 + message.len()];
+        for ((dst, &src), &ks) in body.iter_mut().zip(message).zip(batch[2..].as_flattened()) {
+            *dst = src ^ ks;
+        }
+        mac.update(body);
+        finish_push_mac(&mut mac, ciphertext, ad.len(), message.len());
+    })
+}
+
+#[inline(always)]
+fn finish_push_mac(mac: &mut Poly1305, ciphertext: &mut [u8], ad_len: usize, mlen: usize) {
+    // Match libsodium's historical padding length, mlen mod 16 rather
+    // than the complement to a full block.
+    mac.update(&[0; 16][..mlen & 0xf]);
+    mac.update(&secretstream_length_block(ad_len, mlen));
+    mac.finalize(&mut ciphertext[1 + mlen..]);
+}
+
 /// Encrypts `message` from the stream for `state`, with `tag` and optional
 /// `associated_data`, placing the result into `ciphertext`.
 ///
@@ -367,29 +398,21 @@ pub fn crypto_secretstream_xchacha20poly1305_push(
     );
 
     let associated_data = associated_data.unwrap_or(&[]);
-    let _pad0 = [0u8; 16];
-
-    // Block 0 keys the MAC, block 1 carries the tag, the message starts at
-    // block 2; each call below consumes whole blocks.
+    let mlen = message.len();
+    #[cfg(dryoc_stream_kernel)]
+    if (1..=128).contains(&mlen) && push_short(state, ciphertext, message, associated_data, tag) {
+        secretstream_advance(state, &ciphertext[1 + mlen..], tag);
+        return Ok(());
+    }
+    // Block 0 keys the MAC, block 1 carries the tag, and block 2 starts the
+    // message. Each call consumes whole counter blocks.
     let mut block = WideZeroizing::new([0u8; 64]);
     block[0] = tag;
     let (mut cipher, mut mac) = secretstream_init_mac(state, &mut block, associated_data);
     mac.update(&*block);
-
-    let mlen = message.len();
     ciphertext[0] = block[0];
-    cipher.apply_keystream_and_mac(Some(message), &mut ciphertext[1..(1 + mlen)], &mut mac);
-
-    let size_data = secretstream_length_block(associated_data.len(), mlen);
-
-    // this is to workaround an unfortunate padding bug in libsodium, there's a
-    // note in commit 290197ba3ee72245fdab5e971c8de43a82b19874. There's no
-    // safety issue, so we can just pretend it's not a bug.
-    let buffer_mac_pad = ((0x10 - block.len() as i64 + mlen as i64) & 0xf) as usize;
-    mac.update(&_pad0[0..buffer_mac_pad]);
-    mac.update(&size_data);
-
-    mac.finalize(&mut ciphertext[1 + mlen..]);
+    cipher.apply_keystream_and_mac(Some(message), &mut ciphertext[1..1 + mlen], &mut mac);
+    finish_push_mac(&mut mac, ciphertext, associated_data.len(), mlen);
 
     secretstream_advance(state, &ciphertext[1 + mlen..], tag);
 
@@ -1643,6 +1666,95 @@ mod tests {
                     general_purpose::STANDARD.encode(&message)
                 );
                 assert_eq!(outtag, tag.bits());
+            }
+        }
+
+        #[cfg(feature = "nightly")]
+        mod benches {
+            extern crate test;
+
+            use core::hint::black_box;
+
+            use super::*;
+
+            fn bench_push<const SODIUM: bool>(b: &mut test::Bencher, len: usize) {
+                crate::native_test_util::init();
+                let mut state = State::default();
+                // Both directions derive the same state from a header. A fixed
+                // test header gives both benchmarks the same stream, without
+                // RNG.
+                crypto_secretstream_xchacha20poly1305_init_pull(&mut state, &[7; 24], &[9; 32]);
+                let mut so = so_state(&state);
+                let message = vec![0x42; len];
+                let mut ciphertext = vec![0; len + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
+                let tag = CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_MESSAGE;
+
+                // Check the first record and start timing from equal, advanced
+                // states.
+                let expected = so_push(&mut so, &message, &[], tag);
+                crypto_secretstream_xchacha20poly1305_push(
+                    &mut state,
+                    &mut ciphertext,
+                    &message,
+                    None,
+                    tag,
+                )
+                .unwrap();
+                assert_eq!(ciphertext, expected);
+                assert_same_state(&so, &state, "benchmark setup");
+
+                b.bytes = len as u64;
+                b.iter(|| {
+                    let input = black_box(message.as_slice());
+                    if SODIUM {
+                        // SAFETY: the stream is initialized, the output has
+                        // room for the input plus ABYTES, and both optional
+                        // pointers may be null.
+                        let rc = unsafe {
+                            libsodium_sys::crypto_secretstream_xchacha20poly1305_push(
+                                &mut so,
+                                ciphertext.as_mut_ptr(),
+                                core::ptr::null_mut(),
+                                input.as_ptr(),
+                                input.len() as u64,
+                                core::ptr::null(),
+                                0,
+                                tag,
+                            )
+                        };
+                        assert_eq!(rc, 0);
+                    } else {
+                        crypto_secretstream_xchacha20poly1305_push(
+                            &mut state,
+                            &mut ciphertext,
+                            input,
+                            None,
+                            tag,
+                        )
+                        .unwrap();
+                    }
+                    black_box(ciphertext.as_slice());
+                });
+            }
+
+            #[bench]
+            fn secretstream_push_64b_bench(b: &mut test::Bencher) {
+                bench_push::<false>(b, 64);
+            }
+
+            #[bench]
+            fn libsodium_secretstream_push_64b_bench(b: &mut test::Bencher) {
+                bench_push::<true>(b, 64);
+            }
+
+            #[bench]
+            fn secretstream_push_16kib_bench(b: &mut test::Bencher) {
+                bench_push::<false>(b, 16 * 1024);
+            }
+
+            #[bench]
+            fn libsodium_secretstream_push_16kib_bench(b: &mut test::Bencher) {
+                bench_push::<true>(b, 16 * 1024);
             }
         }
     }

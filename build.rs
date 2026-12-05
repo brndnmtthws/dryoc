@@ -16,6 +16,7 @@ fn has_allocator_api() -> bool {
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(dryoc_native_tests)");
     println!("cargo::rustc-check-cfg=cfg(dryoc_stream_kernel)");
+    println!("cargo::rustc-check-cfg=cfg(dryoc_edwards_neon)");
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -42,6 +43,14 @@ fn main() {
     // shift-insert intrinsics used on AArch64. WebAssembly has no runtime
     // feature detection, so its kernels need `simd128` at compile time.
     let target_features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    // The Edwards basepoint lookup indexes bytes within native 64-bit limbs.
+    // Keep big-endian targets on the scalar lookup regardless of NEON support.
+    if target_arch == "aarch64"
+        && target_endian == "little"
+        && target_features.split(',').any(|feature| feature == "neon")
+    {
+        println!("cargo::rustc-cfg=dryoc_edwards_neon");
+    }
     let wasm_simd128 = target_arch == "wasm32"
         && target_features
             .split(',')

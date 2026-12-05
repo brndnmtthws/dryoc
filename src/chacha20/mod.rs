@@ -377,6 +377,36 @@ impl ChaCha20 {
         vector::detect()
     }
 
+    /// Pass the first `blocks` of IETF keystream to `consume` if they fit
+    /// one small vector run. Rejected runs need no cipher or scratch wipe.
+    #[cfg(dryoc_stream_kernel)]
+    pub(crate) fn with_ietf_prefix<const N: usize>(
+        key: &[u8; 32],
+        nonce: &[u8; 12],
+        blocks: usize,
+        consume: impl FnOnce(&mut [[u8; 64]]),
+    ) -> bool {
+        let Some(kernel) = Self::kernel() else {
+            return false;
+        };
+        let max = N.min(vector::SMALL_BLOCKS).min(kernel.blocks());
+        if !(kernel.tail_min_blocks()..=max).contains(&blocks) {
+            return false;
+        }
+        let mut batch = crate::utils::WideZeroizing::new([[0; 64]; N]);
+        let data = &mut batch[..blocks];
+        let cipher = Self::ietf(key, nonce, 0);
+        kernel.xor_small(
+            &cipher.state,
+            cipher.counter(),
+            None,
+            data.as_flattened_mut(),
+            None,
+        );
+        consume(data);
+        true
+    }
+
     /// Writes the raw keystream of the current block into the zero-filled
     /// `head`, then XORs the keystream of the following blocks into `data`.
     /// When the head and the data together fit one small vector run they

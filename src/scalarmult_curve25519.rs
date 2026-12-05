@@ -58,13 +58,6 @@ pub(crate) fn crypto_scalarmult_curve25519_base(
 /// scalar is not a multiple of the group order), so `public` is right
 /// whenever `shared` is not all zero; for a low-order `p`, where `shared`
 /// is all zero, `public` is zero too, and callers reject that case.
-///
-/// On AArch64 with NEON the base-point multiplication runs as
-/// [`BaseSteps`](crate::edwards25519::BaseSteps), one table addition after
-/// each of the ladder's first steps: the two are independent, and the
-/// ladder's carry chains leave the multipliers idle often enough that the
-/// additions mostly fit in its gaps (measured 0.9 us of `mul_base`'s 5.9
-/// saved on Neoverse V3). The `steps` local is wiped by its `finish`.
 pub(crate) fn crypto_scalarmult_curve25519_and_base(
     shared: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
     public: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
@@ -72,36 +65,27 @@ pub(crate) fn crypto_scalarmult_curve25519_and_base(
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
 ) {
     let mut clamped = clamp(n);
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
-    let ((mut x, mut z), mut point) = {
-        let mut steps = crate::edwards25519::BaseSteps::new(&clamped);
-        let xz = ladder_xz_with(n, p, &mut steps);
-        (xz, steps.finish())
-    };
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(miri))))]
-    let ((mut x, mut z), mut point) = {
-        #[cfg(target_arch = "x86_64")]
-        let xz = match crate::x86_64::Bmi2::new() {
-            Some(bmi2) => ladder_xz_bmi2(bmi2, n, p),
-            None => ladder_xz(n, p),
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let xz = ladder_xz(n, p);
-        (xz, mul_base(&clamped))
-    };
+    let mut xz = (Fe::ZERO, Fe::ZERO);
+    #[cfg(target_arch = "x86_64")]
+    match crate::x86_64::Bmi2::new() {
+        Some(bmi2) => ladder_xz_bmi2(bmi2, n, p, &mut xz),
+        None => ladder_xz(n, p, &mut xz),
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    ladder_xz(n, p, &mut xz);
+    let (x, z) = &mut xz;
+    let mut point = mul_base(&clamped);
     let (mut u, mut w) = point.montgomery_ratio();
     let mut zw = z.mul(&w);
     let mut inv = zw.invert();
     let mut s = x.mul(&w).mul(&inv);
-    let mut b = u.mul(&z).mul(&inv);
+    let mut b = u.mul(z).mul(&inv);
     *shared = s.to_bytes_inline();
     *public = b.to_bytes_inline();
 
     clamped.zeroize();
     point.zeroize();
-    for fe in [
-        &mut x, &mut z, &mut u, &mut w, &mut zw, &mut inv, &mut s, &mut b,
-    ] {
+    for fe in [x, z, &mut u, &mut w, &mut zw, &mut inv, &mut s, &mut b] {
         fe.zeroize();
     }
 }
@@ -135,8 +119,9 @@ fn ladder_bmi2_unchecked(
 fn ladder_xz_bmi2_unchecked(
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-) -> (Fe, Fe) {
-    ladder_xz(n, p)
+    out: &mut (Fe, Fe),
+) {
+    ladder_xz(n, p, out)
 }
 
 /// [`ladder_xz_bmi2_unchecked`], safe to call with a
@@ -147,10 +132,11 @@ fn ladder_xz_bmi2(
     _: crate::x86_64::Bmi2,
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-) -> (Fe, Fe) {
+    out: &mut (Fe, Fe),
+) {
     // SAFETY: a `Bmi2` token exists only after detection of `bmi2`,
     // the feature the ladder copy is compiled for.
-    unsafe { ladder_xz_bmi2_unchecked(n, p) }
+    unsafe { ladder_xz_bmi2_unchecked(n, p, out) }
 }
 
 /// [`ladder_bmi2_unchecked`], safe to call with a [`crate::x86_64::Bmi2`]
@@ -182,7 +168,9 @@ fn ladder(
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
 ) {
-    let (mut x, mut z) = ladder_xz(n, p);
+    let mut xz = (Fe::ZERO, Fe::ZERO);
+    ladder_xz(n, p, &mut xz);
+    let (x, z) = &mut xz;
     let mut zinv = z.invert();
     let mut shared = x.mul(&zinv);
     *q = shared.to_bytes_inline();
@@ -193,48 +181,184 @@ fn ladder(
     shared.zeroize();
 }
 
-/// Independent work run after each of the first [`LadderExtra::STEPS`]
-/// ladder steps.
-trait LadderExtra {
-    const STEPS: usize;
-    fn step(&mut self, j: usize);
-}
-
-/// No extra work.
-impl LadderExtra for () {
-    const STEPS: usize = 0;
-
-    #[inline(always)]
-    fn step(&mut self, _: usize) {}
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
-impl LadderExtra for crate::edwards25519::BaseSteps {
-    const STEPS: usize = Self::STEPS;
-
-    #[inline(always)]
-    fn step(&mut self, j: usize) {
-        Self::step(self, j)
-    }
-}
-
-/// The ladder's projective result `(X, Z)`, `u = X / Z`, before the
-/// inversion. The caller wipes both.
+/// Write the projective result directly into the caller's wipeable storage.
+/// An out-of-line ladder returning `(X, Z)` by value can leave a separate
+/// return slot behind after the caller wipes its local coordinates.
 #[inline(always)]
 fn ladder_xz(
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-) -> (Fe, Fe) {
-    ladder_xz_with(n, p, &mut ())
+    out: &mut (Fe, Fe),
+) {
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon",
+        not(miri)
+    ))]
+    {
+        stitched::ladder_xz(n, p, out)
+    }
+    #[cfg(not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon",
+        not(miri)
+    )))]
+    {
+        ladder_xz_scalar(n, p, out)
+    }
 }
 
-/// [`ladder_xz`], running `extra`'s steps after the first ladder steps.
+/// The ladder on the stitched AArch64 step of `fe25519/ladder_aarch64.rs`.
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon",
+    not(miri)
+))]
+mod stitched {
+    use zeroize::Zeroize;
+
+    use super::{clamp, to_fe};
+    use crate::fe25519::{Fe, Fe64, ladder_aarch64 as kernel};
+
+    /// `2p` in radix 2^25.5: limb 0, the odd limbs, the even limbs.
+    const TWO_P: [u64; 3] = [(1 << 27) - 38, (1 << 26) - 2, (1 << 27) - 2];
+
+    /// Index into [`TWO_P`] for limb `i`.
+    const fn class(i: usize) -> usize {
+        if i == 0 { 0 } else { 2 - i % 2 }
+    }
+
+    /// The radix-2^25.5 limb `j` of `x1`, from the low lane of its pair at
+    /// `W`.
+    #[inline(always)]
+    fn x1_limb(f: &[u64; kernel::FRAME_WORDS], j: usize) -> u64 {
+        f[kernel::W + j] & u64::from(u32::MAX)
+    }
+
+    /// Four 64-bit limbs of `x3` (`lane` 0) or `z3` (`lane` 1) from their
+    /// five radix-2^51 words at `WP`, whose weighted sum is below `2^256`
+    /// (the words may exceed 51 bits). The words are read in place.
+    #[inline(always)]
+    fn pack51(f: &[u64; kernel::FRAME_WORDS], lane: usize) -> Fe64 {
+        let t = |m: usize| u128::from(f[kernel::WP + 2 * m + lane]);
+        let w0 = t(0) + (t(1) << 51);
+        let w1 = (t(2) << 38) + (w0 >> 64);
+        let w2 = (t(3) << 25) + (w1 >> 64);
+        let w3 = (t(4) << 12) + (w2 >> 64);
+        Fe64([w0 as u64, w1 as u64, w2 as u64, w3 as u64])
+    }
+
+    /// Treat the input coordinate as potentially sensitive: the assembly's
+    /// only working storage in memory is the frame, wiped once after the loop.
+    /// Inlined field operations may also use compiler-managed spill slots.
+    pub(super) fn ladder_xz(n: &[u8; 32], p: &[u8; 32], out: &mut (Fe, Fe)) {
+        const M26: u64 = (1 << 26) - 1;
+        const M25: u64 = (1 << 25) - 1;
+        let mut clamped = clamp(n);
+        let mut frame = kernel::Frame([0; kernel::FRAME_WORDS]);
+        let f = &mut frame.0;
+        {
+            // RFC 7748: the top bit of the final input byte is ignored.
+            let [w0, w1, w2, w3] = Fe64::from_bytes(p).0;
+            // (x3, z3) = (x1, 1) as limb pairs: x1's ten radix-2^25.5 limbs
+            // in the low lanes, 1 in the high lane of limb 0.
+            f[kernel::W] = (w0 & M26) | (1 << 32);
+            f[kernel::W + 1] = (w0 >> 26) & M25;
+            f[kernel::W + 2] = ((w0 >> 51) | (w1 << 13)) & M26;
+            f[kernel::W + 3] = (w1 >> 13) & M25;
+            f[kernel::W + 4] = w1 >> 38;
+            f[kernel::W + 5] = w2 & M25;
+            f[kernel::W + 6] = (w2 >> 25) & M26;
+            f[kernel::W + 7] = ((w2 >> 51) | (w3 << 13)) & M25;
+            f[kernel::W + 8] = (w3 >> 12) & M26;
+            f[kernel::W + 9] = (w3 >> 38) & M25;
+        }
+        // (x2, z2) = (1, 0), and (x3, z3) as radix-2^51 word pairs.
+        f[kernel::X2] = 1;
+        for m in 0..5 {
+            let word = x1_limb(f, 2 * m) | (x1_limb(f, 2 * m + 1) << 26);
+            f[kernel::WP + 2 * m] = word;
+        }
+        f[kernel::WP + 1] = 1;
+        for i in 0..10 {
+            let one = u64::from(i == 0);
+            // a = x2 + z2 = 1 and b = x2 - z2 + 2p, with the odd limbs
+            // doubled in the first copy.
+            let ab = one | ((one + TWO_P[class(i)]) << 32);
+            f[kernel::ABS + i] = ab;
+            f[kernel::ABD + i] = ab << (i % 2);
+        }
+        f[kernel::ABS + 10] = f[kernel::ABS];
+        // Row `k`: the limbs of x1 that limbs `i` of the other factor meet
+        // in column `k`, times 19 where the product wraps past limb 9 and
+        // times 2 where both limbs are odd (see the generator).
+        for k in 0..10 {
+            for i in 0..10 {
+                let j = (k + 10 - i) % 10;
+                let scale =
+                    if i > k { 19 } else { 1 } * if i % 2 == 1 && j % 2 == 1 { 2 } else { 1 };
+                let term = (x1_limb(f, j) * scale) << (32 * (i % 2));
+                f[kernel::TB + 6 * k + i / 2] |= term;
+            }
+        }
+        f[kernel::CONST..kernel::CONST + kernel::CONSTANTS.len()]
+            .copy_from_slice(&kernel::CONSTANTS);
+
+        // Every step runs the same instructions; the secret scalar only
+        // selects the doubling's input through `mask`. Clamping clears bits
+        // 0 to 2, so the last three steps are the doublings below.
+        let mut swap = 0u64;
+        for t in (3..255).rev() {
+            let bit = u64::from((clamped[t >> 3] >> (t & 7)) & 1);
+            swap ^= bit;
+            kernel::step(&mut frame, 0u64.wrapping_sub(swap));
+            swap = bit;
+        }
+        let f = &frame.0;
+        let mut x2 = Fe64(core::array::from_fn(|i| f[kernel::X2 + i]));
+        let mut z2 = Fe64(core::array::from_fn(|i| f[kernel::Z2 + i]));
+        let mut x3 = pack51(f, 0);
+        let mut z3 = pack51(f, 1);
+        Fe64::cswap(&mut x2, &mut x3, swap);
+        Fe64::cswap(&mut z2, &mut z3, swap);
+        for _ in 0..3 {
+            let aa = x2.add(&z2).square();
+            let bb = x2.sub(&z2).square();
+            let e = aa.sub(&bb);
+            x2 = aa.mul(&bb);
+            z2 = e.mul(&e.mul_121666_add(&bb));
+        }
+        out.0 = to_fe(x2);
+        out.1 = to_fe(z2);
+
+        clamped.zeroize();
+        crate::utils::zeroize_u64s(&mut frame.0);
+        x2.zeroize();
+        z2.zeroize();
+        x3.zeroize();
+        z3.zeroize();
+    }
+}
+
+/// Scalar Montgomery ladder, also the projective oracle for the NEON step.
+#[cfg(any(
+    test,
+    not(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon",
+        not(miri)
+    ))
+))]
 #[inline(always)]
-fn ladder_xz_with<E: LadderExtra>(
+fn ladder_xz_scalar(
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    extra: &mut E,
-) -> (Fe, Fe) {
+    out: &mut (Fe, Fe),
+) {
     let mut clamped = clamp(n);
     // RFC 7748 requires X25519 implementations to ignore the most significant
     // bit of the final input byte for compatibility with existing point
@@ -278,10 +402,6 @@ fn ladder_xz_with<E: LadderExtra>(
         let bb_e = e.mul_121666_add(&bb);
         z3 = x1.mul(&diff2);
         z2 = e.mul(&bb_e);
-        let j = 254 - t;
-        if j < E::STEPS {
-            extra.step(j);
-        }
     }
     Field::cswap(&mut x2, &mut x3, swap);
     Field::cswap(&mut z2, &mut z3, swap);
@@ -296,18 +416,19 @@ fn ladder_xz_with<E: LadderExtra>(
         z2 = e.mul(&e.mul_121666_add(&bb));
     }
 
-    let xz = (to_fe(x2), to_fe(z2));
+    out.0 = to_fe(x2);
+    out.1 = to_fe(z2);
 
     clamped.zeroize();
     x2.zeroize();
     z2.zeroize();
     x3.zeroize();
     z3.zeroize();
-    xz
 }
 
 /// The ladder's field: [`Fe64`] on AArch64, [`Fe`] elsewhere.
 #[cfg(all(target_arch = "aarch64", not(miri)))]
+#[cfg(any(test, not(all(target_endian = "little", target_feature = "neon"))))]
 type Field = Fe64;
 #[cfg(not(all(target_arch = "aarch64", not(miri))))]
 type Field = Fe;
@@ -566,6 +687,70 @@ mod tests {
             let expected = MontgomeryPoint(canonical).mul_clamped(k).0;
             for u in [canonical, canonical_high, unreduced, unreduced_high] {
                 assert_eq!(x25519(&k, &u), expected, "j {j}, u {u:02x?}");
+            }
+        }
+    }
+
+    /// The stitched AArch64 ladder computes the same projective `(X, Z)` as
+    /// the generic ladder, exactly (not just the same quotient), on random,
+    /// boundary and low-order `u` and on scalars whose swap masks change at
+    /// every bit, never, and at each single position; a low-order `u` gives
+    /// `X = 0` or `Z = 0`, the all-zero output.
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        target_feature = "neon",
+        not(miri)
+    ))]
+    #[test]
+    fn test_stitched_ladder_matches_generic_projective() {
+        let mut rng = XorShift64::new(0x510e_527f_ade6_82d1);
+        let check = |k: &[u8; 32], u: &[u8; 32]| {
+            let mut stitched_xz = (Fe::ZERO, Fe::ZERO);
+            let mut scalar_xz = (Fe::ZERO, Fe::ZERO);
+            stitched::ladder_xz(k, u, &mut stitched_xz);
+            ladder_xz_scalar(k, u, &mut scalar_xz);
+            let (x, z) = (stitched_xz.0.to_bytes(), stitched_xz.1.to_bytes());
+            assert_eq!(
+                (x, z),
+                (scalar_xz.0.to_bytes(), scalar_xz.1.to_bytes()),
+                "k {k:02x?}, u {u:02x?}"
+            );
+            (x, z)
+        };
+        // Below `2^256` with every limb near its maximum, and bit 255 set.
+        let mut high = field_prime_plus(-20);
+        high[31] = 0xff;
+        let us: [[u8; 32]; 56] = core::array::from_fn(|i| match i {
+            0 => [0xff; 32],
+            1 => high,
+            2 => [0xaa; 32],
+            3 => [0x55; 32],
+            4 => field_prime_plus(-2),
+            5..=23 => field_prime_plus(i as i8 - 5),
+            _ => rng.next_bytes32(),
+        });
+        let scalars: [[u8; 32]; 20] = core::array::from_fn(|i| match i {
+            0 => [0; 32],
+            1 => [0xff; 32],
+            2 => [0xaa; 32],
+            3 => [0x55; 32],
+            _ => rng.next_bytes32(),
+        });
+        for k in &scalars {
+            for u in &us {
+                check(k, u);
+            }
+        }
+        for t in 3..255 {
+            let mut k = [0u8; 32];
+            k[t >> 3] |= 1 << (t & 7);
+            check(&k, &us[t % us.len()]);
+        }
+        for u in low_order_u_encodings() {
+            for k in &scalars {
+                let (x, z) = check(k, &u);
+                assert!(x == [0; 32] || z == [0; 32], "u {u:02x?}");
             }
         }
     }
