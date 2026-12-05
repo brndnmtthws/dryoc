@@ -7,8 +7,6 @@
 
 use super::{Niels, Tables};
 use crate::fe25519::Fe;
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
-use crate::fe25519::Fe64;
 
 /// A table entry from the limbs of `(y + x, y - x, 2 d x y)`.
 const fn n(y_plus_x: [u64; 5], y_minus_x: [u64; 5], xy2d: [u64; 5]) -> Niels {
@@ -21,36 +19,64 @@ const fn n(y_plus_x: [u64; 5], y_minus_x: [u64; 5], xy2d: [u64; 5]) -> Niels {
 
 /// `base[k][j - 1] = [j * 256^k] B` for `k` in `0..32`, `j` in `1..=8`, and
 /// `odd[j] = [2 j + 1] B` for `j` in `0..64`.
-/// `TABLES.base` with four-limb coordinates, for the AArch64 NEON lookup
-/// ([`super::mul_base`] accumulates in four limbs there): each coordinate is
-/// two whole 16-byte vectors, and the entries need no conversion.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
-pub(super) static BASE64: [[Niels<Fe64>; 8]; 32] = {
-    const fn pack(f: &Fe) -> Fe64 {
+/// Half-scaled affine coordinates for the four-limb mixed addition. Each
+/// 64-byte group contains one limb of all eight entries, in native byte
+/// order for the NEON register-table lookup.
+#[cfg(all(dryoc_edwards_neon, not(miri)))]
+pub(super) static BASE64: [[[u8; 64]; 12]; 32] = {
+    const fn pack_half(f: &Fe) -> [u64; 4] {
         let l = f.0;
-        Fe64([
+        let mut w = [
             l[0] | (l[1] << 51),
             (l[1] >> 13) | (l[2] << 38),
             (l[2] >> 26) | (l[3] << 25),
             (l[3] >> 39) | (l[4] << 12),
-        ])
+        ];
+        // Canonical t/2 is (t+p)/2 for odd t, else t/2. Since t < p,
+        // t+p fits in four words. This only runs on public constants.
+        if w[0] & 1 != 0 {
+            let modulus = [u64::MAX - 18, u64::MAX, u64::MAX, u64::MAX >> 1];
+            let mut carry = 0;
+            let mut i = 0;
+            while i < 4 {
+                let sum = w[i] as u128 + modulus[i] as u128 + carry;
+                w[i] = sum as u64;
+                carry = sum >> 64;
+                i += 1;
+            }
+            assert!(carry == 0);
+        }
+        [
+            w[0] >> 1 | w[1] << 63,
+            w[1] >> 1 | w[2] << 63,
+            w[2] >> 1 | w[3] << 63,
+            w[3] >> 1,
+        ]
     }
-    let zero = Fe64([0; 4]);
-    let mut out = [[Niels {
-        y_plus_x: zero,
-        y_minus_x: zero,
-        xy2d: zero,
-    }; 8]; 32];
+    let mut out = [[[0u8; 64]; 12]; 32];
     let mut k = 0;
     while k < 32 {
         let mut j = 0;
         while j < 8 {
             let e = &TABLES.base[k][j];
-            out[k][j] = Niels {
-                y_plus_x: pack(&e.y_plus_x),
-                y_minus_x: pack(&e.y_minus_x),
-                xy2d: pack(&e.xy2d),
-            };
+            let fields = [
+                pack_half(&e.y_plus_x),
+                pack_half(&e.y_minus_x),
+                pack_half(&e.xy2d),
+            ];
+            // The sign selector complements t + 37 on negative digits.
+            // For this fixed table, that addition stays in limb zero.
+            assert!(fields[2][0] <= u64::MAX - 37);
+            let mut limb = 0;
+            while limb < 12 {
+                let bytes = fields[limb / 4][limb % 4].to_ne_bytes();
+                let mut n = 0;
+                while n < 8 {
+                    out[k][limb][8 * j + n] = bytes[n];
+                    n += 1;
+                }
+                limb += 1;
+            }
             j += 1;
         }
         k += 1;

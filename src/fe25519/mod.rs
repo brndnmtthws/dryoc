@@ -21,6 +21,13 @@ use fe25519_aarch64 as backend;
 mod fe64_aarch64;
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 pub(crate) use fe64_aarch64::Fe64;
+#[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_feature = "neon",
+    not(miri)
+))]
+pub(crate) mod ladder_aarch64;
 
 #[cfg(any(not(target_arch = "aarch64"), miri, test))]
 mod fe25519_soft;
@@ -321,18 +328,17 @@ impl Fe {
 
     #[inline(always)]
     fn sqrt_ratio_i_impl(u: &Fe, v: &Fe) -> (bool, Fe) {
-        // Accept sum/difference inputs: `neg` and `ct_eq` below need reduced
-        // operands.
+        // Accept sum/difference inputs; `neg` needs a reduced operand.
         let (u, v) = (&u.reduce(), &v.reduce());
         let v3 = v.square().mul(v);
         let v7 = v3.square().mul(v);
         let mut r = u.mul(&v3).mul(&u.mul(&v7).pow_p58());
-        let check = v.mul(&r.square());
+        let check = v.mul(&r.square()).canonical_words();
 
         let neg_u = u.neg();
-        let correct_sign = check.ct_eq(u);
-        let flipped_sign = check.ct_eq(&neg_u);
-        let flipped_sign_i = check.ct_eq(&neg_u.mul(&SQRT_M1));
+        let correct_sign = u.equal_to_words(&check);
+        let flipped_sign = neg_u.equal_to_words(&check);
+        let flipped_sign_i = neg_u.mul(&SQRT_M1).equal_to_words(&check);
 
         let r_prime = r.mul(&SQRT_M1);
         r.conditional_assign(&r_prime, flipped_sign | flipped_sign_i);
@@ -358,14 +364,14 @@ impl Fe {
         unsafe { Self::sqrt_ratio_i_bmi2_unchecked(u, v) }
     }
 
-    /// All-ones when `self == other`, zero otherwise, from the canonical
-    /// encodings. Only used on public values (point decompression), so it
-    /// may stay out of line, as it does at opt-level `z` and `s`.
-    pub(crate) fn ct_eq(&self, other: &Fe) -> u64 {
-        use subtle::ConstantTimeEq;
-        0u64.wrapping_sub(u64::from(
-            self.to_bytes().ct_eq(&other.to_bytes()).unwrap_u8(),
-        ))
+    /// All-ones on equality with an already canonical field element. Combine
+    /// differences across every word before passing the result through subtle.
+    #[inline(always)]
+    fn equal_to_words(&self, other: &[u64; 4]) -> u64 {
+        let [a, b, c, d] = self.canonical_words();
+        let diff = (a ^ other[0]) | (b ^ other[1]) | (c ^ other[2]) | (d ^ other[3]);
+        let equal = subtle::Choice::from(1 ^ ((diff | diff.wrapping_neg()) >> 63) as u8);
+        0u64.wrapping_sub(u64::from(equal.unwrap_u8()))
     }
 
     /// Whether every limb is below 2^54, the multiply and square input bound.

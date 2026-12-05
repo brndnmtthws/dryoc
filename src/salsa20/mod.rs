@@ -13,7 +13,7 @@
 
 use zeroize::Zeroize;
 
-use crate::classic::crypto_core::crypto_core_hsalsa20;
+use crate::classic::crypto_core::hsalsa20_words;
 use crate::stream::{BufferToBuffer, InPlace, Sink};
 use crate::utils::{SIGMA, load_u32_le, zeroize_bytes};
 
@@ -177,33 +177,27 @@ impl XSalsa20 {
     pub(crate) const POLY_CHUNK: usize = vector::POLY_CHUNK;
 
     pub(crate) fn new(key: &[u8; 32], nonce: &[u8; 24]) -> Self {
-        let mut hsalsa20_input = [0u8; 16];
-        hsalsa20_input.copy_from_slice(&nonce[..16]);
-
-        let mut subkey = [0u8; 32];
-        crypto_core_hsalsa20(&mut subkey, &hsalsa20_input, key, None);
+        let [k0, k1, k2, k3, k4, k5, k6, k7] =
+            hsalsa20_words(nonce.first_chunk::<16>().unwrap(), key, None);
 
         let state = [
             SIGMA[0],
-            load_u32_le(&subkey[0..4]),
-            load_u32_le(&subkey[4..8]),
-            load_u32_le(&subkey[8..12]),
-            load_u32_le(&subkey[12..16]),
+            k0,
+            k1,
+            k2,
+            k3,
             SIGMA[1],
             load_u32_le(&nonce[16..20]),
             load_u32_le(&nonce[20..24]),
             0,
             0,
             SIGMA[2],
-            load_u32_le(&subkey[16..20]),
-            load_u32_le(&subkey[20..24]),
-            load_u32_le(&subkey[24..28]),
-            load_u32_le(&subkey[28..32]),
+            k4,
+            k5,
+            k6,
+            k7,
             SIGMA[3],
         ];
-
-        zeroize_bytes(&mut hsalsa20_input);
-        zeroize_bytes(&mut subkey);
 
         Self {
             state,
@@ -256,24 +250,15 @@ impl XSalsa20 {
             return (done, mac_done);
         }
         let mut r = mac.stitch_r();
+        let h = mac.stitch_lane_mut();
         while ciphertext.len() - done >= CHUNK && done - mac_done >= CHUNK {
-            let mut h = mac.stitch_lane();
             let (before, rest) = ciphertext.split_at_mut(done);
             let mac_input = &before[mac_done..].as_chunks::<CHUNK>().0[0];
             let output = &mut rest.as_chunks_mut::<CHUNK>().0[0];
             let input = input.map(|input| &input[done..].as_chunks::<CHUNK>().0[0]);
-            let stitched = kernel.xor_chunk_poly(
-                &self.state,
-                self.counter,
-                input,
-                output,
-                &mut h,
-                &r,
-                mac_input,
-            );
+            let stitched =
+                kernel.xor_chunk_poly(&self.state, self.counter, input, output, h, &r, mac_input);
             debug_assert!(stitched);
-            mac.stitch_set(&h);
-            h.zeroize();
             self.advance_counter((CHUNK / 64) as u64);
             done += CHUNK;
             mac_done += CHUNK;

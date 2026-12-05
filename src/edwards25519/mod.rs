@@ -24,7 +24,7 @@ use zeroize::Zeroize;
 use crate::fe25519::Fe64;
 use crate::fe25519::{EDWARDS_D, Fe};
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(dryoc_edwards_neon)]
 mod edwards25519_neon;
 #[cfg(target_arch = "x86_64")]
 mod edwards25519_x86_64;
@@ -316,19 +316,38 @@ impl Niels {
     };
 }
 
-impl<F: Field> Niels<F> {
-    /// `self`, negated when `mask` is all ones: the sums swapped and
-    /// `2 d x y` negated.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
+#[cfg(all(dryoc_edwards_neon, not(miri)))]
+impl Niels<Fe64> {
+    /// The difference and sum of (y+x)/2 and (y-x)/2 are affine x and y.
     #[inline(always)]
-    fn conditional_negate(self, mask: u64) -> Niels<F> {
-        Niels {
-            y_plus_x: self.y_plus_x.select(&self.y_minus_x, mask),
-            y_minus_x: self.y_minus_x.select(&self.y_plus_x, mask),
-            xy2d: self.xy2d.select(&self.xy2d.neg(), mask),
+    fn to_point(self) -> Point<Fe64> {
+        let u = self.y_plus_x.sub(&self.y_minus_x);
+        let v = self.y_plus_x.add(&self.y_minus_x);
+        Point {
+            x: u,
+            y: v,
+            z: Fe64::ONE,
+            t: u.mul(&v),
         }
     }
 
+    /// Apply a digit's sign to a `BASE64` entry (or the identity). For
+    /// negative digits `!(t + 37) = 2p - t`. Construction of that table
+    /// checks that adding 37 cannot carry out of limb zero; the identity
+    /// has `t = 0`. Positive digits leave every limb unchanged.
+    #[inline(always)]
+    fn conditional_negate(self, mask: u64) -> Self {
+        let [a, b, c, d] = self.xy2d.0;
+        let a = a.wrapping_add(37 & mask);
+        Self {
+            y_plus_x: self.y_plus_x.select(&self.y_minus_x, mask),
+            y_minus_x: self.y_minus_x.select(&self.y_plus_x, mask),
+            xy2d: Fe64([a ^ mask, b ^ mask, c ^ mask, d ^ mask]),
+        }
+    }
+}
+
+impl<F: Field> Niels<F> {
     /// The canonical table entry `n` in the field `F`, negated when `mask`
     /// is all ones: the sums swapped and `2 d x y` negated.
     ///
@@ -382,10 +401,17 @@ impl<F: Field> Point<F> {
     /// subtrahend is reduced and every multiply input is below 2^54 per limb.
     #[inline(always)]
     fn add_niels(&self, n: &Niels<F>) -> Point<F> {
+        self.add_niels_scaled::<false>(n)
+    }
+
+    /// Halving the cached affine coordinates halves all four intermediates
+    /// when `zz` is Z rather than 2Z. Every output then scales by 1/4.
+    #[inline(always)]
+    fn add_niels_scaled<const HALF: bool>(&self, n: &Niels<F>) -> Point<F> {
         let pp = self.y.add(&self.x).mul(&n.y_plus_x);
         let mm = self.y.sub(&self.x).mul(&n.y_minus_x);
         let tt = self.t.mul(&n.xy2d);
-        let zz = self.z.add(&self.z);
+        let zz = if HALF { self.z } else { self.z.add(&self.z) };
         let e = pp.sub(&mm);
         let h = pp.add(&mm);
         let f = zz.sub(&tt);
@@ -687,7 +713,7 @@ struct Tables {
 /// inlines, and targets without NEON) the one copy that reaches memory is
 /// the caller's, which [`mul_base`] wipes. With NEON the dispatcher and the
 /// kernel are always inlined and `out` stays in registers.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", any(miri, test)))]
+#[cfg(all(dryoc_edwards_neon, any(miri, test)))]
 #[inline(always)]
 fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     edwards25519_neon::select_row(row, magnitude, out)
@@ -695,7 +721,7 @@ fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
 
 /// [`select_row`] without NEON: the AVX-512 kernel where available, else
 /// [`select_row_scalar`].
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[cfg(not(dryoc_edwards_neon))]
 fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     #[cfg(target_arch = "x86_64")]
     if let Some(avx512) = crate::x86_64::Avx512::new() {
@@ -705,10 +731,7 @@ fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
 }
 
 /// [`select_row`] with scalar masking, one limb at a time.
-#[cfg_attr(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    allow(dead_code)
-)]
+#[cfg_attr(dryoc_edwards_neon, allow(dead_code))]
 fn select_row_scalar(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     let mut acc = Niels::IDENTITY;
     for (j, entry) in row.iter().enumerate() {
@@ -721,7 +744,7 @@ fn select_row_scalar(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
 /// Selects `[digit * 256^k] B` for `digit` in `-8..=8` from `row` in the
 /// field `F`, with `entry` as the lookup's storage, without revealing the
 /// digit through timing or memory access.
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(miri))))]
+#[cfg(not(all(dryoc_edwards_neon, not(miri))))]
 #[inline(always)]
 fn select<F: Field>(row: &[Niels; 8], digit: i8, entry: &mut Niels) -> Niels<F> {
     let (magnitude, negate) = magnitude_and_sign(digit);
@@ -742,18 +765,25 @@ fn magnitude_and_sign(digit: i8) -> (u8, u64) {
 
 /// Signed radix-16 digits of a little-endian scalar below 2^255, each in
 /// `-8..=8`, with `sum(d[i] * 16^i)` equal to the scalar.
-fn radix16(scalar: &[u8; 32]) -> [i8; 64] {
-    let mut digits = [0i8; 64];
-    for (i, byte) in scalar.iter().enumerate() {
-        digits[2 * i] = (byte & 15) as i8;
-        digits[2 * i + 1] = (byte >> 4) as i8;
+fn radix16(scalar: &[u8; 32], digits: &mut [i8; 64]) {
+    // Bias each nibble by 8. The word addition propagates exactly the
+    // carries of centering each digit into -8..=7, sixteen digits at once.
+    let mut carry = false;
+    for (src, dst) in scalar
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .zip(digits.as_chunks_mut::<16>().0)
+    {
+        let (biased, c0) = u64::from_le_bytes(*src).overflowing_add(0x8888_8888_8888_8888);
+        let (biased, c1) = biased.overflowing_add(u64::from(carry));
+        carry = c0 | c1;
+        for (i, digit) in dst.iter_mut().enumerate() {
+            *digit = ((biased >> (4 * i)) & 15) as i8 - 8;
+        }
     }
-    for i in 0..63 {
-        let carry = (digits[i] + 8) >> 4;
-        digits[i] -= carry << 4;
-        digits[i + 1] += carry;
-    }
-    digits
+    // The top digit is not centered: a carry out of it contributes 16.
+    digits[63] += i8::from(carry) << 4;
 }
 
 /// Width-`W` non-adjacent form of a little-endian scalar below 2^255: digits
@@ -825,77 +855,20 @@ fn mul_base_bmi2(_: crate::x86_64::Bmi2, scalar: &[u8; 32]) -> Point {
     unsafe { mul_base_bmi2_unchecked(scalar) }
 }
 
-/// [`mul_base`] as a fixed sequence of [`BaseSteps::STEPS`] point
-/// operations, for a caller that interleaves them with independent work
-/// (X-Wing runs one per step of its X25519 ladder, whose multiplies leave
-/// the multipliers partly idle). The result is the sum of the odd-digit
-/// entries times 16 plus the even-digit entries, the point [`mul_base`]
-/// gives, in other projective coordinates. Every step runs the same
-/// operations; the secret digits only select table entries, in constant
-/// time.
-///
-/// The digits and the accumulator are fields of the caller's local, which
-/// [`BaseSteps::finish`] wipes in place.
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
-pub(crate) struct BaseSteps {
-    digits: [i8; 64],
-    acc: Point<ScalarMulField>,
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
-impl BaseSteps {
-    /// 32 odd-digit additions, four doublings, 32 even-digit additions.
-    pub(crate) const STEPS: usize = 68;
-
-    #[inline(always)]
-    pub(crate) fn new(scalar: &[u8; 32]) -> Self {
-        Self {
-            digits: radix16(scalar),
-            acc: Point::IDENTITY,
-        }
-    }
-
-    /// Runs step `j`; the steps must run in order, `j` from 0 to
-    /// [`Self::STEPS`] - 1.
-    #[inline(always)]
-    pub(crate) fn step(&mut self, j: usize) {
-        let (k, digit) = match j {
-            0..32 => (j, self.digits[2 * j + 1]),
-            32..36 => {
-                self.acc = self.acc.double();
-                return;
-            }
-            _ => (j - 36, self.digits[2 * (j - 36)]),
-        };
-        let (magnitude, negate) = magnitude_and_sign(digit);
-        let entry = edwards25519_neon::select_row64(&tables::BASE64[k], magnitude)
-            .conditional_negate(negate);
-        self.acc = self.acc.add_niels(&entry);
-    }
-
-    /// The point, once every step has run; wipes the digits and the
-    /// accumulator.
-    #[inline(always)]
-    pub(crate) fn finish(&mut self) -> Point {
-        let p = self.acc.to_fe();
-        self.digits.zeroize();
-        self.acc.zeroize();
-        p
-    }
-}
-
 #[inline(always)]
 fn mul_base_impl(scalar: &[u8; 32]) -> Point {
-    let mut digits = radix16(scalar);
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(miri))))]
+    let mut digits = [0i8; 64];
+    radix16(scalar, &mut digits);
+    #[cfg(not(all(dryoc_edwards_neon, not(miri))))]
     let table = &TABLES.base;
 
     // sum over odd digits, times 16, plus the sum over even digits. Each
-    // lookup is issued one addition ahead of its use: the lookup runs on the
-    // vector unit and the addition on the scalar multipliers, and the
-    // addition's ~800 instructions would otherwise keep the next lookup
-    // outside the out-of-order window. The digit sequence is fixed, so this
-    // changes no data-dependent behaviour.
+    // row's two lookups (its odd and its even digit) are issued one addition
+    // ahead of their use: the lookup runs on the vector unit and the
+    // addition on the scalar multipliers, and the addition's ~800
+    // instructions would otherwise keep the next lookup outside the
+    // out-of-order window. The digit sequence is fixed, so this changes no
+    // data-dependent behaviour.
     //
     // Without NEON, the lookup storage `entry` is the only storage whose
     // address reaches memory: it is passed to the out-of-line `select_row`,
@@ -925,49 +898,68 @@ fn mul_base_impl(scalar: &[u8; 32]) -> Point {
     // chains; they are combined as `16 * odd + even` at the end. On AArch64
     // they are four-limb points (see [`ScalarMulField`]); the looked-up
     // entries convert (and are negated) on the way in.
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(miri))))]
+    #[cfg(not(all(dryoc_edwards_neon, not(miri))))]
     let mut entry = Niels::IDENTITY;
     // With NEON on AArch64 the rows come from the four-limb copy of the
-    // table, which needs no conversion.
+    // table, which needs no conversion, and both digits of a row are
+    // selected in one pass over it, sharing its loads.
     // A macro rather than a closure: a closure may stay out of line, and
-    // then returns the looked-up entry through a stack slot.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
+    // then returns the looked-up entries through a stack slot.
+    #[cfg(all(dryoc_edwards_neon, not(miri)))]
     macro_rules! lookup {
-        ($k:expr, $digit:expr) => {{
-            let (magnitude, negate) = magnitude_and_sign($digit);
-            edwards25519_neon::select_row64(&tables::BASE64[$k], magnitude)
-                .conditional_negate(negate)
+        ($k:expr) => {{
+            let (odd_magnitude, odd_negate) = magnitude_and_sign(digits[2 * $k + 1]);
+            let (even_magnitude, even_negate) = magnitude_and_sign(digits[2 * $k]);
+            let (odd, even) = edwards25519_neon::select_row64_pair(
+                &tables::BASE64[$k],
+                odd_magnitude,
+                even_magnitude,
+            );
+            (
+                odd.conditional_negate(odd_negate),
+                even.conditional_negate(even_negate),
+            )
         }};
     }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon", not(miri))))]
+    #[cfg(not(all(dryoc_edwards_neon, not(miri))))]
     macro_rules! lookup {
-        ($k:expr, $digit:expr) => {
-            select(&table[$k], $digit, &mut entry)
+        ($k:expr) => {
+            (
+                select(&table[$k], digits[2 * $k + 1], &mut entry),
+                select(&table[$k], digits[2 * $k], &mut entry),
+            )
         };
     }
-    let mut odd = Point::<ScalarMulField>::IDENTITY;
-    let mut even = Point::<ScalarMulField>::IDENTITY;
-    let mut next_odd = lookup!(0, digits[1]);
-    let mut next_even = lookup!(0, digits[0]);
-    for k in 0..32 {
+    #[cfg(all(dryoc_edwards_neon, not(miri)))]
+    let (mut odd, mut even, start) = {
+        let (a, b) = lookup!(0);
+        (a.to_point(), b.to_point(), 1)
+    };
+    #[cfg(not(all(dryoc_edwards_neon, not(miri))))]
+    let (mut odd, mut even, start) = {
+        let identity = Point::<ScalarMulField>::IDENTITY;
+        (identity, identity, 0)
+    };
+    const HALF: bool = cfg!(all(dryoc_edwards_neon, not(miri)));
+    let mut next = lookup!(start);
+    for k in start..32 {
         align_body!();
-        let (entry_odd, entry_even) = (next_odd, next_even);
+        let (entry_odd, entry_even) = next;
         if k + 1 < 32 {
-            next_odd = lookup!(k + 1, digits[2 * (k + 1) + 1]);
-            next_even = lookup!(k + 1, digits[2 * (k + 1)]);
+            next = lookup!(k + 1);
         }
-        odd = odd.add_niels(&entry_odd);
-        even = even.add_niels(&entry_even);
+        odd = odd.add_niels_scaled::<HALF>(&entry_odd);
+        even = even.add_niels_scaled::<HALF>(&entry_even);
     }
-    #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+    #[cfg(not(dryoc_edwards_neon))]
     entry.zeroize();
-    let (odd, even) = (odd.to_fe(), even.to_fe());
     let p = odd
         .double()
         .double()
         .double()
         .double()
-        .add_projective_niels(&even.to_projective_niels());
+        .add_projective_niels(&even.to_projective_niels())
+        .to_fe();
 
     digits.zeroize();
     p
@@ -1213,6 +1205,52 @@ mod tests {
             assert_eq!(
                 p.to_montgomery(),
                 expected.to_montgomery().to_bytes(),
+                "{k:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn radix16_propagates_through_all_word_boundaries() {
+        // The initial 8 generates a carry that each following 7 propagates.
+        let mut scalar = [0x77; 32];
+        scalar[0] = 0x78;
+        let mut digits = [0; 64];
+        radix16(&scalar, &mut digits);
+        assert_eq!(digits[..63], [-8; 63]);
+        assert_eq!(digits[63], 8);
+    }
+
+    /// `[s]B` agrees with dalek for scalars built from chosen signed radix-16
+    /// digits, so every row's odd and even digits take every pair in
+    /// `-8..=7`: equal and differing magnitudes, zeros beside nonzeros and
+    /// opposing signs. The top digit stays in `1..=7` to keep `s` in
+    /// `0..2^255`.
+    #[test]
+    fn test_mul_base_mixed_digit_pairs() {
+        for p in (0..256usize).step_by(if cfg!(miri) { 64 } else { 1 }) {
+            let mut digits = [0i8; 64];
+            for (k, row) in digits.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let pair = (p + 7 * k) % 256;
+                row[0] = (pair % 16) as i8 - 8;
+                row[1] = (pair / 16) as i8 - 8;
+            }
+            digits[63] = 1 + digits[63].rem_euclid(7);
+            let mut k = [0u8; 32];
+            let mut carry = 0i32;
+            for (i, byte) in k.iter_mut().enumerate() {
+                let v = i32::from(digits[2 * i]) + 16 * i32::from(digits[2 * i + 1]) + carry;
+                *byte = v.rem_euclid(256) as u8;
+                carry = v.div_euclid(256);
+            }
+            assert_eq!(carry, 0);
+            let mut actual = [0; 64];
+            radix16(&k, &mut actual);
+            assert_eq!(actual, digits, "{k:02x?}");
+            let expected = ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(k);
+            assert_eq!(
+                mul_base(&k).compress(),
+                expected.compress().to_bytes(),
                 "{k:02x?}"
             );
         }
@@ -1516,10 +1554,7 @@ mod tests {
 
     /// Runs a table lookup into storage that starts as garbage, so a lookup
     /// that leaves part of its output unwritten is caught.
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
+    #[cfg(any(target_arch = "x86_64", dryoc_edwards_neon))]
     fn lookup(f: impl FnOnce(&mut Niels)) -> [[u64; 5]; 3] {
         let garbage = Fe([u64::MAX; 5]);
         let mut out = Niels {
@@ -1534,10 +1569,7 @@ mod tests {
     /// Checks that `backend` returns exactly the limbs the scalar lookup does
     /// for every table row and every digit magnitude `0..=8`, including the
     /// identity for 0, and that the production dispatch agrees with both.
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_feature = "neon")
-    ))]
+    #[cfg(any(target_arch = "x86_64", dryoc_edwards_neon))]
     fn check_select_row_matches_scalar(backend: impl Fn(&[Niels; 8], u8, &mut Niels)) {
         let limbs = |n: &Niels| [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0];
         for (k, row) in TABLES.base.iter().enumerate() {
@@ -1573,27 +1605,42 @@ mod tests {
         });
     }
 
-    /// The four-limb NEON lookup in `BASE64` returns the scalar lookup's
-    /// entry in four limbs, for every row and every digit magnitude `0..=8`
-    /// (the identity for 0), which also checks the table's conversion.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(miri)))]
+    /// The fused four-limb NEON lookup in `BASE64` returns the scalar
+    /// lookup's entries in four limbs, for every row and every pair of digit
+    /// magnitudes in `0..=8` (the identity for 0), equal or not, which also
+    /// checks the table's scaling by comparing to field multiplication by 1/2.
+    #[cfg(all(dryoc_edwards_neon, not(miri)))]
     #[test]
-    fn test_neon_select_row64_matches_scalar() {
+    fn test_neon_select_row64_pair_matches_scalar() {
+        let m = (1u64 << 51) - 1;
+        let half = Fe([m - 8, m, m, m, m >> 1]);
+        let limb_words = |f: &Fe| Fe64::from_bytes(&f.mul(&half).to_bytes()).0;
+        let four = |n: &Niels| {
+            [
+                limb_words(&n.y_plus_x),
+                limb_words(&n.y_minus_x),
+                limb_words(&n.xy2d),
+            ]
+        };
         for (k, row) in TABLES.base.iter().enumerate() {
-            for magnitude in 0..=8u8 {
-                let mut expected = Niels::IDENTITY;
-                select_row_scalar(row, magnitude, &mut expected);
-                let got = edwards25519_neon::select_row64(&tables::BASE64[k], magnitude);
-                let four = |fe: &Fe| Fe64::from_fe(fe).0;
-                assert_eq!(
-                    [got.y_plus_x.0, got.y_minus_x.0, got.xy2d.0],
-                    [
-                        four(&expected.y_plus_x),
-                        four(&expected.y_minus_x),
-                        four(&expected.xy2d)
-                    ],
-                    "row {k}, magnitude {magnitude}"
-                );
+            let mut expected = [Niels::IDENTITY; 9];
+            for (magnitude, entry) in expected.iter_mut().enumerate() {
+                select_row_scalar(row, magnitude as u8, entry);
+            }
+            for a in 0..=8u8 {
+                for b in 0..=8u8 {
+                    let (got_a, got_b) =
+                        edwards25519_neon::select_row64_pair(&tables::BASE64[k], a, b);
+                    let limbs = |n: &Niels<Fe64>| [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0];
+                    assert_eq!(
+                        [limbs(&got_a), limbs(&got_b)],
+                        [
+                            four(&expected[usize::from(a)]),
+                            four(&expected[usize::from(b)])
+                        ],
+                        "row {k}, magnitudes {a} and {b}"
+                    );
+                }
             }
         }
     }
@@ -1601,7 +1648,7 @@ mod tests {
     /// The NEON row lookup returns exactly the limbs the scalar one does
     /// for every table row and every digit magnitude `0..=8`, including the
     /// identity for 0, and the production dispatch agrees with both.
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[cfg(dryoc_edwards_neon)]
     #[test]
     fn test_neon_select_row_matches_scalar() {
         check_select_row_matches_scalar(edwards25519_neon::select_row);

@@ -178,10 +178,12 @@ impl Poly1305 {
         self.h
     }
 
-    /// Takes a single stitched lane back as the state.
+    /// Borrows the live accumulator for a single stitched lane so the
+    /// caller neither copies nor wipes a second copy after each chunk.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    pub(crate) fn stitch_set(&mut self, lane: &[u64; 3]) {
-        self.h = *lane;
+    pub(crate) fn stitch_lane_mut(&mut self) -> &mut [u64; 3] {
+        debug_assert_eq!(self.buflen, 0);
+        &mut self.h
     }
 
     /// The stitched lanes' start: the state for the first, zero for the
