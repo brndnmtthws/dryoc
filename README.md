@@ -62,17 +62,14 @@ The table compares dryoc with libsodium 1.0.22 on the same buffers and a single 
 | **XSalsa20-Poly1305 (1 MiB)** | **2.71x faster** | **3.99x faster** |
 | **XSalsa20-Poly1305 (1 KiB)** | **3.27x faster** | **2.66x faster** |
 | **BLAKE2b (694 kB)** | **1.17x faster** | **1.42x faster** |
+| **X25519 public-key derivation** | — | **1.74x faster** |
+| **X25519 shared-secret computation** | — | **1.84x faster** |
+| **Secretstream push (64 B)** | — | **2.09x faster** |
+| **Secretstream push (16 KiB)** | — | **6.03x faster** |
+
+The dash marks workloads measured only on Arm. See the [X25519 and secretstream timings](BENCHMARKS.md#x25519-and-secretstream-on-arm) for the median times.
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
-
-[X25519 and secretstream](BENCHMARKS.md#x25519-and-secretstream-on-arm) were measured on Arm only, at revision `d653d98`. Median times with `-Ctarget-cpu=native` were:
-
-| Workload | dryoc | libsodium 1.0.22 | Speedup |
-| --- | ---: | ---: | ---: |
-| X25519 public-key derivation | 5.964 µs | 10.397 µs | 1.74× |
-| X25519 shared-secret computation | 18.251 µs | 33.542 µs | 1.84× |
-| Secretstream push, 64 B | 0.182 µs | 0.382 µs | 2.09× |
-| Secretstream push, 16 KiB | 4.931 µs | 29.750 µs | 6.03× |
 
 CPU extensions are detected at runtime with `std`, or selected from compile-time target features without `std`; no special compiler flags are required. In the native builds on these two CPUs, ML-KEM-768 and X-Wing operations measured **1.5×–3.4×** as fast as libsodium. See [BENCHMARKS.md](BENCHMARKS.md#key-encapsulation-ml-kem-768-and-x-wing) for the per-operation timings.
 
