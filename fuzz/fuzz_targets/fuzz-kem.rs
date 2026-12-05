@@ -63,7 +63,7 @@ use dryoc::constants::{
     CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES, CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES,
     CRYPTO_KEM_XWING_CIPHERTEXTBYTES, CRYPTO_KEM_XWING_PUBLICKEYBYTES,
 };
-use dryoc::dryocsealedbox::{SEALBYTES, VecBox};
+use dryoc::dryocsealedbox::{SEALBYTES, VecBox, open_from_bytes};
 use dryoc::kem::{self, mlkem768};
 use dryoc::types::ByteArray;
 use libfuzzer_sys::fuzz_target;
@@ -478,16 +478,28 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(opened, message);
     let parsed = VecBox::from_bytes(&wire).expect("parse sealed box");
     assert_eq!(parsed.to_vec(), wire);
-    assert_eq!(parsed.open_to_vec(&keypair).expect("open"), message);
+    // Compare successful plaintexts and rejection variants across both APIs.
+    let check_borrowed = |wire: &[u8], owned: Result<Vec<u8>, Error>| {
+        let borrowed: Result<Vec<u8>, Error> = open_from_bytes(wire, &keypair);
+        assert_eq!(
+            borrowed.as_ref().map_err(std::mem::discriminant),
+            owned.as_ref().map_err(std::mem::discriminant),
+        );
+        owned
+    };
+    assert_eq!(
+        check_borrowed(&wire, parsed.open_to_vec(&keypair)).expect("open"),
+        message
+    );
 
     // One flipped byte anywhere (enc, ciphertext or tag) fails to open, and
     // so does every truncation: too short to parse, or a shifted tag.
     let mut tampered = wire.clone();
     let index = usize::from(u16::from_le_bytes([flips[0], flips[1]])) % wire.len();
     tampered[index] ^= flips[2] | 1;
-    let tampered = VecBox::from_bytes(&tampered).expect("same length parses");
+    let parsed = VecBox::from_bytes(&tampered).expect("same length parses");
     assert!(
-        tampered.open_to_vec(&keypair).is_err(),
+        check_borrowed(&tampered, parsed.open_to_vec(&keypair)).is_err(),
         "opened a box with byte {index} flipped"
     );
     let removed = 1 + usize::from(u16::from_le_bytes([flips[3], flips[4]])) % wire.len();
@@ -499,10 +511,13 @@ fuzz_target!(|data: &[u8]| {
                 "parsed a {removed}-byte-short box"
             );
             assert!(
-                truncated_box.open_to_vec(&keypair).is_err(),
+                check_borrowed(truncated, truncated_box.open_to_vec(&keypair)).is_err(),
                 "opened a box {removed} bytes short"
             );
         }
-        Err(_) => assert!(truncated.len() < SEALBYTES, "rejected a parseable length"),
+        Err(err) => {
+            assert!(truncated.len() < SEALBYTES, "rejected a parseable length");
+            check_borrowed(truncated, Err(err)).expect_err("too short to parse");
+        }
     }
 });

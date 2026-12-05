@@ -133,8 +133,8 @@ pub mod protected {
     //! # Protected memory type aliases for [`DryocSealedBox`]
     //!
     //! ```
-    //! use dryoc::dryocsealedbox::DryocSealedBox;
     //! use dryoc::dryocsealedbox::protected::*;
+    //! use dryoc::dryocsealedbox::{DryocSealedBox, open_from_bytes};
     //!
     //! let recipient_keypair = LockedROKeyPair::generate_readonly_locked_keypair().expect("keypair");
     //! let message = HeapBytes::from_slice_into_readonly_locked(b"Secret message").expect("message");
@@ -143,6 +143,9 @@ pub mod protected {
     //!     DryocSealedBox::seal(&message, &recipient_keypair.public_key).expect("seal");
     //! let decrypted: LockedBytes = sealed.open(&recipient_keypair).expect("open");
     //! assert_eq!(message.as_slice(), decrypted.as_slice());
+    //! let opened: LockedBytes =
+    //!     open_from_bytes(&sealed.to_vec(), &recipient_keypair).expect("open wire");
+    //! assert_eq!(message.as_slice(), opened.as_slice());
     //! ```
     use super::DryocSealedBox;
     use crate::constants::{
@@ -302,6 +305,8 @@ impl<
         message: &Message,
         recipient_public_key: &RecipientPublicKey,
     ) -> Result<Self, Error> {
+        // Reject oversized input before drawing randomness, allocating, or
+        // encapsulating.
         check_message_length(message.as_slice().len())?;
         let mut seed = Zeroizing::new([0u8; CRYPTO_KEM_XWING_ENCSEEDBYTES]);
         copy_randombytes(seed.as_mut_slice());
@@ -344,9 +349,11 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if `bytes` is shorter than [`SEALBYTES`] or a field
-    /// cannot be converted to its target type, or the message exceeds the AEAD
-    /// limit.
+    /// Returns an error in any of these cases:
+    ///
+    /// - `bytes` is shorter than [`SEALBYTES`].
+    /// - The message exceeds the AEAD limit.
+    /// - A field cannot be converted to its target type.
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, Error> {
         let WireParts { enc, data, tag } = WireParts::parse(bytes)?;
         check_message_length(data.len())?;

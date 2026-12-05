@@ -260,9 +260,9 @@ pub mod sealedbox {
     /// box using X-Wing, HKDF-SHA256 and ChaCha20-Poly1305.
     ///
     /// Anyone with the recipient's `dryoc.kem.xwing.PublicKey` can encrypt.
-    /// Quantum protection depends on ML-KEM-768 under the hybrid construction's
-    /// assumptions. Protect the recipient's secret key to keep recorded boxes
-    /// confidential.
+    /// If X25519 is later broken, recorded boxes remain confidential as long as
+    /// ML-KEM-768 remains secure under X-Wing's assumptions. Anyone who later
+    /// obtains the recipient's X-Wing secret key can decrypt those boxes.
     #[pyclass(frozen, name = "SealedBox", module = "dryoc.sealedbox")]
     pub struct SealedBox {
         public_key: StackByteArray<{ dryoc::constants::CRYPTO_KEM_XWING_PUBLICKEYBYTES }>,

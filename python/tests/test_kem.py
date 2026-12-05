@@ -96,8 +96,10 @@ def test_xwing_sealed_box() -> None:
     with pytest.raises(InvalidInputError):
         SealedBox(recipient).decrypt(sealed[: SealedBox.OVERHEAD - 1])
     # A low-order ephemeral X25519 key is a malformed encapsulation.
+    start = mlkem768.PublicKey.CIPHERTEXT_SIZE
+    end = xwing.PublicKey.CIPHERTEXT_SIZE
     with pytest.raises(InvalidInputError):
-        SealedBox(recipient).decrypt(sealed[:1088] + bytes(32) + sealed[1120:])
+        SealedBox(recipient).decrypt(sealed[:start] + bytes(end - start) + sealed[end:])
     with pytest.raises(TypeError):
         SealedBox(box.KeyPair.generate())  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError):

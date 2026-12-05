@@ -258,6 +258,7 @@ macro_rules! impl_chacha20poly1305_aead {
 
         /// Authenticates the ciphertext and returns the stream positioned at
         /// the first message block. The caller checks the message length.
+        // Inline to avoid passing the keyed stream by value across a call boundary.
         #[inline(always)]
         pub(crate) fn authenticated_stream(
             ciphertext: &[u8],
