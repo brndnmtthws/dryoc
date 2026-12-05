@@ -75,12 +75,12 @@ The table compares dryoc with libsodium 1.0.22 on the same buffers and a single 
 | --- | --- | --- |
 | `std` | **Yes** | Enables `alloc`, runtime CPU feature detection, and `Error::Io`. |
 | `alloc` | *With `std`* | Heap-allocating APIs (`Vec<u8>` conversions, `VecBox` types, `pwhash`). |
-| `protected` | **Yes** | Guarded, page-aligned protected memory on Unix and Windows (implies `std`). |
+| `protected` | **Yes** | Guarded, page-aligned protected memory on Unix and Windows (implies `std`). On Rust 1.100+, `PageAlignedAllocator` implements `std::alloc::Allocator`. |
 | `serde` | **Yes** | `Serialize` / `Deserialize` implementations for keys, nonces, and ciphertexts. |
 | `base64` | **Yes** | Password hashing string helpers (implies `alloc`). |
 | `wincode_0_6` | No | Direct binary serialization via `wincode 0.6` for box types (implies `alloc`). |
 | `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
-| `nightly` | No | Nightly toolchain support for `portable_simd` and `Allocator` impls. |
+| `nightly` | No | Nightly toolchain support for portable SIMD and documentation feature annotations. |
 
 ### `#![no_std]` Support
 

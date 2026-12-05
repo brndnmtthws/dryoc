@@ -68,4 +68,5 @@ cache-keys = [
   { file = "../Cargo.toml" },
   { file = "../src/**/*.rs" },
   { file = "../build.rs" },
+  { file = "../build/allocator_probe.rs" },
 ]
