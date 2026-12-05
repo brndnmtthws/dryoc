@@ -67,7 +67,7 @@ The table compares dryoc with libsodium 1.0.22 on the same buffers and a single 
 | **Secretstream push (64 B)** | — | **2.09x faster** |
 | **Secretstream push (16 KiB)** | — | **6.03x faster** |
 
-The dash marks workloads measured only on Arm. See the [X25519 and secretstream timings](BENCHMARKS.md#x25519-and-secretstream-on-arm) for the median times.
+See [median timings for X25519 and secretstream](BENCHMARKS.md#x25519-and-secretstream-on-arm).
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 
