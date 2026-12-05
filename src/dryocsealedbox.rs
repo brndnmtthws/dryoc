@@ -1,7 +1,7 @@
 //! # Post-quantum sealed boxes
 //!
-//! Use [`DryocSealedBox`] to send a private message to one recipient when
-//! you control the format at both ends. Get a trusted copy of their
+//! Use [`DryocSealedBox`] to send a private message to one recipient if their
+//! software supports dryoc's sealed-box format. Get a trusted copy of their
 //! [X-Wing public key](crate::kem::xwing::PublicKey). Opening the box requires
 //! the matching secret key. Anyone with the public key can seal a message,
 //! so the box does not identify the sender.
@@ -39,12 +39,44 @@
 //!
 //! ## Migrating from libsodium sealed boxes
 //!
-//! Generate a fresh X-Wing [`KeyPair`] and distribute its public key through a
-//! trusted channel. Use [`DryocSealedBox`] in place of
-//! [`DryocBox`](crate::dryocbox::DryocBox). The `seal` and `open` method names
-//! are the same; overhead is 1,136 bytes instead of 48. Keep the classical key
-//! under a separate ID to read legacy records. Store the format version and
-//! key ID with each record and enforce the expected profile when reading.
+//! Generate a fresh X-Wing [`KeyPair`] for each recipient; do not reuse the
+//! old secret key as a seed. Once senders have a trusted copy of the new public
+//! key, they can use [`DryocSealedBox::seal`] for new messages. Allow 1,136
+//! bytes of overhead per message instead of 48.
+//!
+//! Keep the old key pair to read existing boxes. Record the format and key ID
+//! with each message. Use the expected format and its key when reading; don’t
+//! retry a failed decryption with the other format. For example, a reader that
+//! supports both formats can make the choice explicit:
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::{dryocbox, dryocsealedbox};
+//!
+//! enum RecipientKey<'a> {
+//!     Libsodium(&'a dryocbox::StackKeyPair),
+//!     XWing(&'a dryocsealedbox::StackKeyPair),
+//! }
+//!
+//! fn open_record(bytes: &[u8], key: RecipientKey<'_>) -> Result<Vec<u8>, dryoc::Error> {
+//!     match key {
+//!         RecipientKey::Libsodium(key) => dryocbox::VecBox::from_sealed_bytes(bytes)?.open_to_vec(key),
+//!         RecipientKey::XWing(key) => dryocsealedbox::open_from_bytes(bytes, key),
+//!     }
+//! }
+//! # let old = dryocbox::StackKeyPair::generate();
+//! # let new = dryocsealedbox::StackKeyPair::generate();
+//! # let message = b"stored message";
+//! # let legacy = dryocbox::DryocBox::seal_to_vecbox(message, &old.public_key)?.to_vec();
+//! # let current = dryocsealedbox::DryocSealedBox::seal_to_vecbox(message, &new.public_key)?.to_vec();
+//! # assert_eq!(open_record(&legacy, RecipientKey::Libsodium(&old))?, message);
+//! # assert_eq!(open_record(&current, RecipientKey::XWing(&new))?, message);
+//! # assert!(open_record(&legacy, RecipientKey::XWing(&new)).is_err());
+//! # assert!(open_record(&current, RecipientKey::Libsodium(&old)).is_err());
+//! # }
+//! # Ok::<(), dryoc::Error>(())
+//! ```
 //!
 //! ## Format
 //!

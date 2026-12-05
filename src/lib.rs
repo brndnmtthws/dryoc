@@ -5,6 +5,12 @@
 //! get wrong. For example, the shared-key envelope generates a fresh random
 //! number (a *nonce*) for each message and stores it with the encrypted data.
 //!
+//! On ARM64 and x86-64, dryoc uses native vector instructions (SIMD) to
+//! speed up encryption and hashing. The default build detects supported CPU
+//! features at runtime; no nightly compiler or special flags are needed.
+//! See the [benchmarks](https://github.com/brndnmtthws/dryoc/blob/main/BENCHMARKS.md)
+//! for comparisons with libsodium on both architectures.
+//!
 //! The high-level API is called *Rustaceous* in these docs. Start there unless
 //! you are porting libsodium code or need its byte-oriented [Classic API](classic).
 //! Check the format before exchanging messages with another application: not
@@ -37,11 +43,13 @@
 //!
 //! ## Which API should I use?
 //!
-//! - **Send a private message to one recipient:** [`dryocsealedbox`] needs only
-//!   a trusted copy of their public key. Anyone can use that key to send a
-//!   message; the box does not tell the recipient who sent it. If the recipient
-//!   needs to check the sender’s key as well, see [`dryocbox`]. Its
-//!   authenticated and sealed boxes use libsodium’s formats.
+//! - **Send a private message to one recipient:** use [`dryocsealedbox`] if
+//!   their software supports dryoc’s sealed-box format. Get a trusted copy of
+//!   their X-Wing public key. Anyone with that key can send a message, so the
+//!   box does not identify the sender. For libsodium’s sealed-box format, use
+//!   [`DryocBox::seal`](dryocbox::DryocBox::seal). If the recipient needs to
+//!   check the sender’s key, use
+//!   [`DryocBox::encrypt`](dryocbox::DryocBox::encrypt).
 //! - **Encrypt a file in chunks:** [`dryocstream`] checks each chunk in order.
 //!   Check for the final tag before treating the file as complete.
 //! - **Let others verify a file you publish:** [`sign`] provides digital
@@ -79,7 +87,7 @@
 //! | `base64` | Yes | Password-hash string formatting helpers. |
 //! | `serde` | Yes | Serde serialization support for keys, nonces, and containers. |
 //! | `wincode_0_6` | No | `wincode` 0.6 `SchemaRead`/`SchemaWrite` impls for the `Vec`-backed `DryocBox`, `DryocSecretBox`, and `DryocAead` box and envelope types. |
-//! | `simd_backend` | No | Enables additional implementations that process several values at once (requires `nightly` to take effect). |
+//! | `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
 //! | `nightly` | No | Nightly compiler features (`portable_simd`, `Allocator` impls). |
 //!
 //! ## Security Notes
@@ -188,9 +196,9 @@ pub mod classic {
     //! # Classic API
     //!
     //! Use these functions when porting libsodium code or working with its
-    //! message formats. They take byte arrays and slices; the caller supplies
-    //! the buffers and, for functions that take a nonce, must keep it from
-    //! repeating with the same key. For new code, start with the [high-level
+    //! message formats. They take byte arrays and slices. When encrypting,
+    //! never reuse a nonce with the same key. To open a message, use the
+    //! nonce it was encrypted with. For new code, start with the [high-level
     //! APIs](crate#which-api-should-i-use). They include a [shared-key
     //! envelope](crate::dryocaead) that manages nonces for you.
     mod crypto_aead_chacha20poly1305_impl;

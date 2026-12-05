@@ -2,7 +2,7 @@
 
 # dryoc: Don't Roll Your Own Crypto™<sup>[^1]</sup>
 
-**dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. The docs offer concise recommendations for common use cases and explain the tradeoffs.
+**dryoc** is a fast, type-safe, pure-Rust cryptography library with Python bindings and post-quantum options. On ARM64 and x86-64, the default build speeds up encryption and hashing with native vector instructions (SIMD). No nightly compiler or special flags are needed. See [how dryoc compares with libsodium](#performance).
 
 ![Granny says no](dryoc.png)
 
@@ -10,7 +10,7 @@
 
 **We already share a secret key.** Use [`DryocAeadEnvelope`](https://docs.rs/dryoc/latest/dryoc/dryocaead/) to encrypt a message. Anyone with the same key can open it or send a message of their own. If the recipient expects libsodium’s `secretbox` format, use [`DryocSecretBox`](https://docs.rs/dryoc/latest/dryoc/dryocsecretbox/) instead.
 
-**I want to send someone a private message using their public key.** Use [`DryocSealedBox`](https://docs.rs/dryoc/latest/dryoc/dryocsealedbox/) with a trusted copy of the recipient’s [X-Wing public key](https://docs.rs/dryoc/latest/dryoc/kem/xwing/type.PublicKey.html). Only the matching secret key can open the message. Anyone with the public key can send one, so the box doesn’t tell the recipient who sent it. This is dryoc’s *post-quantum* option: it’s designed to resist attacks by future quantum computers. If the recipient expects a libsodium sealed box, use [`DryocBox::seal`](https://docs.rs/dryoc/latest/dryoc/dryocbox/struct.DryocBox.html#method.seal) instead. That format doesn’t offer post-quantum protection.
+**I want to send someone a private message using their public key.** Use [`DryocSealedBox`](https://docs.rs/dryoc/latest/dryoc/dryocsealedbox/) if the recipient’s software supports dryoc’s sealed-box format. Get a trusted copy of their [X-Wing public key](https://docs.rs/dryoc/latest/dryoc/kem/xwing/type.PublicKey.html). Only the matching secret key can open the message. Anyone with the public key can send one, so the box doesn’t tell the recipient who sent it. This format is designed to resist attacks by future quantum computers. If the recipient expects a libsodium sealed box, use [`DryocBox::seal`](https://docs.rs/dryoc/latest/dryoc/dryocbox/struct.DryocBox.html#method.seal) instead. That format doesn’t offer post-quantum protection.
 
 **I want people to be able to verify a file I publish.** Sign it. Someone with a trusted copy of your public key can check that the file was signed with your key and hasn’t changed since. Use [Ed25519](https://docs.rs/dryoc/latest/dryoc/sign/struct.SigningKeyPair.html) for libsodium compatibility. If your protocol calls for post-quantum signatures, use the format it specifies; see the options for [Rust](https://docs.rs/dryoc/latest/dryoc/sign/) and [Python](python/README.md#post-quantum-signatures).
 
@@ -54,7 +54,7 @@ Pass `None` if you only need to protect the message. To tie the message to a rec
 
 ## Performance
 
-Pure-Rust kernels with runtime CPU feature detection (AVX-512, AVX2, NEON, SVE2, SHA-2/SHA-3) outperform libsodium 1.0.22 by up to **4x** on common workloads in single-threaded benchmark runs (`-Ctarget-cpu=native`, same process and buffers):
+The table compares dryoc with libsodium 1.0.22 on the same buffers and a single core. For 1 MiB secret-box messages, dryoc delivered 2.71× libsodium’s throughput on the Intel Xeon 6975P-C and 4.00× on the Arm Neoverse V3 with `-Ctarget-cpu=native`. Results depend on the processor, operation, and message size.
 
 | Workload | Intel Xeon 6975P-C (AVX-512) | Arm Neoverse V3 (NEON/SVE2) |
 | --- | ---: | ---: |
@@ -79,7 +79,7 @@ Pure-Rust kernels with runtime CPU feature detection (AVX-512, AVX2, NEON, SVE2,
 | `serde` | **Yes** | `Serialize` / `Deserialize` implementations for keys, nonces, and ciphertexts. |
 | `base64` | **Yes** | Password hashing string helpers (implies `alloc`). |
 | `wincode_0_6` | No | Direct binary serialization via `wincode 0.6` for box types (implies `alloc`). |
-| `simd_backend` | No | Opt-in portable SIMD implementations (effective only with `nightly`). |
+| `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
 | `nightly` | No | Nightly toolchain support for `portable_simd` and `Allocator` impls. |
 
 ### `#![no_std]` Support

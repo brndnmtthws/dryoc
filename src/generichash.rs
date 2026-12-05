@@ -13,8 +13,13 @@
 //! ```
 //! use dryoc::generichash::{DefaultGenericHash, Hash, Key};
 //!
-//! let digest: Hash =
-//!     DefaultGenericHash::hash(b"file contents", None::<&Key>).expect("hash failed");
+//! let digest: Hash = DefaultGenericHash::hash(b"hello", None::<&Key>).expect("hash failed");
+//! let expected = [
+//!     0x32, 0x4d, 0xcf, 0x02, 0x7d, 0xd4, 0xa3, 0x0a, 0x93, 0x2c, 0x44, 0x1f, 0x36, 0x5a, 0x25,
+//!     0xe8, 0x6b, 0x17, 0x3d, 0xef, 0xa4, 0xb8, 0xe5, 0x89, 0x48, 0x25, 0x34, 0x71, 0xb8, 0x1b,
+//!     0x72, 0xcf,
+//! ];
+//! assert_eq!(digest, Hash::from(expected));
 //! ```
 //!
 //! # Rustaceous API example, incremental interface
