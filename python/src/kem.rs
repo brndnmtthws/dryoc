@@ -245,7 +245,7 @@ pub mod mlkem768 {
 }
 
 pub mod sealedbox {
-    use dryoc::dryocsealedbox::{DryocSealedBox, SEALBYTES, VecBox};
+    use dryoc::dryocsealedbox::{DryocSealedBox, SEALBYTES, open_from_bytes};
     use dryoc::kem::xwing::StackKeyPair;
     use dryoc::types::StackByteArray;
     use pyo3::exceptions::PyTypeError;
@@ -259,9 +259,10 @@ pub mod sealedbox {
     /// Anonymous post-quantum public-key encryption: an HPKE (RFC 9180) sealed
     /// box using X-Wing, HKDF-SHA256 and ChaCha20-Poly1305.
     ///
-    /// Anyone with the recipient's `dryoc.kem.xwing.PublicKey` can encrypt;
-    /// only the holder of the matching `KeyPair` can decrypt. Recorded boxes
-    /// stay confidential even if X25519 is later broken.
+    /// Anyone with the recipient's `dryoc.kem.xwing.PublicKey` can encrypt.
+    /// Quantum protection depends on ML-KEM-768 under the hybrid construction's
+    /// assumptions. Protect the recipient's secret key to keep recorded boxes
+    /// confidential.
     #[pyclass(frozen, name = "SealedBox", module = "dryoc.sealedbox")]
     pub struct SealedBox {
         public_key: StackByteArray<{ dryoc::constants::CRYPTO_KEM_XWING_PUBLICKEYBYTES }>,
@@ -322,7 +323,9 @@ pub mod sealedbox {
 
         /// Decrypts a sealed box. Requires the recipient's key pair.
         ///
-        /// Raises `CryptoError` if the box was modified or is for another key.
+        /// Raises `CryptoError` on authentication failure or
+        /// `InvalidInputError` for an invalid length or a low-order X25519
+        /// encapsulation.
         fn decrypt<'py>(
             &self,
             py: Python<'py>,
@@ -336,9 +339,7 @@ pub mod sealedbox {
             })?;
             let ciphertext = ciphertext.as_slice();
             let plaintext = maybe_detach(py, ciphertext.len(), || {
-                VecBox::from_bytes(ciphertext)
-                    .and_then(|sealed| sealed.open_to_vec(pair))
-                    .map(Zeroizing::new)
+                open_from_bytes(ciphertext, pair).map(Zeroizing::new)
             })
             .or_raise()?;
             Ok(secret_bytes(py, plaintext))

@@ -807,10 +807,8 @@ fn sealedbox_hpke_known_answer() {
         &key,
     )
     .expect("encrypt");
-    let opened = VecBox::from_bytes(&sealed)
-        .expect("parse")
-        .open_to_vec(&recipient)
-        .expect("open");
+    let opened: Vec<u8> =
+        dryoc::dryocsealedbox::open_from_bytes(&sealed, &recipient).expect("open");
     assert_eq!(opened, message);
 
     // A box sealed by the crate opens with the HPKE receiver steps.

@@ -43,6 +43,10 @@ symmetric encryption and follow its nonce rules.
 
 ## Designing for safe migration
 
+- **Generate a fresh X-Wing key pair.** Both classical secret keys and
+  X-Wing seeds are 32 bytes. Importing a classical secret as an X-Wing seed
+  couples the two keys. Distribute the new public key through a trusted
+  channel and keep the classical key under its own ID for retained records.
 - **Version stored data and keys.** `DryocSealedBox` has no suite identifier.
   Record the format version and key ID in your application. If you use a
   protocol with negotiation, use its authenticated negotiation and enforce

@@ -256,6 +256,21 @@ macro_rules! impl_chacha20poly1305_aead {
             Ok(())
         }
 
+        /// Authenticates the ciphertext and returns the stream positioned at
+        /// the first message block. The caller checks the message length.
+        #[inline(always)]
+        pub(crate) fn authenticated_stream(
+            ciphertext: &[u8],
+            mac: &$mac,
+            associated_data: Option<&[u8]>,
+            nonce: &$nonce,
+            key: &$key,
+        ) -> Result<$crate::chacha20::ChaCha20, $crate::error::Error> {
+            let (cipher, mut mac_key) = poly1305_key(($stream)(nonce, key));
+            verify_mac(mac, &mut mac_key, ciphertext, associated_data.unwrap_or_default())?;
+            Ok(cipher)
+        }
+
         $(#[$decrypt_detached_meta])*
         pub fn $decrypt_detached(
             message: &mut [u8],
@@ -268,9 +283,7 @@ macro_rules! impl_chacha20poly1305_aead {
             validate_length!(max $messagebytes_max, ciphertext.len(), $crate::ErrorContext::Message);
             validate_length!(exact ciphertext.len(), message.len(), $crate::ErrorContext::Message);
 
-            let associated_data = associated_data.unwrap_or(&[]);
-            let (mut cipher, mut mac_key) = poly1305_key(($stream)(nonce, key));
-            verify_mac(mac, &mut mac_key, ciphertext, associated_data)?;
+            let mut cipher = authenticated_stream(ciphertext, mac, associated_data, nonce, key)?;
             cipher.apply_keystream_b2b(ciphertext, message);
             Ok(())
         }
@@ -285,9 +298,7 @@ macro_rules! impl_chacha20poly1305_aead {
         ) -> Result<(), $crate::error::Error> {
             validate_length!(max $messagebytes_max, data.len(), $crate::ErrorContext::Message);
 
-            let associated_data = associated_data.unwrap_or(&[]);
-            let (mut cipher, mut mac_key) = poly1305_key(($stream)(nonce, key));
-            verify_mac(mac, &mut mac_key, data, associated_data)?;
+            let mut cipher = authenticated_stream(data, mac, associated_data, nonce, key)?;
             cipher.apply_keystream(data);
             Ok(())
         }

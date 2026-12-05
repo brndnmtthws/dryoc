@@ -1,9 +1,10 @@
 """Post-quantum anonymous public-key encryption.
 
 A sealed box is an HPKE (RFC 9180) message using X-Wing (ML-KEM-768 +
-X25519), HKDF-SHA256 and ChaCha20-Poly1305, so recorded ciphertexts stay
-confidential even against a future quantum computer. Recipients use
-:class:`dryoc.kem.xwing.KeyPair` keys.
+X25519), HKDF-SHA256 and ChaCha20-Poly1305. Quantum protection depends on
+ML-KEM-768 under the hybrid construction's assumptions. Anyone with the
+recipient's public key can send a box. Compromise of the recipient's X-Wing
+secret key permits decryption of recorded boxes.
 
 Example::
 

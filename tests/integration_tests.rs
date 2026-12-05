@@ -7,6 +7,65 @@ use std::vec;
 use dryoc::precalc::PrecalcSecretKey;
 use vector_file::{bytes, field, records};
 
+#[cfg(feature = "alloc")]
+#[test]
+fn sealed_box_authenticates_before_creating_output() {
+    use dryoc::dryocsealedbox::{StackKeyPair, VecBox, open_from_bytes};
+    use dryoc::types::{Bytes, MutBytes, NewBytes, ResizableBytes};
+    use zeroize::Zeroize;
+
+    // An invalid box must return an error even when creating output would
+    // panic.
+    #[derive(Zeroize)]
+    struct UnexpectedOutput(Vec<u8>);
+    impl Bytes for UnexpectedOutput {
+        fn as_slice(&self) -> &[u8] {
+            &self.0
+        }
+
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+    }
+    impl MutBytes for UnexpectedOutput {
+        fn as_mut_slice(&mut self) -> &mut [u8] {
+            &mut self.0
+        }
+
+        fn copy_from_slice(&mut self, other: &[u8]) {
+            self.0.copy_from_slice(other);
+        }
+    }
+    impl NewBytes for UnexpectedOutput {
+        fn new_bytes() -> Self {
+            panic!("created plaintext before authentication")
+        }
+    }
+    impl ResizableBytes for UnexpectedOutput {
+        fn resize(&mut self, len: usize, value: u8) {
+            self.0.resize(len, value);
+        }
+    }
+
+    let pair = StackKeyPair::generate();
+    let sealed = VecBox::seal_to_vecbox(b"message", &pair.public_key).unwrap();
+    let mut wire = sealed.to_vec();
+    let message: Vec<u8> = open_from_bytes(&wire, &pair).unwrap();
+    assert_eq!(message, b"message");
+    *wire.last_mut().unwrap() ^= 1;
+    let parsed = VecBox::from_bytes(&wire).unwrap();
+    for result in [
+        open_from_bytes::<UnexpectedOutput, _, _>(&wire, &pair),
+        parsed.open(&pair),
+    ] {
+        assert!(matches!(result, Err(dryoc::Error::AuthenticationFailed)));
+    }
+}
+
 #[cfg_attr(
     all(target_arch = "wasm32", target_os = "unknown"),
     wasm_bindgen_test::wasm_bindgen_test
