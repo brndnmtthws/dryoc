@@ -106,7 +106,7 @@ assert recipient.decapsulate(ciphertext) == shared_secret
 For migration, generate a fresh X-Wing pair and distribute its public key
 through a trusted channel. Keep the classical key under a separate key ID
 for legacy records. Select the decoder using the expected record version
-and key ID. See the [migration guide](../POST_QUANTUM.md).
+and key ID. See the [migration guide](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#designing-for-safe-migration).
 
 Limit incoming records before buffering them. For a 1 MiB payload limit,
 allow at most `(1 << 20) + sealedbox.SealedBox.OVERHEAD` wire bytes.

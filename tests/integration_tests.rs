@@ -8,7 +8,11 @@ use dryoc::precalc::PrecalcSecretKey;
 use vector_file::{bytes, field, records};
 
 #[cfg(feature = "alloc")]
-#[test]
+#[cfg_attr(
+    all(target_arch = "wasm32", target_os = "unknown"),
+    wasm_bindgen_test::wasm_bindgen_test
+)]
+#[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
 fn sealed_box_authenticates_before_creating_output() {
     use dryoc::dryocsealedbox::{StackKeyPair, VecBox, open_from_bytes};
     use dryoc::types::{Bytes, MutBytes, NewBytes, ResizableBytes};
