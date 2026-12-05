@@ -63,12 +63,6 @@ than convenience refactors.
 
 ## Common Commands
 
-To use the same mbx version as CI, run `mise install --locked` in the
-checkout, then `mise exec -- cargo build`. With mise activated, ordinary
-Cargo commands use the same wrapper. mbx 2.0 also cleans explicit target
-directories. If another build or tool needs to retain their contents, use
-separate target directories or protect the shared path with `target.keep`.
-
 Use focused commands while developing, then broaden coverage before handing off:
 
 ```sh

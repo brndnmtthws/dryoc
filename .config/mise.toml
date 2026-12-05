@@ -1,3 +1,0 @@
-[tools]
-rust = { version = "stable", mr_boxington = true }
-mr-boxington = "2.0.0"
