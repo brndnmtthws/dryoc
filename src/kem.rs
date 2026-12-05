@@ -1,41 +1,50 @@
 //! # Key encapsulation
 //!
-//! Use this module when you need a key encapsulation mechanism (KEM) to
-//! establish a fresh shared secret for the holder of a public key:
-//! [`encapsulate`] returns a shared secret and ciphertext, and the recipient
-//! recovers that secret with [`KeyPair::decapsulate`]. Only the recipient
-//! needs a key pair.
+//! Use a key encapsulation mechanism (KEM) when your protocol needs to
+//! establish a fresh shared secret for a recipient. The sender uses the
+//! recipient's trusted public key to [`encapsulate`] a secret and sends only
+//! the resulting ciphertext. Only the recipient needs a key pair: they use
+//! their secret key to recover the shared secret.
 //!
-//! A KEM does not encrypt messages or authenticate the sender. Use your
-//! protocol's key-derivation function to derive encryption keys from the
-//! shared secret. If you need sender authentication, use an authenticated
-//! protocol. For anonymous public-key encryption of a single message, see
-//! [`crate::dryocsealedbox`].
+//! A KEM does not encrypt your message or authenticate the sender. Use your
+//! protocol's key derivation and authenticated encryption with the shared
+//! secret. If you just need to encrypt a message without authenticating the
+//! sender and both sides can use dryoc's format, use
+//! [`DryocSealedBox`](crate::dryocsealedbox::DryocSealedBox) instead.
 //!
-//! The items re-exported at the top of this module are [`xwing`], the hybrid
-//! of ML-KEM-768 and X25519 behind libsodium's `crypto_kem_*` functions.
-//! X-Wing hedges across its two components under the construction's
-//! assumptions: it preserves classical security if ML-KEM-768 fails and adds
-//! post-quantum protection from ML-KEM-768, though X25519 is not a second
-//! post-quantum defense if ML-KEM-768 is broken. Use [`mlkem768`] when a
-//! protocol specifies ML-KEM-768 (FIPS 203) directly.
+//! Pick the KEM your protocol and peer require. The top-level API uses
+//! [X-Wing](self::xwing), the KEM behind libsodium's `crypto_kem_*` functions.
+//! Use [`mlkem768`] when your protocol specifies ML-KEM-768 (FIPS 203)
+//! directly.
 //!
-//! # Example
+//! ## Establish a shared secret with X-Wing
 //!
 //! ```
-//! use dryoc::kem::*;
+//! use dryoc::kem::{Ciphertext, SharedSecret, StackKeyPair, encapsulate};
 //!
 //! let recipient = StackKeyPair::generate();
 //!
-//! // The sender needs only the recipient's public key.
-//! let (ciphertext, sender_secret): (Ciphertext, SharedSecret) =
+//! // The sender gets the recipient's public key through a trusted channel.
+//! // Send the encapsulation, not the shared secret.
+//! let (encapsulation, sender_secret): (Ciphertext, SharedSecret) =
 //!     encapsulate(&recipient.public_key).expect("encapsulation failed");
 //!
 //! let recipient_secret: SharedSecret = recipient
-//!     .decapsulate(&ciphertext)
+//!     .decapsulate(&encapsulation)
 //!     .expect("decapsulation failed");
 //! assert_eq!(sender_secret, recipient_secret);
 //! ```
+//!
+//! ## Protocol details
+//!
+//! A successful [`KeyPair::decapsulate`] call does not confirm that the
+//! sender has the same secret. Use your protocol's authentication or key
+//! confirmation step to check that the keys match.
+//!
+//! X-Wing combines ML-KEM-768 and X25519. Under the construction's
+//! assumptions, it preserves classical security if ML-KEM-768 fails and
+//! adds post-quantum protection from ML-KEM-768. X25519 is not a second
+//! post-quantum defense if ML-KEM-768 is broken.
 #![cfg_attr(
     feature = "protected",
     doc = "# Protected memory\n\nEvery function is generic over its key, ciphertext and secret \

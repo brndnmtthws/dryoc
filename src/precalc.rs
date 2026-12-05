@@ -1,8 +1,41 @@
-//! Precalculated secret key for use with `precalc_*` functions in
-//! [`crate::dryocbox::DryocBox`]
+//! # Precomputed box keys
 //!
-//! Precalculation avoids repeating the public-key operation when encrypting or
-//! decrypting multiple messages between the same sender and receiver.
+//! When the same two parties use [`DryocBox`](crate::dryocbox::DryocBox) for
+//! several messages, each can compute the shared key once with their own
+//! secret key and the other party's trusted public key. Pass the result to
+//! the `precalc_*` methods to avoid repeating the public-key operation.
+//!
+//! Keep the precomputed key secret. Both parties get the same key, so a
+//! nonce must not repeat under that key, even in opposite directions.
+//! Precomputation does not change the box format and is compatible with
+//! libsodium's `crypto_box_beforenm`.
+//!
+//! ## Reuse the key, not the nonce
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocbox::{Nonce, StackKeyPair, VecBox};
+//! use dryoc::types::NewByteArray;
+//!
+//! // In an application, each party gets the other's public key through a
+//! // trusted channel and does not share its own secret key.
+//! let sender = StackKeyPair::generate();
+//! let recipient = StackKeyPair::generate();
+//! let send_key = sender.precalculate(&recipient.public_key)?;
+//! let receive_key = recipient.precalculate(&sender.public_key)?;
+//!
+//! for message in ["first message", "second message"] {
+//!     let nonce = Nonce::generate();
+//!     let encrypted = VecBox::precalc_encrypt(message.as_bytes(), &nonce, &send_key)?;
+//!     // Send the public nonce alongside the box.
+//!     let decrypted = encrypted.precalc_decrypt_to_vec(&nonce, &receive_key)?;
+//!     assert_eq!(decrypted.as_slice(), message.as_bytes());
+//! }
+//! # }
+//! # Ok::<(), dryoc::Error>(())
+//! ```
+
 use core::fmt;
 
 use subtle::ConstantTimeEq;

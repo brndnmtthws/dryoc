@@ -1,28 +1,26 @@
-//! # Key derivation functions
+//! # Derive subkeys from one master key
 //!
-//! [`Kdf`] derives separate, context-bound subkeys from one random master key.
-//! It implements libsodium's BLAKE2b-based `crypto_kdf` construction.
+//! Use [`Kdf`] to derive separate keys for different purposes from a single
+//! random master key. Keep the master key secret. Choose a fixed, public
+//! 8-byte context for the application and assign a different subkey ID to
+//! each purpose within that context.
 //!
-//! Use [`Kdf`] when an application needs several keys for different purposes.
-//! Assign each purpose a distinct context and subkey ID so that it produces a
-//! different subkey.
+//! This is libsodium's `crypto_kdf` construction (based on BLAKE2b). If your
+//! protocol specifies [HKDF](crate::hkdf), use that instead. For passwords,
+//! use a password hash such as Argon2id; this API does not slow down guessing.
 //!
-//! # Rustaceous API example
+//! ## Derive two purpose-specific keys
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::kdf::*;
-//! use dryoc::types::*;
+//! use dryoc::kdf::{Context, Key, StackKdf};
+//! use dryoc::types::{NewByteArray, StackByteArray};
 //!
-//! // Use a random main key and a fixed 8-byte application context (not random).
-//! let key = StackKdf::from_parts(Key::generate(), Context::from(b"Examples"));
+//! let kdf = StackKdf::from_parts(Key::generate(), Context::from(b"Example1"));
 //!
-//! // Derive independent subkeys from the same key and context with distinct IDs.
-//! let encryption_key = key.derive_subkey_to_vec(1, 32).expect("derive failed");
-//! let mac_key = key.derive_subkey_to_vec(2, 32).expect("derive failed");
-//! assert_ne!(encryption_key, mac_key);
-//! # }
+//! // Reserve ID 1 for backups and ID 2 for messages.
+//! let backup_key: StackByteArray<32> = kdf.derive_subkey(1).expect("derive backup key");
+//! let message_key: StackByteArray<32> = kdf.derive_subkey(2).expect("derive message key");
+//! assert_ne!(backup_key, message_key);
 //! ```
 //!
 //! ## Additional resources

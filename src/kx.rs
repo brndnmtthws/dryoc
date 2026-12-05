@@ -1,31 +1,31 @@
-//! # Key exchange functions
+//! # Client/server key exchange
 //!
-//! [`Session`] implements libsodium's client/server key-exchange construction.
-//! A client and server use their own secret key and the other party's public
-//! key to derive two shared session keys: one for receiving and one for
-//! sending.
+//! Use [`Session`] when two peers need shared keys and their protocol uses
+//! libsodium's `crypto_kx` construction. Each peer uses its own key pair and
+//! the other peer's public key. The client and server get one key for each
+//! direction: one peer's send key is the other's receive key.
 //!
-//! Use these session keys with a shared-key encryption API. The exchange does
-//! not encrypt messages by itself. Public keys must be authenticated through a
-//! trusted channel; otherwise an attacker can replace them and sit between the
-//! two parties.
+//! Obtain peer public keys through a trusted channel. Without that check,
+//! someone can substitute their own keys and impersonate either peer. This
+//! API produces keys, not encrypted messages; use those keys with your
+//! protocol's authenticated encryption. Reusing both key pairs in the same
+//! roles produces the same session keys.
 //!
-//! # Rustaceous API example
+//! ## Derive the send and receive keys
 //!
 //! ```
-//! use dryoc::kx::*;
+//! use dryoc::kx::{StackKeyPair, StackSession};
 //!
-//! // Generate random client/server keypairs
+//! // Here both peers are local. In a real exchange, each peer keeps its
+//! // secret key private and authenticates the other peer's public key.
 //! let client_keypair = StackKeyPair::generate();
 //! let server_keypair = StackKeyPair::generate();
 //!
-//! // Compute the client's receive and transmit keys.
+//! // The client and server must use their respective roles.
 //! let client_session_keys = StackSession::new_client(&client_keypair, &server_keypair.public_key)
-//!     .expect("compute client failed");
-//!
-//! // Compute the server's receive and transmit keys.
+//!     .expect("derive client session keys");
 //! let server_session_keys = StackSession::new_server(&server_keypair, &client_keypair.public_key)
-//!     .expect("compute server failed");
+//!     .expect("derive server session keys");
 //!
 //! let (client_rx, client_tx) = client_session_keys.into_parts();
 //! let (server_rx, server_tx) = server_session_keys.into_parts();

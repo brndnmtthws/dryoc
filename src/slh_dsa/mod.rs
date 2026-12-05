@@ -1,13 +1,15 @@
 //! # Stateless hash-based signatures (SLH-DSA)
 //!
-//! Use SLH-DSA when your protocol calls for it or you need a hash-based
-//! alternative to lattice-based [ML-DSA](crate::sign). The
-//! [`shake_128s`] module implements the FIPS 205 SLH-DSA-SHAKE-128s
-//! parameter set without heap allocation. Its signatures are 7,856 bytes,
-//! and signing is slower than with ML-DSA or Ed25519.
+//! Use SLH-DSA to sign a message when your protocol requires it or when you
+//! want a hash-based post-quantum alternative to lattice-based
+//! [ML-DSA](crate::sign). The trade-off is larger signatures and slower
+//! signing. A signature lets others verify a message, but does not hide it.
+//! Keep the signing key secret, and give verifiers a trusted way to obtain
+//! the public key.
 //!
-//! Signatures do not encrypt the message. A valid signature proves only
-//! control of the matching secret key, not who owns that key: verifiers must
-//! obtain the signer's public key through a trusted channel.
+//! See [`shake_128s`] for the FIPS 205 SLH-DSA-SHAKE-128s API and an example.
+//! It signs the message itself (not a prehash) and writes a 7,856-byte detached
+//! signature into your buffer without allocating. Both sides must use the same
+//! parameter set and context.
 
 pub mod shake_128s;

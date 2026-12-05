@@ -1,43 +1,47 @@
 //! # Password hashing functions
 //!
-//! [`PwHash`] implements libsodium's password hashing functions, based on
-//! Argon2.
+//! Use [`VecPwHash`] to hash passwords for storage and verify them at login.
+//! [`PwHash::hash`] generates a fresh random salt. Store the hash, salt, and
+//! settings, not the password. At login, load that record and check the
+//! submitted password with [`PwHash::verify`].
 //!
-//! Argon2 is a memory-hard password hashing function. Its work and memory
-//! settings make each password guess more expensive, which slows offline
-//! guessing if a password database is stolen. These settings do not compensate
-//! for weak passwords, so applications should still encourage long, unique
-//! passwords.
+//! The default is Argon2id. Its time and memory costs slow down offline
+//! guessing if a password database is stolen, but do not make up for weak
+//! passwords. Start with [`Config::interactive`] for logins and measure the
+//! time and memory costs on your deployment.
 //!
-//! You should use [`PwHash`] when you want to:
-//!
-//! * authenticate with passwords, and store their salted hashes in a database
-//! * derive secret keys based on passphrases
-//!
-//! Use a general-purpose hash such as [`crate::generichash`] or
-//! [`crate::sha256`] for arbitrary data. Password hashing is deliberately much
-//! more expensive.
+//! [`PwHash`] can also derive keys from passphrases. Use a fast hash such as
+//! [`crate::generichash`] or [`crate::sha256`] for data fingerprints, not for
+//! password storage.
 //!
 //! If the `serde` feature is enabled, the
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
 //! [`serde::Serialize`](https://docs.rs/serde/latest/serde/trait.Serialize.html) traits will be
 //! implemented for [`PwHash`].
 //!
-//! ## Rustaceous API example
+//! ## Storing and verifying passwords
+//!
+//! With the `base64` feature, encode the hash, salt, and settings as one
+//! string to store in your database. The default hash length is compatible
+//! with libsodium's `crypto_pwhash_str*` format.
 //!
 //! ```
-//! use dryoc::pwhash::*;
+//! # #[cfg(feature = "base64")]
+//! # {
+//! use dryoc::Error;
+//! use dryoc::pwhash::{Config, VecPwHash};
 //!
-//! // A strong passphrase
-//! let password = b"But, for my own part, it was Greek to me.";
+//! fn hash_for_storage(password: &[u8]) -> Result<String, Error> {
+//!     VecPwHash::hash(password, Config::interactive())?.to_encoded_string()
+//! }
 //!
-//! // Hash the password, generating a random salt
-//! let pwhash = VecPwHash::hash(password, Config::interactive()).expect("unable to hash");
-//!
-//! pwhash.verify(password).expect("verification failed");
-//! pwhash
-//!     .verify(b"invalid password")
-//!     .expect_err("verification should have failed");
+//! fn verify_password(stored_hash: &str, candidate: &[u8]) -> Result<(), Error> {
+//!     VecPwHash::from_string(stored_hash)?.verify(candidate)
+//! }
+//! # let stored_hash = hash_for_storage(b"example password").expect("hash failed");
+//! # verify_password(&stored_hash, b"example password").expect("verification failed");
+//! # verify_password(&stored_hash, b"wrong password").expect_err("verification should have failed");
+//! # }
 //! ```
 //!
 //! ## Using a custom config, or your own salt
@@ -50,7 +54,7 @@
 //! salt.resize(dryoc::constants::CRYPTO_PWHASH_SALTBYTES, 0);
 //! dryoc::rng::copy_randombytes(&mut salt);
 //!
-//! // A strong passphrase
+//! // Example only: use a strong, unique passphrase in your application.
 //! let password = b"What's in a name? That which we call a rose\n
 //!                  By any other word would smell as sweet...";
 //!
@@ -84,19 +88,14 @@
 //! salt.resize(dryoc::constants::CRYPTO_PWHASH_SALTBYTES, 0);
 //! dryoc::rng::copy_randombytes(&mut salt);
 //!
-//! // Use a strong passphrase
+//! // Example only: use a strong, unique passphrase in your application.
 //! let password = b"Is this a dagger which I see before me, the handle toward my hand?";
 //!
 //! let keypair: StackKeyPair = PwHash::derive_keypair(password, salt, Config::interactive())
 //!     .expect("couldn't derive keypair");
 //!
-//! // now you can use `keypair` with DryocBox
+//! // Store the salt and settings if you need to derive the same keypair again.
 //! ```
-//!
-//! ## String-based encoding
-//!
-//! See [`PwHash::to_encoded_string()`] for an example of using the string-based
-//! encoding API, compatible with `crypto_pwhash_str*` functions.
 //!
 //! ## Additional resources
 //!

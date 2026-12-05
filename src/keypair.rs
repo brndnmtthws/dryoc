@@ -1,8 +1,22 @@
-//! # Public/secret keypair tools
+//! # X25519 key pairs
 //!
-//! Provides an implementation for handling public/private keypairs based on
-//! libsodium's crypto_box, which uses X25519.
+//! Use [`StackKeyPair::generate`] to create a random key pair for
+//! [`DryocBox`](crate::dryocbox::DryocBox) or libsodium-compatible
+//! [client/server key exchange](crate::kx). Share the public key and keep the
+//! secret key private. Obtain the other party's public key through a trusted
+//! channel: checking the key's validity does not verify who owns it.
+//!
+//! [`KeyPair::from_seed`] recreates a key pair from a randomly generated
+//! secret seed, not a password. For signing or post-quantum sealed
+//! boxes, generate keys with the [signature API](crate::sign) or
+//! [sealed box API](crate::dryocsealedbox) instead.
 #![doc = ""]
+#![cfg_attr(
+    feature = "alloc",
+    doc = "If you need to derive a box key pair from a passphrase, use \
+           [`PwHash::derive_keypair`](crate::pwhash::PwHash::derive_keypair). Anyone with the \
+           public key can still try guesses offline, so use a strong passphrase.\n"
+)]
 #![cfg_attr(
     feature = "protected",
     doc = "With the `protected` feature, [`KeyPair`] also provides locked-memory constructors \

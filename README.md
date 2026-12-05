@@ -6,14 +6,15 @@
 
 ![Granny says no](dryoc.png)
 
-## Choose an API
+## Which API should I use?
 
-| If you need to… | Start here |
-| --- | --- |
-| Encrypt with a shared key | Use [`DryocAeadEnvelope`](src/dryocaead.rs) for XChaCha20-Poly1305 with a generated nonce. Use [`DryocSecretBox`](src/dryocsecretbox.rs) when you need the libsodium secret-box format. |
-| Encrypt to a recipient's public key | Use [`DryocSealedBox`](src/dryocsealedbox.rs) when both ends can use dryoc's X-Wing HPKE profile. It does not authenticate the sender and is not compatible with libsodium sealed boxes. |
-| Add post-quantum signatures | Use the [ML-DSA parameter set](src/sign.rs) your protocol requires. If you need a hash-based alternative, consider [SLH-DSA-SHAKE-128s](src/slh_dsa/mod.rs): larger signatures, slower signing. Both are [available in Python](python/README.md#post-quantum-signatures). |
-| Upgrade TLS or another established protocol | Follow that protocol's migration path. Don't build a handshake out of dryoc primitives. |
+**We already share a secret key.** Use [`DryocAeadEnvelope`](https://docs.rs/dryoc/latest/dryoc/dryocaead/) to encrypt a message. Anyone with the same key can open it or send a message of their own. If the recipient expects libsodium’s `secretbox` format, use [`DryocSecretBox`](https://docs.rs/dryoc/latest/dryoc/dryocsecretbox/) instead.
+
+**I want to send someone a private message using their public key.** Use [`DryocSealedBox`](https://docs.rs/dryoc/latest/dryoc/dryocsealedbox/) with a trusted copy of the recipient’s [X-Wing public key](https://docs.rs/dryoc/latest/dryoc/kem/xwing/type.PublicKey.html). Only the matching secret key can open the message. Anyone with the public key can send one, so the box doesn’t tell the recipient who sent it. This is dryoc’s *post-quantum* option: it’s designed to resist attacks by future quantum computers. If the recipient expects a libsodium sealed box, use [`DryocBox::seal`](https://docs.rs/dryoc/latest/dryoc/dryocbox/struct.DryocBox.html#method.seal) instead. That format doesn’t offer post-quantum protection.
+
+**I want people to be able to verify a file I publish.** Sign it. Someone with a trusted copy of your public key can check that the file was signed with your key and hasn’t changed since. Use [Ed25519](https://docs.rs/dryoc/latest/dryoc/sign/struct.SigningKeyPair.html) for libsodium compatibility. If your protocol calls for post-quantum signatures, use the format it specifies; see the options for [Rust](https://docs.rs/dryoc/latest/dryoc/sign/) and [Python](python/README.md#post-quantum-signatures).
+
+**I want post-quantum protection for HTTPS.** Follow your TLS provider’s upgrade guidance rather than building your own way for clients and servers to exchange keys. For other established protocols, follow their own upgrade guidance.
 
 See the [post-quantum migration guide](POST_QUANTUM.md), [API documentation](https://docs.rs/dryoc), and [libsodium compatibility notes](COMPATIBILITY.md).
 
@@ -36,17 +37,18 @@ Upgrading from dryoc 1.x? See [UPGRADING.md](UPGRADING.md). For Python (`pip ins
 use dryoc::dryocaead::{DryocAeadEnvelope, Key};
 use dryoc::types::NewByteArray;
 
-let key = Key::generate();
-let message = b"Hello, world!";
+fn main() -> Result<(), dryoc::Error> {
+    let key = Key::generate(); // Use a random key, not a password.
+    let message = b"Hello, world!";
 
-// The envelope generates and stores a fresh nonce.
-let envelope =
-    DryocAeadEnvelope::seal_to_vecbox(message, None, &key).expect("seal failed");
-let decrypted = envelope.open_to_vec(None, &key).expect("open failed");
-assert_eq!(message, decrypted.as_slice());
+    let envelope = DryocAeadEnvelope::seal_to_vecbox(message, None, &key)?;
+    let decrypted = envelope.open_to_vec(None, &key)?;
+    assert_eq!(message, decrypted.as_slice());
+    Ok(())
+}
 ```
 
-Pass `Some(aad)` instead of `None` to authenticate unencrypted metadata alongside the ciphertext.
+Pass `None` if you only need to protect the message. To tie the message to a record, pass `Some(record_id)` instead. You must supply the same ID to open the envelope. The envelope does not store or encrypt the ID.
 
 ---
 
@@ -102,7 +104,7 @@ Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 
 ## Security, Compliance & Unsafe Code
 
-`dryoc` has **not** undergone a third-party security audit. Implementing standard algorithms (such as FIPS 203, FIPS 204, or FIPS 205) does not provide FIPS module validation or CNSA product compliance.
+dryoc has **not** had an independent security audit. Using standard algorithms does not, by itself, make a product FIPS validated or CNSA compliant.
 
 `dryoc` minimizes `unsafe` code: most of it is in OS protected-memory calls, zeroization, and vectorized SIMD/assembly kernels, plus a few small helpers. Every non-test use is documented in the [unsafe code inventory](https://docs.rs/dryoc/latest/dryoc/unsafe_code/index.html).
 

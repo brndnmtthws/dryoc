@@ -1,63 +1,48 @@
 //! # HKDF key derivation
 //!
-//! [`HkdfSha256`] and [`HkdfSha512`] provide Rustaceous wrappers around
-//! libsodium's HKDF-SHA-256 and HKDF-SHA-512 functions.
+//! Use HKDF to turn existing secret material, such as the output of a key
+//! exchange, into keys for specific purposes. Extract once with the secret
+//! and an optional salt, then expand with a different public context label
+//! for each purpose. Keep the input secret and the extracted pseudorandom
+//! key (PRK) private.
 //!
-//! HKDF turns input keying material into one or more independent keys. It has
-//! two steps:
+//! Match your protocol's hash, salt, context bytes and output lengths.
+//! [`HkdfSha256`] and [`HkdfSha512`] are compatible with libsodium's HKDF
+//! functions. If you need to derive keys from a password, use a password hash
+//! such as Argon2id instead; HKDF does not slow down password guessing.
 //!
-//! * extract: mix the input keying material with an optional salt to produce a
-//!   pseudorandom key (PRK)
-//! * expand: derive output bytes from that PRK and a context string
-//!
-//! Use HKDF when you already have keying material, such as a shared secret from
-//! key exchange, and need separate keys for different purposes. The context is
-//! public domain-separation data; changing it changes the derived output.
-//!
-//! # Rustaceous API example
+//! ## Derive keys for two directions
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::hkdf::{HkdfSha256, HkdfSha256Prk};
+//! use dryoc::hkdf::HkdfSha256;
+//! use dryoc::types::{NewByteArray, StackByteArray};
 //!
-//! let hkdf: HkdfSha256 =
-//!     HkdfSha256::extract(Some(b"Act IV salt"), b"Now is the winter of our discontent");
-//! let output: Vec<u8> = hkdf
-//!     .expand_to_vec(b"session key", 42)
-//!     .expect("expand failed");
-//! assert_eq!(output.len(), 42);
-//! # }
+//! // A random value stands in for the secret from a key exchange.
+//! let shared_secret = StackByteArray::<32>::generate();
+//! let hkdf = HkdfSha256::extract(None, &shared_secret);
+//! let client_to_server: StackByteArray<32> = hkdf
+//!     .expand(b"example/v1/client-to-server")
+//!     .expect("derive client-to-server key");
+//! let server_to_client: StackByteArray<32> = hkdf
+//!     .expand(b"example/v1/server-to-client")
+//!     .expect("derive server-to-client key");
+//! assert_ne!(client_to_server, server_to_client);
 //! ```
 //!
-//! # One-shot extract and expand
+//! ## Derive one key in a single call
 //!
 //! ```
 //! # #[cfg(feature = "alloc")]
 //! # {
 //! use dryoc::hkdf::HkdfSha512;
+//! use dryoc::types::{NewByteArray, StackByteArray};
 //!
-//! let output = HkdfSha512::extract_and_expand_to_vec(
-//!     Some(b"optional deployment salt"),
-//!     b"Our remedies oft in ourselves do lie",
-//!     b"application secret",
-//!     64,
-//! )
-//! .expect("expand failed");
+//! let secret = StackByteArray::<32>::generate();
+//! let output =
+//!     HkdfSha512::extract_and_expand_to_vec(None, &secret, b"example/v1/application key", 64)
+//!         .expect("expand failed");
 //! assert_eq!(output.len(), 64);
 //! # }
-//! ```
-//!
-//! # Reusing an extracted PRK
-//!
-//! ```
-//! use dryoc::hkdf::{HkdfSha256, HkdfSha256Prk};
-//!
-//! let hkdf = HkdfSha256::extract(Some(b"deployment salt"), b"We know what we are");
-//! let encryption_key: HkdfSha256Prk = hkdf.expand(b"encryption key").expect("expand failed");
-//! let authentication_key: HkdfSha256Prk =
-//!     hkdf.expand(b"authentication key").expect("expand failed");
-//! assert_ne!(encryption_key, authentication_key);
 //! ```
 //!
 //! The concrete expanders are type aliases over [`Hkdf`] and can also be used

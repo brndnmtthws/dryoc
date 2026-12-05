@@ -8,16 +8,11 @@
 //! the message was produced by someone who knew the key and that the message
 //! was not changed. HMAC does not encrypt the message.
 //!
-//! Use these types when:
-//!
-//! * you need one of libsodium's direct `crypto_auth_hmacsha*` variants
-//! * two parties already share the same secret key
-//! * the message can be public, but tampering must be detected
-//!
-//! [`HmacSha512256`] matches libsodium's default
-//! [`crypto_auth`](crate::classic::crypto_auth)
-//! construction. [`HmacSha256`] and [`HmacSha512`] are available for protocol
-//! compatibility when those exact algorithms are required.
+//! For general shared-key authentication, use [`Auth`](crate::auth::Auth).
+//! It uses the same construction as [`HmacSha512256`] and libsodium's
+//! [`crypto_auth`](crate::classic::crypto_auth). Use the variants here when a
+//! protocol specifies the exact HMAC algorithm or libsodium's direct
+//! `crypto_auth_hmacsha*` functions.
 //!
 //! # Rustaceous API example
 //!

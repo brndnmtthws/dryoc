@@ -1,27 +1,94 @@
 //! # Public-key authenticated encryption
 //!
-//! [`DryocBox`] provides libsodium-compatible public-key authenticated
-//! encryption, also known as a _box_. It uses X25519 to establish a shared
-//! key, XSalsa20 to encrypt the message, and Poly1305 to detect tampering.
+//! Use [`DryocBox`] to exchange private messages in libsodium's `crypto_box`
+//! format. Each party keeps its secret key private and needs a trusted copy
+//! of the other party's public key. The recipient can check that a message
+//! came from the sender, but can't prove that to anyone else: the recipient
+//! can also make a valid box that looks as if the sender made it.
 //!
-//! Use a [`DryocBox`] when a sender and recipient have each other's public keys
-//! and need to exchange encrypted messages. The recipient can verify that a
-//! message was created with the sender's secret key. A box is not a public
-//! signature: the recipient can also create messages that appear to come from
-//! the sender.
+//! If you only have the recipient's public key, use a sealed box. Anyone
+//! with that public key can make one, so opening it does not identify the
+//! sender. Use [`DryocBox::seal`] for libsodium compatibility or
+//! [`DryocSealedBox`](crate::dryocsealedbox::DryocSealedBox) if you control
+//! both ends and want post-quantum protection.
 //!
-//! [`DryocBox::seal`] provides anonymous encryption instead. It creates a new
-//! temporary keypair for each message and stores the temporary public key with
-//! the ciphertext. A sealed box proves that the ciphertext was not changed,
-//! but it does not identify the sender. For sealed boxes that stay
-//! confidential against future quantum computers, use
-//! [`DryocSealedBox`](crate::dryocsealedbox::DryocSealedBox), which has the
-//! same `seal`/`open` methods.
+//! ## Encrypt between two parties
 //!
-//! Nonces are public, but a nonce must never repeat for the same sender and
-//! recipient keypair. The two parties share one nonce space unless they use
-//! separate keys for each direction. Callers of [`DryocBox::encrypt`] must
-//! enforce this rule. [`DryocBox::seal`] handles nonce generation internally.
+//! With [`DryocBox::encrypt`], never reuse a nonce with the same pair of keys,
+//! even for messages sent in opposite directions. The box bytes contain only
+//! `tag || ciphertext`. Send or store the public nonce alongside them.
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocbox::{DryocBox, Nonce, StackKeyPair, VecBox};
+//! use dryoc::types::NewByteArray;
+//!
+//! // Each party generates its own key pair and shares only its public key.
+//! let sender_keypair = StackKeyPair::generate();
+//! let recipient_keypair = StackKeyPair::generate();
+//!
+//! let nonce = Nonce::generate(); // A random 24-byte nonce.
+//!
+//! let message = b"A message to encrypt";
+//!
+//! let boxed = DryocBox::encrypt_to_vecbox(
+//!     message,
+//!     &nonce,
+//!     &recipient_keypair.public_key,
+//!     &sender_keypair.secret_key,
+//! )
+//! .expect("unable to encrypt");
+//!
+//! // Send or store the public nonce alongside the box bytes.
+//! let packet = (nonce, boxed.to_vec());
+//!
+//! let (nonce, bytes) = packet;
+//! let received = VecBox::from_bytes(&bytes).expect("invalid box");
+//!
+//! // Decrypt with the recipient's secret key and the sender's public key.
+//! let decrypted = received
+//!     .decrypt_to_vec(
+//!         &nonce,
+//!         &sender_keypair.public_key,
+//!         &recipient_keypair.secret_key,
+//!     )
+//!     .expect("unable to decrypt");
+//!
+//! assert_eq!(message, decrypted.as_slice());
+//! # }
+//! ```
+//!
+//! ## Send a libsodium sealed box
+//!
+//! Obtain a trusted copy of the recipient's public key before sealing.
+//! [`DryocBox::seal`] creates a temporary key pair for each message, stores
+//! the temporary public key in the box, and handles the nonce for you.
+//!
+//! ```
+//! # #[cfg(feature = "alloc")]
+//! # {
+//! use dryoc::dryocbox::{DryocBox, StackKeyPair, VecBox};
+//!
+//! let recipient_keypair = StackKeyPair::generate();
+//! let message = b"A message to encrypt";
+//!
+//! let sealed =
+//!     DryocBox::seal_to_vecbox(message, &recipient_keypair.public_key).expect("unable to seal");
+//! let bytes = sealed.to_vec();
+//! let received = VecBox::from_sealed_bytes(&bytes).expect("invalid sealed box");
+//! let decrypted = received
+//!     .open_to_vec(&recipient_keypair)
+//!     .expect("unable to open");
+//!
+//! assert_eq!(message, decrypted.as_slice());
+//! # }
+//! ```
+//!
+//! ## Format and serialization
+//!
+//! Both forms use X25519 and XSalsa20-Poly1305. Neither provides post-quantum
+//! protection.
 //!
 //! With the `serde` feature,
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
@@ -35,77 +102,12 @@
            are implemented for [`VecBox`]."
 )]
 //!
-//! ## Rustaceous API example
-//!
-//! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::dryocbox::*;
-//! use dryoc::types::*;
-//!
-//! // In a real exchange, each party keeps its secret key private and shares
-//! // only its public key.
-//! let sender_keypair = StackKeyPair::generate();
-//! let recipient_keypair = StackKeyPair::generate();
-//!
-//! // Generate a random nonce. At 24 bytes, the chance of a random nonce
-//! // repeating is negligible.
-//! let nonce = Nonce::generate();
-//!
-//! let message = b"All that glitters is not gold";
-//!
-//! // Encrypt the message into a Vec<u8>-based box.
-//! let dryocbox = DryocBox::encrypt_to_vecbox(
-//!     message,
-//!     &nonce,
-//!     &recipient_keypair.public_key,
-//!     &sender_keypair.secret_key,
-//! )
-//! .expect("unable to encrypt");
-//!
-//! // Serialize the box in libsodium's wire format, then read it back.
-//! let sodium_box = dryocbox.to_vec();
-//! let dryocbox = DryocBox::from_bytes(&sodium_box).expect("failed to read box");
-//!
-//! // Decrypt with the recipient's secret key and the sender's public key.
-//! let decrypted = dryocbox
-//!     .decrypt_to_vec(
-//!         &nonce,
-//!         &sender_keypair.public_key,
-//!         &recipient_keypair.secret_key,
-//!     )
-//!     .expect("unable to decrypt");
-//!
-//! assert_eq!(message, decrypted.as_slice());
-//! # }
-//! ```
-//!
-//! ## Sealed box example
-//!
-//! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use dryoc::dryocbox::*;
-//!
-//! let recipient_keypair = StackKeyPair::generate();
-//! let message = b"Now is the winter of our discontent.";
-//!
-//! let dryocbox = DryocBox::seal_to_vecbox(message, &recipient_keypair.public_key.clone())
-//!     .expect("unable to seal");
-//!
-//! let decrypted = dryocbox
-//!     .open_to_vec(&recipient_keypair)
-//!     .expect("unable to open");
-//!
-//! assert_eq!(message, decrypted.as_slice());
-//! # }
-//! ```
-//!
 //! ## Additional resources
 //!
 //! * See the [libsodium documentation](https://doc.libsodium.org/public-key_cryptography/authenticated_encryption)
 //!   for more about authenticated public-key encryption
-//! * For shared-key encryption, see [`DryocSecretBox`](crate::dryocsecretbox)
+//! * For shared-key encryption, see
+//!   [`DryocAeadEnvelope`](crate::dryocaead::DryocAeadEnvelope)
 //! * For encrypted message streams, see [`DryocStream`](crate::dryocstream)
 #![cfg_attr(
     feature = "protected",

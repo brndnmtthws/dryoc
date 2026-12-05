@@ -1,27 +1,20 @@
 //! # Generic hashing
 //!
-//! [`GenericHash`] implements libsodium's generic hashing with BLAKE2b. Without
-//! a key, it produces a general-purpose cryptographic hash. With a secret key,
-//! it acts as a message authentication code (MAC) or pseudorandom function
-//! (PRF). Keyed BLAKE2b is not HMAC.
+//! Use [`DefaultGenericHash`] to fingerprint data with BLAKE2b, compatible
+//! with libsodium's `crypto_generichash`. An unkeyed hash can check data
+//! against a trusted digest, but does not authenticate a message on its own.
+//!
+//! With a secret key, [`GenericHash`] can act as a message authentication
+//! code (MAC) or pseudorandom function (PRF). Keyed BLAKE2b is not HMAC; if
+//! your protocol specifies HMAC, use [`crate::hmac`].
 //!
 //! # Rustaceous API example, single-part interface
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
-//! use base64::Engine as _;
-//! use base64::engine::general_purpose;
-//! use dryoc::generichash::{DefaultGenericHash, Key};
+//! use dryoc::generichash::{DefaultGenericHash, Hash, Key};
 //!
-//! // The key type must be specified because `None` does not identify it.
-//! let hash = DefaultGenericHash::hash_to_vec::<_, Key>(b"hello", None).expect("hash failed");
-//!
-//! assert_eq!(
-//!     general_purpose::STANDARD.encode(&hash),
-//!     "Mk3PAn3UowqTLEQfNlol6GsXPe+kuOWJSCU0cbgbcs8="
-//! );
-//! # }
+//! let digest: Hash =
+//!     DefaultGenericHash::hash(b"file contents", None::<&Key>).expect("hash failed");
 //! ```
 //!
 //! # Rustaceous API example, incremental interface

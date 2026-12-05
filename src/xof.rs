@@ -1,42 +1,38 @@
 //! # Extendable-output functions
 //!
-//! An extendable-output function (XOF) hashes input of any length into
-//! output of any length. It can serve as a hash with a chosen output size, a
-//! key-derivation step that turns one secret into several keys, or a
-//! deterministic generator that expands a seed.
+//! Use an extendable-output function (XOF) when a protocol needs a digest of
+//! a chosen length or a deterministic stream of bytes. An XOF does not add
+//! randomness or authenticate a message. For key derivation, use
+//! [`crate::hkdf`] unless your protocol specifies an XOF-based construction.
 //!
-//! [`Shake128`] and [`Shake256`] are the SHAKE functions from FIPS 202.
-//! [`TurboShake128`] and [`TurboShake256`] (RFC 9861) run the same sponge
-//! with 12 Keccak rounds instead of 24, so they are about twice as fast with
-//! the same security claims. The 128 and 256 suffixes give the security
-//! level in bits.
+//! [`Shake128`] and [`Shake256`] implement SHAKE (FIPS 202). [`TurboShake128`]
+//! and [`TurboShake256`] implement TurboSHAKE (RFC 9861), which uses fewer
+//! Keccak rounds for speed and produces different output. The suffix denotes
+//! the intended security strength in bits; short outputs can offer less.
 //!
-//! Absorb input with `update`, then call `finalize` to get a reader. Each
-//! `squeeze` call continues the same output stream, so squeezing 32 bytes
-//! twice gives the same bytes as squeezing 64 once. `with_domain` selects a
-//! custom domain byte in `0x01..=0x7f`; different domains give unrelated
-//! outputs for the same input.
-//!
-//! An XOF is not a MAC. Output is only secret if the input is.
+//! Feed the input to `update`, then call `finalize` to get a reader. Each call
+//! to `squeeze` continues the same stream: two reads of 32 bytes produce the
+//! same bytes as one read of 64. Keep the standard domain unless your protocol
+//! specifies a custom domain byte (`0x01..=0x7f`) for `with_domain`.
 //!
 //! ## Example
 //!
 //! ```
-//! # #[cfg(feature = "alloc")]
-//! # {
 //! use dryoc::xof::TurboShake128;
 //!
 //! let mut xof = TurboShake128::new();
-//! xof.update(b"input keying material");
+//! xof.update(b"file contents");
 //! let mut reader = xof.finalize();
-//! let encryption_key = reader.squeeze_to_vec(32);
-//! let mac_key = reader.squeeze_to_vec(32);
-//! assert_ne!(encryption_key, mac_key);
 //!
-//! // One-shot output of any length.
-//! let digest = dryoc::xof::Shake256::compute_to_vec(b"hello", 64);
-//! assert_eq!(digest.len(), 64);
-//! # }
+//! let mut output = [0u8; 64];
+//! let (first, next) = output.split_at_mut(32);
+//! reader.squeeze(first);
+//! reader.squeeze(next);
+//!
+//! // Fill a buffer in one call to get the same bytes.
+//! let mut one_shot = [0u8; 64];
+//! TurboShake128::compute_into_bytes(&mut one_shot, b"file contents");
+//! assert_eq!(output, one_shot);
 //! ```
 
 #[cfg(feature = "alloc")]
