@@ -72,6 +72,8 @@ in v2. The cutoff takes effect **when a client installs v2**. TUF enforces the
 roles and versions each client trusts. It does not impose a global cutoff date
 or prevent an authorized publisher from approving old artifact bytes under
 fresh metadata. Protect the client's persisted trust state against rollback.
+Ship v2 as the trust anchor in new installations and factory-reset images.
+A client that starts from v1 still relies on the old Ed25519 root key.
 See the [TUF update procedure](https://theupdateframework.github.io/specification/latest/#detailed-client-workflow).
 
 The initial client already implements ML-DSA verification even though its trust

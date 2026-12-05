@@ -139,19 +139,24 @@ class Rotation(unittest.TestCase):
         with self.assertRaises(exceptions.UnsignedMetadataError):
             self.fetch_release()
 
+    def assert_root_rejected(self, candidate):
+        root_file = Path(self.cache, "root.json")
+        trusted = root_file.read_bytes()
+        self.repo.files["2.root.json"] = candidate
+        with self.assertRaises(exceptions.UnsignedMetadataError):
+            self.fetch_release()
+        # Timestamp verification can raise the same error after installing a root.
+        self.assertEqual(root_file.read_bytes(), trusted)
+
     def test_transition_requires_both_root_roles(self):
         for signer in (self.old["root"], self.new["root"]):
             with self.subTest(scheme=public_key(signer).scheme):
-                self.repo.files["2.root.json"] = signed(self.v2, signer)
-                with self.assertRaises(exceptions.UnsignedMetadataError):
-                    self.fetch_release()
+                self.assert_root_rejected(signed(self.v2, signer))
 
     def test_substituted_targets_key(self):
         approved = Metadata.from_bytes(signed(self.v2, self.old["root"], self.new["root"]))
         substitute = root(2, self.expires, self.new | {"targets": mldsa65.SigningKey.generate()})
-        self.repo.files["2.root.json"] = Metadata(substitute, approved.signatures).to_bytes()
-        with self.assertRaises(exceptions.UnsignedMetadataError):
-            self.fetch_release()
+        self.assert_root_rejected(Metadata(substitute, approved.signatures).to_bytes())
 
     def test_tampered_artifact(self):
         self.rotate()
