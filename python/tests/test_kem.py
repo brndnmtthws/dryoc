@@ -4,7 +4,7 @@ and the X-Wing sealed box."""
 import pytest
 from conftest import flip, load_vectors
 
-from dryoc import CryptoError, DryocError, InvalidInputError
+from dryoc import CryptoError, DryocError, InvalidInputError, box
 from dryoc.kem import mlkem768, xwing
 from dryoc.sealedbox import SealedBox
 
@@ -95,6 +95,15 @@ def test_xwing_sealed_box() -> None:
         SealedBox(xwing.KeyPair.generate()).decrypt(sealed)
     with pytest.raises(InvalidInputError):
         SealedBox(recipient).decrypt(sealed[: SealedBox.OVERHEAD - 1])
+    # A low-order ephemeral X25519 key is a malformed encapsulation.
+    start = mlkem768.PublicKey.CIPHERTEXT_SIZE
+    end = xwing.PublicKey.CIPHERTEXT_SIZE
+    with pytest.raises(InvalidInputError):
+        SealedBox(recipient).decrypt(sealed[:start] + bytes(end - start) + sealed[end:])
+    with pytest.raises(TypeError):
+        SealedBox(box.KeyPair.generate())  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError):
+        box.SealedBox(recipient)  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="cannot decrypt"):
         SealedBox(recipient.public_key).decrypt(sealed)
     with pytest.raises(TypeError):

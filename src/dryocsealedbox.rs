@@ -15,7 +15,10 @@
 //! takes two changes: generate the recipient's key pair with [`KeyPair`] from
 //! this module, and use [`DryocSealedBox`] in place of
 //! [`DryocBox`](crate::dryocbox::DryocBox). The method names are the same;
-//! overhead is 1,136 bytes instead of 48.
+//! overhead is 1,136 bytes instead of 48. Generate a fresh X-Wing seed and
+//! distribute its public key through a trusted channel. Keep the classical
+//! key under a separate ID to read legacy records. Store the format version
+//! and key ID with each record and enforce the expected profile when reading.
 //!
 //! ## Format
 //!
@@ -43,7 +46,10 @@
 //! This byte format, written by [`DryocSealedBox::to_bytes`] (and `to_vec`)
 //! and read by [`DryocSealedBox::from_bytes`], is stable for the 2.x series. A
 //! different ciphersuite or profile would be a new type, so existing boxes stay
-//! readable.
+//! readable. Use [`open_from_bytes`] to open received wire bytes without
+//! copying the ciphertext. Bound the record length before reading it into
+//! memory. For example, a protocol allowing 1 MiB of plaintext can cap each
+//! wire record at 1 MiB + [`SEALBYTES`].
 //!
 //! With the `serde` feature,
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and
@@ -77,11 +83,7 @@
 //!
 //! // Serialize, send, and read the box back.
 //! let bytes = sealed.to_vec();
-//! let sealed = VecBox::from_bytes(&bytes).expect("unable to read box");
-//!
-//! let decrypted = sealed
-//!     .open_to_vec(&recipient_keypair)
-//!     .expect("unable to open");
+//! let decrypted: Vec<u8> = open_from_bytes(&bytes, &recipient_keypair).expect("unable to open");
 //! assert_eq!(message, decrypted.as_slice());
 //! # }
 //! ```
@@ -94,13 +96,13 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::classic::crypto_aead_chacha20poly1305_ietf::{
-    crypto_aead_chacha20poly1305_ietf_decrypt_detached,
-    crypto_aead_chacha20poly1305_ietf_encrypt_detached,
+    authenticated_stream, crypto_aead_chacha20poly1305_ietf_encrypt_detached,
 };
 use crate::classic::crypto_kdf::{crypto_kdf_hkdf_sha256_expand, hkdf_sha256_extract_parts};
 use crate::classic::crypto_kem_xwing;
 use crate::constants::{
     CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES, CRYPTO_AEAD_CHACHA20POLY1305_IETF_KEYBYTES,
+    CRYPTO_AEAD_CHACHA20POLY1305_IETF_MESSAGEBYTES_MAX,
     CRYPTO_AEAD_CHACHA20POLY1305_IETF_NPUBBYTES, CRYPTO_KDF_HKDF_SHA256_KEYBYTES,
     CRYPTO_KEM_XWING_CIPHERTEXTBYTES, CRYPTO_KEM_XWING_ENCSEEDBYTES,
     CRYPTO_KEM_XWING_PUBLICKEYBYTES, CRYPTO_KEM_XWING_SECRETKEYBYTES,
@@ -131,8 +133,8 @@ pub mod protected {
     //! # Protected memory type aliases for [`DryocSealedBox`]
     //!
     //! ```
-    //! use dryoc::dryocsealedbox::DryocSealedBox;
     //! use dryoc::dryocsealedbox::protected::*;
+    //! use dryoc::dryocsealedbox::{DryocSealedBox, open_from_bytes};
     //!
     //! let recipient_keypair = LockedROKeyPair::generate_readonly_locked_keypair().expect("keypair");
     //! let message = HeapBytes::from_slice_into_readonly_locked(b"Secret message").expect("message");
@@ -141,6 +143,9 @@ pub mod protected {
     //!     DryocSealedBox::seal(&message, &recipient_keypair.public_key).expect("seal");
     //! let decrypted: LockedBytes = sealed.open(&recipient_keypair).expect("open");
     //! assert_eq!(message.as_slice(), decrypted.as_slice());
+    //! let opened: LockedBytes =
+    //!     open_from_bytes(&sealed.to_vec(), &recipient_keypair).expect("open wire");
+    //! assert_eq!(message.as_slice(), opened.as_slice());
     //! ```
     use super::DryocSealedBox;
     use crate::constants::{
@@ -300,6 +305,9 @@ impl<
         message: &Message,
         recipient_public_key: &RecipientPublicKey,
     ) -> Result<Self, Error> {
+        // Reject oversized input before drawing randomness, allocating, or
+        // encapsulating.
+        check_message_length(message.as_slice().len())?;
         let mut seed = Zeroizing::new([0u8; CRYPTO_KEM_XWING_ENCSEEDBYTES]);
         copy_randombytes(seed.as_mut_slice());
         let mut sealed = Self {
@@ -336,20 +344,23 @@ impl<
 > DryocSealedBox<EncapsulatedKey, Mac, Data>
 {
     /// Reads a sealed box from its wire format: the X-Wing ciphertext, the
-    /// encrypted message, then the tag.
+    /// encrypted message, then the tag. A `Vec`-backed box copies the
+    /// ciphertext. Use [`open_from_bytes`] to decrypt directly from the wire.
     ///
     /// # Errors
     ///
-    /// Returns an error if `bytes` is shorter than [`SEALBYTES`] or a field
-    /// cannot be converted to its target type.
+    /// Returns an error in any of these cases:
+    ///
+    /// - `bytes` is shorter than [`SEALBYTES`].
+    /// - The message exceeds the AEAD limit.
+    /// - A field cannot be converted to its target type.
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, Error> {
-        validate_length!(min SEALBYTES, bytes.len(), ErrorContext::SealedBox);
-        let (enc, rest) = bytes.split_at(CRYPTO_KEM_XWING_CIPHERTEXTBYTES);
-        let (data, tag) = rest.split_at(rest.len() - CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES);
+        let WireParts { enc, data, tag } = WireParts::parse(bytes)?;
+        check_message_length(data.len())?;
         Ok(Self {
-            enc: EncapsulatedKey::try_from(enc)
+            enc: EncapsulatedKey::try_from(enc.as_slice())
                 .map_err(|_| Error::invalid_encoding(ErrorContext::Ciphertext))?,
-            tag: Mac::try_from(tag)
+            tag: Mac::try_from(tag.as_slice())
                 .map_err(|_| Error::invalid_encoding(ErrorContext::AuthenticationTag))?,
             data: Data::from(data),
         })
@@ -423,9 +434,7 @@ impl<
     /// # Panics
     ///
     /// Panics if `Output` is locked memory and creating or locking it fails.
-    /// Creating the output and sizing it from the ciphertext length happen
-    /// before the tag is checked, so this can happen even when authentication
-    /// would fail.
+    /// The output is created only after authentication succeeds.
     pub fn open<
         Output: ResizableBytes + NewBytes + Zeroize,
         RecipientPublicKey: ByteArray<CRYPTO_KEM_XWING_PUBLICKEYBYTES> + Zeroize,
@@ -434,25 +443,76 @@ impl<
         &self,
         recipient_keypair: &KeyPair<RecipientPublicKey, RecipientSecretKey>,
     ) -> Result<Output, Error> {
+        WireParts {
+            enc: self.enc.as_array(),
+            data: self.data.as_slice(),
+            tag: self.tag.as_array(),
+        }
+        .open(recipient_keypair.secret_key.as_array())
+    }
+}
+
+fn check_message_length(len: usize) -> Result<(), Error> {
+    validate_length!(max CRYPTO_AEAD_CHACHA20POLY1305_IETF_MESSAGEBYTES_MAX, len, ErrorContext::Message);
+    Ok(())
+}
+
+struct WireParts<'a> {
+    enc: &'a crypto_kem_xwing::Ciphertext,
+    data: &'a [u8],
+    tag: &'a [u8; CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES],
+}
+
+impl<'a> WireParts<'a> {
+    fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        validate_length!(min SEALBYTES, bytes.len(), ErrorContext::SealedBox);
+        let (enc, rest) = bytes
+            .split_first_chunk()
+            .expect("checked encapsulation length");
+        let (data, tag) = rest.split_last_chunk().expect("checked tag length");
+        Ok(Self { enc, data, tag })
+    }
+
+    fn open<Output: ResizableBytes + NewBytes + Zeroize>(
+        self,
+        secret_key: &crypto_kem_xwing::SecretKey,
+    ) -> Result<Output, Error> {
+        check_message_length(self.data.len())?;
+        let mut context = Context::new();
+        context.setup_receiver(Arith::detect(), self.enc, secret_key, b"")?;
+        let mut cipher =
+            authenticated_stream(self.data, self.tag, None, &context.nonce, &context.key)?;
         let mut message = Output::new_bytes();
         message.resize(self.data.len(), 0);
-        let mut context = Context::new();
-        context.setup_receiver(
-            Arith::detect(),
-            self.enc.as_array(),
-            recipient_keypair.secret_key.as_array(),
-            b"",
-        )?;
-        crypto_aead_chacha20poly1305_ietf_decrypt_detached(
-            message.as_mut_slice(),
-            self.data.as_slice(),
-            self.tag.as_array(),
-            None,
-            &context.nonce,
-            &context.key,
-        )?;
+        let output = message.as_mut_slice();
+        validate_length!(exact self.data.len(), output.len(), ErrorContext::Message);
+        cipher.apply_keystream_b2b(self.data, output);
         Ok(message)
     }
+}
+
+/// Opens a serialized hybrid sealed box, borrowing the input and creating
+/// the plaintext output only after authentication succeeds. Limit incoming
+/// record sizes before buffering them, including the fixed [`SEALBYTES`]
+/// overhead. Authentication still processes the entire ciphertext.
+///
+/// # Errors
+///
+/// Returns an error for invalid lengths, a low-order X25519 encapsulation,
+/// or authentication failure.
+///
+/// # Panics
+///
+/// Creating or resizing a locked output can panic if locking fails.
+pub fn open_from_bytes<
+    Output: ResizableBytes + NewBytes + Zeroize,
+    RecipientPublicKey: ByteArray<CRYPTO_KEM_XWING_PUBLICKEYBYTES> + Zeroize,
+    RecipientSecretKey: ByteArray<CRYPTO_KEM_XWING_SECRETKEYBYTES> + Zeroize,
+>(
+    bytes: &[u8],
+    recipient_keypair: &KeyPair<RecipientPublicKey, RecipientSecretKey>,
+) -> Result<Output, Error> {
+    WireParts::parse(bytes)?.open(recipient_keypair.secret_key.as_array())
 }
 
 #[cfg(feature = "alloc")]
@@ -494,6 +554,21 @@ impl DryocSealedBox<EncapsulatedKey, Mac, Vec<u8>> {
 mod tests {
     use super::*;
     use crate::test_vectors::{field, records};
+
+    #[test]
+    fn message_length_limit() {
+        let max = CRYPTO_AEAD_CHACHA20POLY1305_IETF_MESSAGEBYTES_MAX;
+        assert!(check_message_length(max).is_ok());
+        if let Some(too_long) = max.checked_add(1) {
+            assert!(matches!(
+                check_message_length(too_long),
+                Err(Error::InvalidLength {
+                    context: ErrorContext::Message,
+                    ..
+                })
+            ));
+        }
+    }
 
     /// draft-ietf-hpke-pq Appendix A.5: the X-Wing encapsulation and
     /// decapsulation, the key schedule and the first encryption, through the

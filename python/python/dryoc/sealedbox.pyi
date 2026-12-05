@@ -11,9 +11,10 @@ class SealedBox:
     """Anonymous post-quantum public-key encryption: an HPKE (RFC 9180) sealed
     box using X-Wing, HKDF-SHA256 and ChaCha20-Poly1305.
 
-    Anyone with the recipient's `dryoc.kem.xwing.PublicKey` can encrypt;
-    only the holder of the matching `KeyPair` can decrypt. Recorded boxes
-    stay confidential even if X25519 is later broken.
+    Anyone with the recipient's `dryoc.kem.xwing.PublicKey` can encrypt.
+    If X25519 is later broken, recorded boxes remain confidential as long as
+    ML-KEM-768 remains secure under X-Wing's assumptions. Anyone who later
+    obtains the recipient's X-Wing secret key can decrypt those boxes.
     """
 
     OVERHEAD: ClassVar[int]
@@ -35,5 +36,7 @@ class SealedBox:
     def decrypt(self, ciphertext: Buffer) -> bytes:
         """Decrypts a sealed box. Requires the recipient's key pair.
 
-        Raises `CryptoError` if the box was modified or is for another key.
+        Raises `CryptoError` on authentication failure or
+        `InvalidInputError` for an invalid length or a low-order X25519
+        encapsulation.
         """

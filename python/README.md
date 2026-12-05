@@ -92,16 +92,27 @@ RFC 9180 container). Both sides must use X-Wing keys and this format.
 
 ```python
 from dryoc.kem import xwing
-from dryoc.sealedbox import SealedBox
+from dryoc import sealedbox
 
 recipient = xwing.KeyPair.generate()  # X-Wing: ML-KEM-768 + X25519
 
-sealed = SealedBox(recipient.public_key).encrypt(b"confidential payload")
-assert SealedBox(recipient).decrypt(sealed) == b"confidential payload"
+sealed = sealedbox.SealedBox(recipient.public_key).encrypt(b"confidential payload")
+assert sealedbox.SealedBox(recipient).decrypt(sealed) == b"confidential payload"
 
 ciphertext, shared_secret = recipient.public_key.encapsulate()
 assert recipient.decapsulate(ciphertext) == shared_secret
 ```
+
+For migration, generate a fresh X-Wing pair and distribute its public key
+through a trusted channel. Keep the classical key under a separate key ID
+for legacy records. Select the decoder using the expected record version
+and key ID. See the [migration guide](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#designing-for-safe-migration).
+
+Limit incoming records before buffering them. For a 1 MiB payload limit,
+allow at most `(1 << 20) + sealedbox.SealedBox.OVERHEAD` wire bytes.
+Decryption raises `InvalidInputError` for malformed lengths or low-order
+X25519 encapsulations and `CryptoError` for authentication failures.
+Catch `DryocError` to handle both as rejected records.
 
 `dryoc.kem.mlkem768` offers ML-KEM-768 (FIPS 203) alone for protocols that
 specify it. A KEM establishes a shared secret; it does not encrypt messages
