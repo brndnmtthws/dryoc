@@ -9,9 +9,13 @@ inputs:
 runs:
   using: composite
   steps:
-    # v1.7.5 keeps build-script OUT_DIR output inside the archived target tree.
-    - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
+    - uses: jdx/mr-boxington-action@135272c4f3b4a44642b52dab5df66a49403b8dd9 # v1.8.0
       with:
-        version: "1.32.0"
+        version: "2.0.0"
         github-cache-mode: target
         cache-generation: ${{ inputs.cache-generation }}
+        # dryoc's generated Rust sources are tracked. Keep ignored checkout
+        # files out of restores; build-script OUT_DIRs travel inside target/.
+        restore-generated-files: "false"
+        # Keep the runner's kernel settings.
+        raise-dirty-page-limits: "false"

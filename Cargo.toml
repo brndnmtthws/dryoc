@@ -94,6 +94,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 [profile.ci]
 inherits = "dev"
 opt-level = 1
+# mbx can reuse rustc's incremental state at this optimization level when
+# local ThinLTO is off. ci-wasm inherits this setting.
+lto = "off"
 debug = "line-tables-only"
 
 # No debuginfo at all: less wasm for wasm-bindgen-test-runner to process.
