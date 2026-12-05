@@ -49,12 +49,10 @@ than convenience refactors.
     or repoint an existing one.
   - `protected`: protected memory APIs on Unix/Windows; implies `std`, enabled
     by default, and does not add a dependency beyond target OS bindings already
-    used by the crate.
-  - `nightly`: extra doc cfg support, portable SIMD for `simd_backend`, and
-    the `Allocator` implementation for protected memory (with `protected`);
-    it does not imply `protected` or `std`, so `simd_backend,nightly` works
-    in `no_std`. Requires `nightly-2026-09-24` or later (the allocator API is
-    ungated there).
+    used by the crate. On Rust 1.100+, `PageAlignedAllocator` automatically
+    implements `std::alloc::Allocator`.
+  - `nightly`: extra doc cfg support and portable SIMD for `simd_backend`. It
+    does not imply `protected` or `std`, so `simd_backend,nightly` works in `no_std`.
   - `simd_backend`: SIMD-backed internals; in CI this is used with `nightly`.
 - Do not commit a `Cargo.lock` for routine library changes unless the project
   policy changes. The one exception is `python/Cargo.lock`, which is committed
@@ -205,8 +203,7 @@ annotated tag, which starts `publish.yml`.
 - When changing a feature-gated area, test both the enabled and relevant disabled
   configurations.
 - For protected memory changes, test the default `protected` feature on
-  Unix/Windows; also test with `+nightly --features nightly` when touching
-  nightly-only allocator APIs.
+  Unix/Windows. For allocator changes, test both stable Rust 1.100+ and the MSRV.
 - Native compatibility tests run in parallel threads, and libsodium's lazy
   RNG setup and `sodium_init`'s dispatch selection are unsynchronized
   globals. Prefer the `src/native_test_util.rs` wrappers, which call
@@ -265,7 +262,7 @@ annotated tag, which starts `publish.yml`.
 - `src/types.rs`: fixed-size byte-array traits and helper types.
 - `src/rng.rs`: random byte generation.
 - `src/protected.rs`: protected memory allocation, locking, guard pages, and
-  locked bytes; nightly-only allocator APIs are additionally gated by `nightly`.
+  locked bytes, including the `Allocator` implementation on Rust 1.100+.
 - `src/stream.rs`: keystream sinks shared by the ChaCha20 and Salsa20 drivers
   (`Sink`, `InPlace`, `BufferToBuffer`, `Dest`).
 - `src/aarch64.rs`: the AArch64 CPU feature tokens (`Neon`, `Sve2`, `Sha2`,

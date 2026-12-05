@@ -88,7 +88,7 @@
 //!
 //! Bypassing these accessors with a raw pointer does not bypass the operating
 //! system’s page permissions: an invalid access can terminate the process.
-#[cfg(feature = "nightly")]
+#[cfg(dryoc_has_allocator_api)]
 use std::alloc::{AllocError, Allocator};
 use std::fmt;
 use std::marker::PhantomData;
@@ -843,6 +843,7 @@ impl Lockable<HeapBytes> for HeapBytes {
 /// heap-allocated memory regions, with no-access pages before and after the
 /// allocated region of memory. Allocations whose requested alignment does not
 /// divide the host page size are rejected.
+/// Implements `std::alloc::Allocator` on Rust 1.100 and later.
 pub struct PageAlignedAllocator;
 
 #[cfg(unix)]
@@ -1219,9 +1220,7 @@ impl std::ops::DerefMut for ProtectedBuffer {
 
 impl_slice_index!(impl[] ProtectedBuffer, |s| s.as_slice(), |s| s.as_mut_slice());
 
-#[cfg(feature = "nightly")]
-// The allocator API is stable from Rust 1.100, which the `nightly` feature
-// requires (nightly-2026-09-24 or later); the crate MSRV does not apply here.
+#[cfg(dryoc_has_allocator_api)]
 #[clippy::msrv = "1.100"]
 // SAFETY: `allocate` returns the user slice inside an owned allocation preceded
 // by one guard page. `deallocate` subtracts that same guard-page offset,
@@ -1964,7 +1963,7 @@ mod tests {
         readwrite_key.as_mut_slice()[0] = 0;
     }
 
-    #[cfg(feature = "nightly")]
+    #[cfg(dryoc_has_allocator_api)]
     #[test]
     fn test_allocator() {
         let mut vec: Vec<i32, _> = Vec::new_in(PageAlignedAllocator);
@@ -1982,7 +1981,7 @@ mod tests {
         assert_eq!([1, 2, 3, 0, 1], vec.as_slice());
     }
 
-    #[cfg(feature = "nightly")]
+    #[cfg(dryoc_has_allocator_api)]
     #[test]
     fn test_allocator_honors_supported_alignment() {
         let allocator = PageAlignedAllocator;
@@ -1996,7 +1995,7 @@ mod tests {
         unsafe { allocator.deallocate(NonNull::new_unchecked(data), layout) };
     }
 
-    #[cfg(feature = "nightly")]
+    #[cfg(dryoc_has_allocator_api)]
     #[test]
     fn test_allocator_rejects_unsupported_alignment() {
         let unsupported_alignment = PAGESIZE.checked_mul(2).unwrap();
@@ -2005,7 +2004,7 @@ mod tests {
         assert!(PageAlignedAllocator.allocate(layout).is_err());
     }
 
-    #[cfg(feature = "nightly")]
+    #[cfg(dryoc_has_allocator_api)]
     #[test]
     fn test_allocator_handles_zero_sized_layout() {
         let allocator = PageAlignedAllocator;

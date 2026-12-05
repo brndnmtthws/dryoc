@@ -131,9 +131,7 @@ jobs:
     strategy:
       matrix:
         # Linux nightly (with and without `simd_backend`) is the all-features
-        # job. `simd_backend` includes the default features, so the macOS
-        # nightly run also covers the nightly allocator there; Windows keeps
-        # a nightly run for the allocator on its own page APIs.
+        # job. Stable default-feature runs cover the allocator on each OS.
         include:
           - { os: ubuntu-latest, rust: stable, features: default }
           - { os: macos-latest, rust: stable, features: default }

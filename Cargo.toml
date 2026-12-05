@@ -80,6 +80,7 @@ wincode_0_6 = ["alloc", "dep:wincode"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
+  "cfg(dryoc_has_allocator_api)",
   "cfg(dryoc_native_tests)",
   "cfg(dryoc_stream_kernel)",
   "cfg(tarpaulin)",

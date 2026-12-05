@@ -1,4 +1,17 @@
 use std::env;
+use std::process::Command;
+
+fn has_allocator_api() -> bool {
+    // Probe the host std so cross builds do not need to pass target flags or
+    // link a target binary. The API's stability is shared across targets.
+    let output = Command::new(env::var_os("RUSTC").expect("Cargo sets RUSTC"))
+        .args(["--crate-type=lib", "--emit=metadata", "--out-dir"])
+        .arg(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"))
+        .arg("build/allocator_probe.rs")
+        .output()
+        .expect("failed to run rustc for the allocator API probe");
+    output.status.success()
+}
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(dryoc_native_tests)");
@@ -9,6 +22,13 @@ fn main() {
     let target_endian = env::var("CARGO_CFG_TARGET_ENDIAN").unwrap_or_default();
     let miri = env::var_os("CARGO_CFG_MIRI").is_some();
     println!("cargo::rerun-if-env-changed=CARGO_CFG_MIRI");
+
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=build/allocator_probe.rs");
+    println!("cargo::rustc-check-cfg=cfg(dryoc_has_allocator_api)");
+    if env::var_os("CARGO_FEATURE_PROTECTED").is_some() && has_allocator_api() {
+        println!("cargo::rustc-cfg=dryoc_has_allocator_api");
+    }
 
     // Miri cannot execute the C libraries used by native compatibility tests.
     if !miri && !(target_arch == "wasm32" && target_os == "unknown") {
