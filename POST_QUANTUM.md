@@ -67,11 +67,12 @@ uv run --with ./python examples/tuf_rotation.py
    release. The example exercises old-key signatures, a substituted targets
    key, changed artifact bytes, and replay of root and release metadata.
 
-The repository chooses a threshold of one per role and retires every old key
-in v2. The cutoff takes effect **when a client installs v2**. TUF enforces the
-roles and versions each client trusts. It does not impose a global cutoff date
-or prevent an authorized publisher from approving old artifact bytes under
-fresh metadata. Protect the client's persisted trust state against rollback.
+The example requires one signature per role. Compromising its single v1 root
+key is enough to authorize a replacement root. Root v2 retires every old key,
+but the cutoff takes effect **when a client installs v2**. TUF does not impose
+a global cutoff date or prevent an authorized publisher from approving old
+artifact bytes under fresh metadata. Protect the client's persisted trust state
+against rollback.
 Ship v2 as the trust anchor in new installations and factory-reset images.
 A client that starts from v1 still relies on the old Ed25519 root key.
 See the [TUF update procedure](https://theupdateframework.github.io/specification/latest/#detailed-client-workflow).
@@ -79,8 +80,12 @@ See the [TUF update procedure](https://theupdateframework.github.io/specificatio
 The initial client already implements ML-DSA verification even though its trust
 anchor is Ed25519. Deploy that capability to Ed25519-only clients through a
 trusted software update before rotation. A fixed verifier needs a separate
-trusted replacement path. The example uses the published TUF ML-DSA scheme
-and its canonical metadata encoding. [TAP 21](https://github.com/theupdateframework/taps/blob/master/tap21.md)
+trusted replacement path.
+
+The example follows [TAP 21 v1](https://github.com/theupdateframework/taps/blob/master/tap21.md).
+Using ML-DSA-65 with an empty context, dryoc signs `b"tuf\x01"` followed by
+the SHA-512 digest of the canonical JSON for the metadata's `signed` field.
+The stock Python TUF updater verifies the signature.
 
 **Recovery depends on which role was compromised.** An intact root threshold
 can revoke a compromised targets key and authorize a replacement. If an
