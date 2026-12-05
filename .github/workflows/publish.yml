@@ -85,7 +85,9 @@ jobs:
       - run: mbx +nightly nextest run --cargo-profile ci --all-targets --all-features
       - run: mbx +nightly test --doc --all-features
       - run: mbx +nightly clippy --all-targets --all-features -- -D warnings
-      - run: cargo package
+      # Verify the package with plain Cargo in a fresh target directory.
+      # CI mbx outputs in the restored tree can be read-only hard links.
+      - run: cargo package --target-dir "${{ runner.temp }}/package-target"
 
   crates-publish:
     name: Publish crate to crates.io
