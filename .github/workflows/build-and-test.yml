@@ -549,6 +549,10 @@ jobs:
             sh ../.github/scripts/test-wheel.sh "$python" '${{ matrix.glob }}'
           done
         working-directory: python
+      - name: Test TUF signing-key rotation
+        if: matrix.os == 'ubuntu-latest' && matrix.wheel == 'abi3'
+        working-directory: python
+        run: uv run --python 3.11 --with dist/*cp311-abi3-*.whl ../examples/tuf_rotation.py
       - name: Setup stable Rust toolchain
         if: matrix.os == 'ubuntu-latest' && matrix.wheel == 'abi3'
         uses: brndnmtthws/rust-action-rustup@v1

@@ -41,6 +41,51 @@ symmetric encryption and follow its nonce rules.
   Whether you are changing algorithms or not, verifiers need a trusted way
   to obtain the correct verification key.
 
+See the [public-key API inventory](PUBLIC_KEY_APIS.md) for sender authentication
+and key trust across Rust Classic, Rustaceous and Python.
+
+## Rotating a release-signing root
+
+Run the [TUF rotation example](examples/tuf_rotation.py) from the repository
+root. It builds the local Python bindings and installs example-only verifier
+dependencies. The repository and artifacts used by the tests stay local.
+
+```sh
+uv run --with ./python examples/tuf_rotation.py
+```
+
+1. Provision the client with trusted root v1. Each of the four top-level roles
+   has its own Ed25519 key. The client verifies the first release through
+   timestamp, snapshot and targets metadata, then checks the artifact's length
+   and hash.
+2. Generate independent ML-DSA-65 keys. Root v2 names only those keys. Sign
+   that root with both the v1 and v2 root keys. TUF requires the next sequential
+   root version and sufficient signatures under **both** root policies. A
+   self-signed replacement cannot introduce itself.
+3. Publish the next release with the new keys. The stock Python TUF updater
+   resumes from its persisted state, accepts the transition and verifies the
+   release. The example exercises old-key signatures, a substituted targets
+   key, changed artifact bytes, and replay of root and release metadata.
+
+The repository chooses a threshold of one per role and retires every old key
+in v2. The cutoff takes effect **when a client installs v2**. TUF enforces the
+roles and versions each client trusts. It does not impose a global cutoff date
+or prevent an authorized publisher from approving old artifact bytes under
+fresh metadata. Protect the client's persisted trust state against rollback.
+See the [TUF update procedure](https://theupdateframework.github.io/specification/latest/#detailed-client-workflow).
+
+The initial client already implements ML-DSA verification even though its trust
+anchor is Ed25519. Deploy that capability to Ed25519-only clients through a
+trusted software update before rotation. A fixed verifier needs a separate
+trusted replacement path. The example uses the published TUF ML-DSA scheme
+and its canonical metadata encoding. [TAP 21](https://github.com/theupdateframework/taps/blob/master/tap21.md)
+
+**Recovery depends on which role was compromised.** An intact root threshold
+can revoke a compromised targets key and authorize a replacement. If an
+attacker controls the old root threshold, they can authorize their own new
+root and satisfy its new threshold too. A client still trusting that old root
+needs an independently authenticated trust anchor or recovery channel.
+
 ## Designing for safe migration
 
 - **Version stored data and keys.** `DryocSealedBox` has no suite identifier.
