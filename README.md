@@ -15,7 +15,7 @@
 | Add post-quantum signatures | Use the [ML-DSA parameter set](src/sign.rs) your protocol requires. If you need a hash-based alternative, consider [SLH-DSA-SHAKE-128s](src/slh_dsa/mod.rs): larger signatures, slower signing. Both are [available in Python](python/README.md#post-quantum-signatures). |
 | Upgrade TLS or another established protocol | Follow that protocol's migration path. Don't build a handshake out of dryoc primitives. |
 
-See the [post-quantum migration guide](POST_QUANTUM.md), [API documentation](https://docs.rs/dryoc), and [libsodium compatibility notes](COMPATIBILITY.md).
+See the [public-key API and sender authentication inventory](PUBLIC_KEY_APIS.md), [post-quantum migration guide](POST_QUANTUM.md), [API documentation](https://docs.rs/dryoc), and [libsodium compatibility notes](COMPATIBILITY.md).
 
 ---
 
