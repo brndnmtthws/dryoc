@@ -62,12 +62,12 @@ The table compares dryoc with libsodium 1.0.22 on the same buffers and a single 
 | **XSalsa20-Poly1305 (1 MiB)** | **2.71x faster** | **3.99x faster** |
 | **XSalsa20-Poly1305 (1 KiB)** | **3.27x faster** | **2.66x faster** |
 | **BLAKE2b (694 kB)** | **1.17x faster** | **1.42x faster** |
-| **X25519 public-key derivation** | — | **1.74x faster** |
-| **X25519 shared-secret computation** | — | **1.84x faster** |
-| **Secretstream push (64 B)** | — | **2.09x faster** |
-| **Secretstream push (16 KiB)** | — | **6.03x faster** |
+| **X25519 public-key derivation** | **2.28x faster** | **1.74x faster** |
+| **X25519 shared-secret computation** | **1.53x faster** | **1.84x faster** |
+| **Secretstream push (64 B)** | **2.01x faster** | **2.09x faster** |
+| **Secretstream push (16 KiB)** | **1.66x faster** | **6.03x faster** |
 
-See [median timings for X25519 and secretstream](BENCHMARKS.md#x25519-and-secretstream-on-arm).
+See the X25519 and secretstream timings on [Intel](BENCHMARKS.md#x25519-and-secretstream-on-intel) and [Arm](BENCHMARKS.md#x25519-and-secretstream-on-arm), including builds without `target-cpu=native`.
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 

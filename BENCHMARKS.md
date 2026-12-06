@@ -3,8 +3,9 @@
 dryoc measured against libsodium on the same machine, in the same process, on
 the same buffers. Two machines: an Intel Xeon 6975P-C (Granite Rapids,
 AVX-512/IFMA) and an Arm Neoverse V3 (NEON, SVE2, SHA-2/SHA-3 extensions), both
-against libsodium 1.0.22. The [environment table](#environment) identifies the
-code measured on each CPU. The timings are not portable performance guarantees.
+against libsodium 1.0.22. The [environment table](#environment) covers the
+original comparisons; the [Intel tuning results](#x25519-and-secretstream-on-intel)
+use a newer build. The timings are not portable performance guarantees.
 
 The [SLH-DSA-SHAKE-128s benchmark](benchmarks/slh-dsa/README.md) compares
 key generation, hedged signing, and verification against OpenSSL in a
@@ -319,8 +320,8 @@ respective default builds; the default is faster on this CPU.
 deterministic encapsulation, valid-ciphertext decapsulation, against
 libsodium 1.0.22 (1.0.18 has no KEM). Same pinning/median method as above.
 
-On the Xeon dryoc uses AVX2 polynomial arithmetic with 4-way AVX2 Keccak, and
-portable five-limb X25519; libsodium is reference C + reference Keccak (the
+At `f33b8f8` the Xeon build used AVX2 polynomial arithmetic, 4-way AVX2 Keccak
+and portable five-limb X25519; libsodium used reference C and reference Keccak (the
 1.0.22 SHA3-extension Keccak isn't in the binary). On the Neoverse V3 dryoc
 uses NEON polynomial arithmetic and the SHA3-extension Keccak kernels. Its
 X25519 ladder pairs integer doubling with NEON differential addition. X-Wing
@@ -357,6 +358,51 @@ kernels; why they differ hasn't been profiled.
 X-Wing encapsulation and decapsulation take `30.53 µs` and `35.32 µs`
 respectively. Both derive the X25519 shared secret and public key with one
 field inversion; decapsulation also regenerates the ML-KEM key.
+
+## X25519 and secretstream on Intel
+
+X25519 public-key derivation took 4.71 µs, down from 8.91 µs. The AVX-512IFMA
+implementation computes the odd and even basepoint sums together. For a peer's
+public key it instead groups independent field products within each ladder
+step. Both operations use fixed-count divsteps for the final inversion on BMI2.
+Short secretstream pushes generate the MAC key, tag block and payload keystream
+in one four-block ChaCha20 run. The 16 KiB path did not measurably improve.
+
+These are medians of three runs per revision and flag setting on the **same**
+Xeon 6975P-C (`c8i.2xlarge`, 8 vCPUs), pinned to logical CPU 7. Before is
+`3032570`; after is `9adddb2` (`src/` tree `266b60eac20e`). The VM ran Debian
+13, Linux `6.12.118+deb13-cloud-amd64`, and `rustc 1.102.0-nightly (137d1d494)`.
+Both revisions used the same dependency lockfile, default backends with
+`--features nightly`, and bundled libsodium 1.0.22 (`libsodium-sys-stable`
+1.24.6). The binaries were built before timing and run in alternating order.
+Each libsodium column comes from the corresponding *after* binary.
+
+**`RUSTFLAGS=-Ctarget-cpu=native`**, ns/op:
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| X25519 public-key derivation | 8,905.39 | 4,705.90 | 1.89× | 10,721.88 | 2.28× |
+| X25519 shared-secret computation | 26,706.17 | 20,414.90 | 1.31× | 31,332.93 | 1.53× |
+| Secretstream push, 64 B | 216.65 | 183.81 | 1.18× | 368.67 | 2.01× |
+| Secretstream push, 16 KiB | 3,910.64 | 3,902.88 | 1.00× | 6,484.38 | 1.66× |
+| X-Wing key generation | 18,689.64 | 14,192.05 | 1.32× | 37,952.36 | 2.67× |
+| X-Wing encapsulation | 42,958.37 | 33,029.68 | 1.30× | 74,402.66 | 2.25× |
+| X-Wing decapsulation | 49,250.25 | 39,385.13 | 1.25× | 106,985.03 | 2.72× |
+
+**`RUSTFLAGS` unset** (runtime dispatch), ns/op:
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| X25519 public-key derivation | 8,709.17 | 4,976.88 | 1.75× | 10,670.96 | 2.14× |
+| X25519 shared-secret computation | 25,309.65 | 20,551.16 | 1.23× | 31,322.03 | 1.52× |
+| Secretstream push, 64 B | 216.70 | 184.03 | 1.18× | 368.57 | 2.00× |
+| Secretstream push, 16 KiB | 3,901.52 | 3,907.06 | 1.00× | 6,578.55 | 1.68× |
+| X-Wing key generation | 21,191.82 | 16,528.79 | 1.28× | 38,181.19 | 2.31× |
+| X-Wing encapsulation | 45,399.37 | 35,786.93 | 1.27× | 74,480.77 | 2.08× |
+| X-Wing decapsulation | 53,918.87 | 43,200.40 | 1.25× | 107,240.51 | 2.48× |
+
+To reproduce, run the [X25519 and secretstream benchmark command](#x25519-and-secretstream-on-arm)
+below, adding `'classic::crypto_kem_xwing::benches::'` as a third filter.
 
 ## X25519 and secretstream on Arm
 
