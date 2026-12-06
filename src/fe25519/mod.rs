@@ -28,6 +28,8 @@ pub(crate) use fe64_aarch64::Fe64;
     not(miri)
 ))]
 pub(crate) mod ladder_aarch64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod ladder_x86_64;
 
 #[cfg(any(not(target_arch = "aarch64"), miri, test))]
 mod fe25519_soft;
