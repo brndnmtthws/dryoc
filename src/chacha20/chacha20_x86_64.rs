@@ -19,10 +19,10 @@
 
 use core::arch::asm;
 use core::arch::x86_64::{
-    __m256i, _mm_setr_epi32, _mm256_add_epi32, _mm256_or_si256, _mm256_rol_epi32,
-    _mm256_setr_epi8, _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_xor_si256,
-    _mm512_add_epi32, _mm512_broadcast_i32x4, _mm512_rol_epi32, _mm512_setr_epi64,
-    _mm512_shuffle_epi32, _mm512_shuffle_i32x4, _mm512_xor_si512,
+    __m256i, _mm_setr_epi32, _mm256_add_epi32, _mm256_or_si256, _mm256_rol_epi32, _mm256_setr_epi8,
+    _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_xor_si256, _mm512_add_epi32,
+    _mm512_broadcast_i32x4, _mm512_rol_epi32, _mm512_setr_epi64, _mm512_shuffle_epi32,
+    _mm512_shuffle_i32x4, _mm512_xor_si512,
 };
 
 use zeroize::Zeroize;
@@ -395,13 +395,23 @@ fn xor_chunk_avx512_unchecked(
     output: &mut [u8],
     partial: Option<&mut [u8; 64]>,
 ) {
-    let mut dest = Dest::new(LANES512, input, output, partial);
-
     let initial = input_lanes512!(state, counter, 12, 13);
     let mut x = initial;
     for _ in 0..10 {
         super::chacha20_double_round!(quarter_round512, x);
     }
+    // Most long buffer-to-buffer runs fill every lane. Expose the exact
+    // buffer lengths before transposing so none of the sixteen stores has
+    // to test for a missing block, a partial slot, or in-place input.
+    if let (Some(src), Some(dst)) = (
+        input.and_then(<[u8]>::first_chunk::<{ LANES512 * 64 }>),
+        output.first_chunk_mut::<{ LANES512 * 64 }>(),
+    ) {
+        let mut dest = Dest::new(LANES512, Some(src), dst, None);
+        finish_lanes512!(x, &initial, &mut dest);
+        return;
+    }
+    let mut dest = Dest::new(LANES512, input, output, partial);
     finish_lanes512!(x, &initial, &mut dest);
 }
 

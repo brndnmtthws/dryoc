@@ -670,7 +670,11 @@ mod tests {
         not(miri),
         any(
             target_arch = "x86_64",
-            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")
+            all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            )
         )
     ))]
     fn check_projective_ladder(ladder: impl Fn(&[u8; 32], &[u8; 32], &mut (Fe, Fe))) {
