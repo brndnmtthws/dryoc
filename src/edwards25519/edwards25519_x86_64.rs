@@ -56,6 +56,20 @@ fn select_row_unchecked(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
         // and the blends run in the same time whatever the digit.
         let hit = _mm512_cmpeq_epi64_mask(digit, _mm512_set1_epi64(j as i64 + 1));
         let [lo, hi] = words(entry);
+        // Without a register constraint LLVM can fold a blend into a masked
+        // table load. Load both parts unconditionally before using the digit.
+        #[cfg(not(miri))]
+        let (lo, hi) = {
+            let (mut lo, mut hi) = (lo, hi);
+            // SAFETY: the empty template leaves both initialized ZMM values
+            // unchanged, touches no memory, stack or flags, and the enclosing
+            // function is compiled for AVX-512F.
+            unsafe {
+                core::arch::asm!("/* {0} {1} */", inout(zmm_reg) lo, inout(zmm_reg) hi,
+                    options(pure, nomem, nostack, preserves_flags));
+            }
+            (lo, hi)
+        };
         acc[0] = _mm512_mask_blend_epi64(hit, acc[0], lo);
         acc[1] = _mm512_mask_blend_epi64(hit, acc[1], hi);
     }
@@ -78,7 +92,6 @@ fn select_row_unchecked(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
 pub(super) fn select_row(_: Avx512, row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     // SAFETY: an `Avx512` token exists only after detection of `avx512f`,
     // the feature the lookup is compiled for, together with the `avx2` that
-    // rustc's `avx512f` implies; it uses safe value intrinsics and the
-    // `x86_64::store_words512` helper.
+    // rustc's `avx512f` implies.
     unsafe { select_row_unchecked(row, magnitude, out) }
 }
