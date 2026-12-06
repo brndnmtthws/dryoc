@@ -299,7 +299,7 @@ impl Fe {
     #[inline(always)]
     fn invert_bmi2(&self, _: crate::x86_64::Bmi2) -> Fe {
         // SAFETY: a `Bmi2` token exists only after detection of
-        // `bmi2`, the feature the chain copy is compiled for.
+        // `bmi2`, the feature the inversion kernel is compiled for.
         unsafe { self.invert_bmi2_unchecked() }
     }
 
