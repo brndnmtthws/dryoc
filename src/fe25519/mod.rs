@@ -21,6 +21,8 @@ use fe25519_aarch64 as backend;
 mod fe64_aarch64;
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 pub(crate) use fe64_aarch64::Fe64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod ifma;
 #[cfg(all(
     target_arch = "aarch64",
     target_endian = "little",
@@ -38,7 +40,7 @@ mod safegcd;
 #[cfg(any(not(target_arch = "aarch64"), miri))]
 use fe25519_soft as backend;
 
-const MASK51: u64 = (1u64 << 51) - 1;
+pub(crate) const MASK51: u64 = (1u64 << 51) - 1;
 /// The curve constant `d = -121665 / 121666`.
 pub(crate) const EDWARDS_D: Fe = Fe([
     0x0003_4dca_1359_78a3,
