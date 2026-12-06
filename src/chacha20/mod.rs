@@ -122,6 +122,19 @@ trait Kernel: Copy + core::fmt::Debug {
         crate::stream::xor_scalar_block(state, extra_counter, extra, chacha20_soft::block);
     }
 
+    /// Writes the keystream starting at IETF block 0 into zero-filled
+    /// `output`, which fits one small run.
+    #[inline]
+    fn write_ietf_prefix(self, cipher: &ChaCha20, output: &mut [[u8; 64]]) {
+        self.xor_small(
+            &cipher.state,
+            cipher.counter(),
+            None,
+            output.as_flattened_mut(),
+            None,
+        );
+    }
+
     /// [`Kernel::xor_chunk`] for runs of at most [`vector::SMALL_BLOCKS`]
     /// blocks (`output` plus `partial`); by default as many runs as the
     /// blocks need, the partial slot filled by the last one.
@@ -396,13 +409,7 @@ impl ChaCha20 {
         let mut batch = crate::utils::WideZeroizing::new([[0; 64]; N]);
         let data = &mut batch[..blocks];
         let cipher = Self::ietf(key, nonce, 0);
-        kernel.xor_small(
-            &cipher.state,
-            cipher.counter(),
-            None,
-            data.as_flattened_mut(),
-            None,
-        );
+        kernel.write_ietf_prefix(&cipher, data);
         consume(data);
         true
     }

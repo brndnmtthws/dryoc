@@ -6,8 +6,8 @@
 //! elsewhere they are the equivalent `u128` schoolbook products of
 //! `fe25519_soft`. On AArch64 the X25519 ladder and the basepoint
 //! multiplication's additions instead run on the four-limb [`Fe64`] of
-//! `fe64_aarch64`, whose products take fewer multiplies. On AArch64 inversion
-//! uses Bernstein-Yang divsteps (`safegcd`) rather than exponentiation. Every
+//! `fe64_aarch64`, whose products take fewer multiplies. On AArch64 and on
+//! x86-64 with BMI2, inversion uses Bernstein-Yang divsteps (`safegcd`). Every
 //! operation is branch-free and its memory access pattern is independent of the
 //! values.
 
@@ -21,6 +21,8 @@ use fe25519_aarch64 as backend;
 mod fe64_aarch64;
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 pub(crate) use fe64_aarch64::Fe64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod ifma;
 #[cfg(all(
     target_arch = "aarch64",
     target_endian = "little",
@@ -28,15 +30,17 @@ pub(crate) use fe64_aarch64::Fe64;
     not(miri)
 ))]
 pub(crate) mod ladder_aarch64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod ladder_x86_64;
 
 #[cfg(any(not(target_arch = "aarch64"), miri, test))]
 mod fe25519_soft;
-#[cfg(any(target_arch = "aarch64", test))]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
 mod safegcd;
 #[cfg(any(not(target_arch = "aarch64"), miri))]
 use fe25519_soft as backend;
 
-const MASK51: u64 = (1u64 << 51) - 1;
+pub(crate) const MASK51: u64 = (1u64 << 51) - 1;
 /// The curve constant `d = -121665 / 121666`.
 pub(crate) const EDWARDS_D: Fe = Fe([
     0x0003_4dca_1359_78a3,
@@ -257,11 +261,9 @@ impl Fe {
 
     /// `self^-1`, and zero for zero, in constant time.
     ///
-    /// On AArch64 by Bernstein-Yang divsteps (see `safegcd`), which measured
-    /// about a third faster there than the exponentiation; elsewhere as
-    /// `self^(p - 2)` by the standard 254-squaring, 11-multiply chain. On
-    /// x86-64 with BMI2 the chain runs in a copy compiled for `mulx` (see
-    /// [`crate::x86_64::Bmi2`]); the arithmetic is the same code.
+    /// AArch64 and x86-64 with BMI2 use ten fixed batches of Bernstein-Yang
+    /// divsteps (see `safegcd`). The fallback computes `self^(p - 2)` with
+    /// the standard 254-squaring, 11-multiply chain.
     pub(crate) fn invert(&self) -> Fe {
         #[cfg(target_arch = "aarch64")]
         {
@@ -288,7 +290,7 @@ impl Fe {
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "bmi2")]
     fn invert_bmi2_unchecked(&self) -> Fe {
-        self.invert_impl()
+        safegcd::invert(self)
     }
 
     /// [`Fe::invert_bmi2_unchecked`], safe to call with a
@@ -297,7 +299,7 @@ impl Fe {
     #[inline(always)]
     fn invert_bmi2(&self, _: crate::x86_64::Bmi2) -> Fe {
         // SAFETY: a `Bmi2` token exists only after detection of
-        // `bmi2`, the feature the chain copy is compiled for.
+        // `bmi2`, the feature the inversion kernel is compiled for.
         unsafe { self.invert_bmi2_unchecked() }
     }
 
@@ -317,7 +319,7 @@ impl Fe {
     /// the values.
     ///
     /// On x86-64 with BMI2 the exponentiation runs in a copy compiled for
-    /// `mulx`, as in [`Fe::invert`].
+    /// `mulx`.
     pub(crate) fn sqrt_ratio_i(u: &Fe, v: &Fe) -> (bool, Fe) {
         #[cfg(target_arch = "x86_64")]
         if let Some(bmi2) = crate::x86_64::Bmi2::new() {

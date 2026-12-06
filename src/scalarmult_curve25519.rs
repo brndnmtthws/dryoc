@@ -2,11 +2,10 @@
 //!
 //! The fixed-base function multiplies the Ed25519 basepoint through the
 //! in-crate precomputed table ([`crate::edwards25519`]) and maps the result to
-//! its Montgomery u coordinate, which is far faster than a ladder; the scalar
-//! is first reduced modulo the group order, as libsodium does. The
+//! its Montgomery u coordinate, which is far faster than a ladder. The
 //! variable-base function is the RFC 7748 Montgomery ladder over the in-crate
-//! field [`crate::fe25519::Fe`] (its four-limb `Fe64` on AArch64); inlining
-//! the whole ladder step is what dalek's out-of-line field multiply prevents.
+//! field [`crate::fe25519::Fe`]. It uses a vector ladder on x86-64 with
+//! AVX-512IFMA and a four-limb `Fe64` on AArch64.
 
 use zeroize::Zeroize;
 
@@ -66,12 +65,6 @@ pub(crate) fn crypto_scalarmult_curve25519_and_base(
 ) {
     let mut clamped = clamp(n);
     let mut xz = (Fe::ZERO, Fe::ZERO);
-    #[cfg(target_arch = "x86_64")]
-    match crate::x86_64::Bmi2::new() {
-        Some(bmi2) => ladder_xz_bmi2(bmi2, n, p, &mut xz),
-        None => ladder_xz(n, p, &mut xz),
-    }
-    #[cfg(not(target_arch = "x86_64"))]
     ladder_xz(n, p, &mut xz);
     let (x, z) = &mut xz;
     let mut point = mul_base(&clamped);
@@ -90,80 +83,9 @@ pub(crate) fn crypto_scalarmult_curve25519_and_base(
     }
 }
 
-/// On x86-64 with BMI2 the ladder runs in a copy compiled for `mulx` (see
-/// [`crate::x86_64::Bmi2`]); the arithmetic is the same code.
+/// On x86-64 the ladder uses AVX-512IFMA when available, otherwise a
+/// scalar copy compiled for `mulx` if the CPU has BMI2.
 pub(crate) fn crypto_scalarmult_curve25519(
-    q: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(bmi2) = crate::x86_64::Bmi2::new() {
-        return ladder_bmi2(bmi2, q, n, p);
-    }
-    ladder(q, n, p)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "bmi2")]
-fn ladder_bmi2_unchecked(
-    q: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-) {
-    ladder(q, n, p)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "bmi2")]
-fn ladder_xz_bmi2_unchecked(
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    out: &mut (Fe, Fe),
-) {
-    ladder_xz(n, p, out)
-}
-
-/// [`ladder_xz_bmi2_unchecked`], safe to call with a
-/// [`crate::x86_64::Bmi2`] token.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn ladder_xz_bmi2(
-    _: crate::x86_64::Bmi2,
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    out: &mut (Fe, Fe),
-) {
-    // SAFETY: a `Bmi2` token exists only after detection of `bmi2`,
-    // the feature the ladder copy is compiled for.
-    unsafe { ladder_xz_bmi2_unchecked(n, p, out) }
-}
-
-/// [`ladder_bmi2_unchecked`], safe to call with a [`crate::x86_64::Bmi2`]
-/// token.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn ladder_bmi2(
-    _: crate::x86_64::Bmi2,
-    q: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-) {
-    // SAFETY: a `Bmi2` token exists only after detection of `bmi2`,
-    // the feature the ladder copy is compiled for.
-    unsafe { ladder_bmi2_unchecked(q, n, p) }
-}
-
-/// The RFC 7748 Montgomery ladder; see [`crypto_scalarmult_curve25519`].
-///
-/// On AArch64 the ladder runs on the four-limb [`Fe64`] (see
-/// `fe64_aarch64.rs`), whose products take a quarter fewer multiplies, and
-/// converts the result to [`Fe`] for the inversion and encoding.
-///
-/// The `zeroize` calls (out of line at opt-level `z` and `s`) only get
-/// `&mut` to the storage they wipe.
-#[inline(always)]
-fn ladder(
     q: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
@@ -181,15 +103,44 @@ fn ladder(
     shared.zeroize();
 }
 
-/// Write the projective result directly into the caller's wipeable storage.
-/// An out-of-line ladder returning `(X, Z)` by value can leave a separate
-/// return slot behind after the caller wipes its local coordinates.
-#[inline(always)]
-fn ladder_xz(
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "bmi2")]
+fn ladder_xz_bmi2_unchecked(
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
     p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
     out: &mut (Fe, Fe),
 ) {
+    ladder_xz_scalar(n, p, out)
+}
+
+/// [`ladder_xz_bmi2_unchecked`], safe to call with a
+/// [`crate::x86_64::Bmi2`] token.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn ladder_xz_bmi2(
+    _: crate::x86_64::Bmi2,
+    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
+    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
+    out: &mut (Fe, Fe),
+) {
+    // SAFETY: a `Bmi2` token exists only after detection of `bmi2`,
+    // the feature the ladder copy is compiled for.
+    unsafe { ladder_xz_bmi2_unchecked(n, p, out) }
+}
+
+/// Write the projective result directly into the caller's wipeable storage.
+/// An out-of-line ladder returning `(X, Z)` by value can leave a separate
+/// return slot behind after the caller wipes its local coordinates.
+#[inline(always)]
+fn ladder_xz(n: &[u8; 32], p: &[u8; 32], out: &mut (Fe, Fe)) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let Some(ifma) = crate::x86_64::Avx512Ifma::new() {
+        return crate::fe25519::ladder_x86_64::ladder_xz(ifma, n, p, out);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(bmi2) = crate::x86_64::Bmi2::new() {
+        return ladder_xz_bmi2(bmi2, n, p, out);
+    }
     #[cfg(all(
         target_arch = "aarch64",
         target_endian = "little",
@@ -343,7 +294,7 @@ mod stitched {
     }
 }
 
-/// Scalar Montgomery ladder, also the projective oracle for the NEON step.
+/// Scalar Montgomery ladder, also the projective oracle for vector ladders.
 #[cfg(any(
     test,
     not(all(
@@ -691,11 +642,6 @@ mod tests {
         }
     }
 
-    /// The stitched AArch64 ladder computes the same projective `(X, Z)` as
-    /// the generic ladder, exactly (not just the same quotient), on random,
-    /// boundary and low-order `u` and on scalars whose swap masks change at
-    /// every bit, never, and at each single position; a low-order `u` gives
-    /// `X = 0` or `Z = 0`, the all-zero output.
     #[cfg(all(
         target_arch = "aarch64",
         target_endian = "little",
@@ -704,13 +650,41 @@ mod tests {
     ))]
     #[test]
     fn test_stitched_ladder_matches_generic_projective() {
+        check_projective_ladder(stitched::ladder_xz);
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[test]
+    fn test_ifma_ladder_matches_generic_projective() {
+        let Some(ifma) = crate::x86_64::Avx512Ifma::new() else {
+            return;
+        };
+        check_projective_ladder(|n, p, out| {
+            crate::fe25519::ladder_x86_64::ladder_xz(ifma, n, p, out)
+        });
+    }
+
+    /// The vector ladder agrees with the portable ladder on the projective
+    /// coordinates themselves, not just their quotient.
+    #[cfg(all(
+        not(miri),
+        any(
+            target_arch = "x86_64",
+            all(
+                target_arch = "aarch64",
+                target_endian = "little",
+                target_feature = "neon"
+            )
+        )
+    ))]
+    fn check_projective_ladder(ladder: impl Fn(&[u8; 32], &[u8; 32], &mut (Fe, Fe))) {
         let mut rng = XorShift64::new(0x510e_527f_ade6_82d1);
         let check = |k: &[u8; 32], u: &[u8; 32]| {
-            let mut stitched_xz = (Fe::ZERO, Fe::ZERO);
+            let mut vector_xz = (Fe::ZERO, Fe::ZERO);
             let mut scalar_xz = (Fe::ZERO, Fe::ZERO);
-            stitched::ladder_xz(k, u, &mut stitched_xz);
+            ladder(k, u, &mut vector_xz);
             ladder_xz_scalar(k, u, &mut scalar_xz);
-            let (x, z) = (stitched_xz.0.to_bytes(), stitched_xz.1.to_bytes());
+            let (x, z) = (vector_xz.0.to_bytes(), vector_xz.1.to_bytes());
             assert_eq!(
                 (x, z),
                 (scalar_xz.0.to_bytes(), scalar_xz.1.to_bytes()),

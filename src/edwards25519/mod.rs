@@ -28,6 +28,8 @@ use crate::fe25519::{EDWARDS_D, Fe};
 mod edwards25519_neon;
 #[cfg(target_arch = "x86_64")]
 mod edwards25519_x86_64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+mod fixed_base_ifma;
 mod tables;
 
 use tables::TABLES;
@@ -829,9 +831,13 @@ fn naf<const W: usize>(scalar: &[u8; 32]) -> [i8; 256] {
 /// `[scalar] B` for a little-endian `scalar` below 2^255: either a value
 /// reduced modulo the group order or a clamped X25519/Ed25519 secret scalar.
 ///
-/// On x86-64 with BMI2 the loop runs in a copy compiled for `mulx` (see
-/// [`crate::x86_64::Bmi2`]); the arithmetic is the same code.
+/// On x86-64, AVX-512IFMA evaluates the odd and even accumulators together.
+/// The BMI2 fallback compiles the scalar loop for `mulx`.
 pub(crate) fn mul_base(scalar: &[u8; 32]) -> Point {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let Some(ifma) = crate::x86_64::Avx512Ifma::new() {
+        return fixed_base_ifma::mul_base(ifma, scalar);
+    }
     #[cfg(target_arch = "x86_64")]
     if let Some(bmi2) = crate::x86_64::Bmi2::new() {
         return mul_base_bmi2(bmi2, scalar);

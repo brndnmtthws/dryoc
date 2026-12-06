@@ -17,7 +17,7 @@
 //! spill slots, which Rust cannot reliably wipe; wiping them would only
 //! force them into memory.
 
-use super::Fe;
+use super::{Fe, MASK51};
 
 const M62: u64 = u64::MAX >> 2;
 
@@ -266,18 +266,20 @@ fn update_fg(f: &mut [i64; 5], g: &mut [i64; 5], t: &Trans) {
 /// negative, with limbs in `[0, 2^62)`.
 #[inline(always)]
 fn normalize(x: &mut [i64; 5], sign: i64) {
-    let add_p = |x: &mut [i64; 5]| {
+    #[inline(always)]
+    fn add_p(x: &mut [i64; 5]) {
         let mask = x[4] >> 63;
         for (limb, &m) in x.iter_mut().zip(&MODULUS) {
             *limb += m & mask;
         }
-    };
-    let carry = |x: &mut [i64; 5]| {
+    }
+    #[inline(always)]
+    fn carry(x: &mut [i64; 5]) {
         for i in 0..4 {
             x[i + 1] += x[i] >> 62;
             x[i] &= M62 as i64;
         }
-    };
+    }
     add_p(x);
     let negate = sign >> 63;
     for limb in x.iter_mut() {
@@ -317,18 +319,17 @@ pub(super) fn invert(a: &Fe) -> Fe {
     // zero), with `d = f / a`.
     debug_assert!(g == [0; 5]);
     normalize(&mut d, f[4]);
-    let l = d.map(|limb| limb as u64);
-    let words = [
-        l[0] | l[1] << 62,
-        l[1] >> 2 | l[2] << 60,
-        l[2] >> 4 | l[3] << 58,
-        l[3] >> 6 | l[4] << 56,
-    ];
-    let mut bytes = [0u8; 32];
-    for (chunk, word) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(words) {
-        *chunk = word.to_le_bytes();
-    }
-    Fe::from_bytes(&bytes)
+    // Repack the canonical signed-62 limbs directly. A by-value array
+    // `map` or a temporary byte encoding can leave the inverse in unowned
+    // stack slots when their helpers stay out of line at size opt levels.
+    let [a, b, c, d, e] = d;
+    Fe([
+        a as u64 & MASK51,
+        ((a as u64 >> 51) | ((b as u64) << 11)) & MASK51,
+        ((b as u64 >> 40) | ((c as u64) << 22)) & MASK51,
+        ((c as u64 >> 29) | ((d as u64) << 33)) & MASK51,
+        ((d as u64 >> 18) | ((e as u64) << 44)) & MASK51,
+    ])
 }
 
 #[cfg(test)]

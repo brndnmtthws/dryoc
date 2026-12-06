@@ -1,10 +1,11 @@
 //! AVX2 and AVX-512 ChaCha20 keystream, several blocks at a time.
 //!
-//! Each chunk is a *lane set*: lane `i` of every state vector belongs to
+//! Bulk chunks are *lane sets*: lane `i` of every state vector belongs to
 //! block `counter + i`, so the ChaCha20 rounds are plain lane-wise arithmetic
 //! (the diagonal round is the column round with permuted register names) and
 //! the blocks only have to be transposed once at the end, right before being
-//! XORed into the data. Control flow and memory access are independent of the
+//! XORed into the data. The short AVX-512 IETF prefix instead holds one block
+//! per 128-bit lane. Control flow and memory access are independent of the
 //! key and nonce.
 //!
 //! Wiping: the lane sets stay inside each kernel (the input, transpose, finish
@@ -18,16 +19,17 @@
 
 use core::arch::asm;
 use core::arch::x86_64::{
-    __m256i, _mm256_add_epi32, _mm256_or_si256, _mm256_rol_epi32, _mm256_setr_epi8,
+    __m256i, _mm_setr_epi32, _mm256_add_epi32, _mm256_or_si256, _mm256_rol_epi32, _mm256_setr_epi8,
     _mm256_shuffle_epi8, _mm256_slli_epi32, _mm256_srli_epi32, _mm256_xor_si256, _mm512_add_epi32,
-    _mm512_rol_epi32, _mm512_xor_si512,
+    _mm512_broadcast_i32x4, _mm512_rol_epi32, _mm512_setr_epi64, _mm512_shuffle_epi32,
+    _mm512_shuffle_i32x4, _mm512_xor_si512,
 };
 
 use zeroize::Zeroize;
 
 use crate::x86_64::{
     Avx2, Avx512, Avx512Vl, Dest, LANES, LANES512, LaneSet, finish_lanes, finish_lanes512,
-    input_lanes, input_lanes512, xor_scalar_words,
+    input_lanes, input_lanes512, store512, xor_scalar_words,
 };
 
 /// Blocks (including a trailing partial one) a run may hold to be served by
@@ -86,6 +88,22 @@ impl super::Kernel for Kernel {
             LaneSet::Avx512(avx512) | LaneSet::Avx512Vl(avx512, _) => {
                 xor_chunk_avx512(avx512, state, counter, input, output, partial)
             }
+        }
+    }
+
+    #[inline]
+    fn write_ietf_prefix(self, cipher: &super::ChaCha20, output: &mut [[u8; 64]]) {
+        match self.0 {
+            LaneSet::Avx512(avx512) | LaneSet::Avx512Vl(avx512, _) if output.len() <= 4 => {
+                write_ietf_prefix_avx512(avx512, &cipher.state, output);
+            }
+            _ => self.xor_small(
+                &cipher.state,
+                cipher.counter(),
+                None,
+                output.as_flattened_mut(),
+                None,
+            ),
         }
     }
 
@@ -299,6 +317,66 @@ macro_rules! quarter_round512 {
         $x[$c] = _mm512_add_epi32($x[$c], $x[$d]);
         $x[$b] = _mm512_rol_epi32::<7>(_mm512_xor_si512($x[$b], $x[$c]));
     };
+}
+
+/// Writes up to four IETF blocks starting at counter 0. Each ZMM vector
+/// holds one ChaCha20 row, with a different block in each 128-bit lane.
+/// This takes two vector quarter rounds per double round instead of the
+/// bulk layout's eight; shuffling words in each 128-bit lane aligns the
+/// diagonals. The working vectors flow only through inlined operations,
+/// so a wipe would force them into memory. The caller wipes `output`.
+#[inline(never)]
+#[target_feature(enable = "avx512f")]
+fn write_ietf_prefix_avx512_unchecked(state: &[u32; 16], output: &mut [[u8; 64]]) {
+    let rows = state.as_chunks::<4>().0;
+    macro_rules! broadcast_row {
+        ($i:literal) => {{
+            let [a, b, c, d] = &rows[$i];
+            _mm512_broadcast_i32x4(_mm_setr_epi32(*a as i32, *b as i32, *c as i32, *d as i32))
+        }};
+    }
+    let a = broadcast_row!(0);
+    let b = broadcast_row!(1);
+    let c = broadcast_row!(2);
+    let d = _mm512_add_epi32(broadcast_row!(3), _mm512_setr_epi64(0, 0, 1, 0, 2, 0, 3, 0));
+    let mut x = [a, b, c, d];
+    for _ in 0..10 {
+        quarter_round512!(x, 0, 1, 2, 3);
+        x[1] = _mm512_shuffle_epi32::<0x39>(x[1]); // [1, 2, 3, 0]
+        x[2] = _mm512_shuffle_epi32::<0x4e>(x[2]); // [2, 3, 0, 1]
+        x[3] = _mm512_shuffle_epi32::<0x93>(x[3]); // [3, 0, 1, 2]
+        quarter_round512!(x, 0, 1, 2, 3);
+        x[1] = _mm512_shuffle_epi32::<0x93>(x[1]);
+        x[2] = _mm512_shuffle_epi32::<0x4e>(x[2]);
+        x[3] = _mm512_shuffle_epi32::<0x39>(x[3]);
+    }
+    let a = _mm512_add_epi32(x[0], a);
+    let b = _mm512_add_epi32(x[1], b);
+    let c = _mm512_add_epi32(x[2], c);
+    let d = _mm512_add_epi32(x[3], d);
+
+    // Gather lane i from each row into block i: first [a, a, b, b]
+    // and [c, c, d, d], then the even lanes of those two vectors.
+    macro_rules! store_block {
+        ($i:literal) => {
+            if let Some(block) = output.get_mut($i) {
+                let ab = _mm512_shuffle_i32x4::<{ $i * 0x55 }>(a, b);
+                let cd = _mm512_shuffle_i32x4::<{ $i * 0x55 }>(c, d);
+                store512(block, _mm512_shuffle_i32x4::<0x88>(ab, cd));
+            }
+        };
+    }
+    store_block!(0);
+    store_block!(1);
+    store_block!(2);
+    store_block!(3);
+}
+
+#[inline(always)]
+fn write_ietf_prefix_avx512(_: Avx512, state: &[u32; 16], output: &mut [[u8; 64]]) {
+    // SAFETY: the token proves the CPU supports AVX-512F and AVX2, the
+    // features the kernel is compiled for.
+    unsafe { write_ietf_prefix_avx512_unchecked(state, output) }
 }
 
 /// XORs the keystream for blocks `counter .. counter + LANES512` into
@@ -567,6 +645,25 @@ fn xor_chunk_avx512_with_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_avx512_ietf_prefix_matches_scalar() {
+        let Some(avx512) = Avx512::new() else {
+            return;
+        };
+        let key = core::array::from_fn(|i| (i * 7) as u8);
+        let nonce = [0xff, 0xff, 0xff, 0xff, 4, 5, 6, 7, 8, 9, 10, 11];
+        let cipher = super::super::ChaCha20::ietf(&key, &nonce, 0);
+        let mut expected = [[0; 64]; 4];
+        for (i, block) in expected.iter_mut().enumerate() {
+            super::super::chacha20_soft::block(&cipher.state, cipher.counter() + i as u64, block);
+        }
+        for blocks in 1..=4 {
+            let mut actual = [[0; 64]; 4];
+            write_ietf_prefix_avx512(avx512, &cipher.state, &mut actual[..blocks]);
+            assert_eq!(actual[..blocks], expected[..blocks]);
+        }
+    }
 
     /// The register-scheduled scalar double round equals the portable one
     /// for random states.
