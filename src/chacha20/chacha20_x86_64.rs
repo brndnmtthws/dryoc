@@ -395,23 +395,13 @@ fn xor_chunk_avx512_unchecked(
     output: &mut [u8],
     partial: Option<&mut [u8; 64]>,
 ) {
+    let mut dest = Dest::new(LANES512, input, output, partial);
+
     let initial = input_lanes512!(state, counter, 12, 13);
     let mut x = initial;
     for _ in 0..10 {
         super::chacha20_double_round!(quarter_round512, x);
     }
-    // Most long buffer-to-buffer runs fill every lane. Expose the exact
-    // buffer lengths before transposing so none of the sixteen stores has
-    // to test for a missing block, a partial slot, or in-place input.
-    if let (Some(src), Some(dst)) = (
-        input.and_then(<[u8]>::first_chunk::<{ LANES512 * 64 }>),
-        output.first_chunk_mut::<{ LANES512 * 64 }>(),
-    ) {
-        let mut dest = Dest::new(LANES512, Some(src), dst, None);
-        finish_lanes512!(x, &initial, &mut dest);
-        return;
-    }
-    let mut dest = Dest::new(LANES512, input, output, partial);
     finish_lanes512!(x, &initial, &mut dest);
 }
 
