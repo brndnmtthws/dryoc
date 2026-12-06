@@ -61,8 +61,8 @@ macro_rules! column {
     }};
 }
 
-// Four field multiply-adds. Every operand limb (including the addend) must
-// be below 2^52. Move each high piece one limb up with weight 2 (52 bits
+// Independent field multiply-adds. Every operand limb (including the addend)
+// must be below 2^52. Move each high piece one limb up with weight 2 (52 bits
 // to 51), then fold columns 5–9 into 0–4 with weight 19. Each folded column
 // is below 20 * (2^52 + 5 * 3 * 2^52) < 2^61, so after the first carry the
 // limbs are below 2^51 + 2^15, and after the second below 2^51 + 19.

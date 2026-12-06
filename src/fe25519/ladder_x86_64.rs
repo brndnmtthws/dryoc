@@ -107,11 +107,11 @@ pub(crate) fn ladder_xz(_: Avx512Ifma, n: &[u8; 32], p: &[u8; 32], out: &mut (Fe
 #[cfg(test)]
 mod tests {
     use super::super::tests::{encode, limbs_to_int};
-    use super::*;
+    use super::{column, *};
     use crate::utils::test_util::XorShift64;
 
     #[target_feature(enable = "avx512f,avx512ifma")]
-    fn products_unchecked(a: &[Fe; 4], b: &[Fe; 4], c: &[Fe; 4]) -> [Fe; 4] {
+    fn products_unchecked(a: &[Fe; 8], b: &[Fe; 8], c: &[Fe; 8]) -> [Fe; 8] {
         macro_rules! pack {
             ($set:ident) => {
                 limbs!(i => _mm512_setr_epi64(
@@ -119,12 +119,15 @@ mod tests {
                     $set[1].0[i] as i64,
                     $set[2].0[i] as i64,
                     $set[3].0[i] as i64,
-                    0, 0, 0, 0,
+                    $set[4].0[i] as i64,
+                    $set[5].0[i] as i64,
+                    $set[6].0[i] as i64,
+                    $set[7].0[i] as i64,
                 ))
             };
         }
         let p = mul_add!(pack!(a), pack!(b), pack!(c));
-        let mut out = [Fe::ZERO; 4];
+        let mut out = [Fe::ZERO; 8];
         for (i, v) in p.into_iter().enumerate() {
             let mut words = [0; 8];
             crate::x86_64::store_words512(&mut words, v);
@@ -161,7 +164,7 @@ mod tests {
             // SAFETY: the token check above proves the features required by
             // the test kernel.
             let out = unsafe { products_unchecked(&a, &b, &c) };
-            for lane in 0..4 {
+            for lane in 0..8 {
                 let expected =
                     limbs_to_int(&a[lane].0) * limbs_to_int(&b[lane].0) + limbs_to_int(&c[lane].0);
                 assert_eq!(
