@@ -361,16 +361,19 @@ field inversion; decapsulation also regenerates the ML-KEM key.
 
 ## X25519 and secretstream on Intel
 
-X25519 public-key derivation took 4.68 µs, down from 8.90 µs. The AVX-512IFMA
-implementation computes the odd and even basepoint sums together. For a peer's
-public key it instead groups independent field products within each ladder
-step. Both operations use fixed-count divsteps for the final inversion on BMI2.
+With `-Ctarget-cpu=native`, X25519 public-key derivation took 4.68 µs, down
+from 8.90 µs. The AVX-512IFMA implementation computes the odd and even
+basepoint sums together. For shared-secret computation, it groups independent
+field products within each ladder step. Both operations use fixed-count divsteps
+for the final inversion on BMI2. X-Wing uses X25519, so the tables also show
+the effect on key generation, encapsulation and decapsulation.
 Short secretstream pushes generate the MAC key, tag block and payload keystream
 in one four-block ChaCha20 run. The 16 KiB path did not measurably improve.
 
-These are medians of three runs per revision and flag setting on the **same**
-Xeon 6975P-C (`c8i.2xlarge`, 8 vCPUs), pinned to logical CPU 7. Before is
-`3032570`; after is `a6433b9` (`src/` tree `f67efb9cfcad`). The VM ran Debian
+Both revisions ran on one Xeon 6975P-C instance (`c8i.2xlarge`, 8 vCPUs),
+pinned to logical CPU 7. Each timing is the median of three runs per revision
+and flag setting. Before is `3032570`; after is `a6433b9` (`src/` tree
+`f67efb9cfcad`). The VM ran Debian
 13, Linux `6.12.118+deb13-cloud-amd64`, and `rustc 1.102.0-nightly (137d1d494)`.
 Both revisions used the same dependency lockfile, default backends with
 `--features nightly`, and bundled libsodium 1.0.22 (`libsodium-sys-stable`

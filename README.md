@@ -54,7 +54,7 @@ Pass `None` if you only need to protect the message. To tie the message to a rec
 
 ## Performance
 
-The table compares dryoc with libsodium 1.0.22 on the same buffers and a single core. For 1 MiB secret-box messages, dryoc delivered 2.71× libsodium’s throughput on the Intel Xeon 6975P-C and 3.99× on the Arm Neoverse V3 with `-Ctarget-cpu=native`. Results depend on the processor, operation, and message size.
+The table compares dryoc with libsodium 1.0.22 on the same buffers and a single core. Every row measures dryoc compiled with `-Ctarget-cpu=native`. Results depend on the processor, operation, and message size.
 
 | Workload | Intel Xeon 6975P-C (AVX-512) | Arm Neoverse V3 (NEON/SVE2) |
 | --- | ---: | ---: |
