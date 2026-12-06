@@ -1006,7 +1006,7 @@ mod tests {
         ) {
             let expected = so_push(so_push_state, message, ad, tag);
             let mut ciphertext =
-                vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
+                vec![0xa5u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
             crypto_secretstream_xchacha20poly1305_push(
                 push_state,
                 &mut ciphertext,
@@ -1047,7 +1047,7 @@ mod tests {
         /// block 2, after the MAC key and tag blocks) and around the vector
         /// kernels' 8-, 9- and 16-block chunks.
         fn boundary_lens() -> Vec<usize> {
-            let mut lens = vec![0, 1, 63, 64, 65, 127, 128, 129];
+            let mut lens = vec![0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129];
             for chunk in [8 * 64, 9 * 64, 16 * 64] {
                 lens.extend([
                     chunk - 129,
@@ -1073,10 +1073,9 @@ mod tests {
             let mut rng = crate::utils::test_util::XorShift64::new(0x7f4a_7c15_9e37_79b9);
             let key: Key = rng.next_bytes32();
             let mut push_state = State::new();
-            let mut header = Header::default();
-            crypto_secretstream_xchacha20poly1305_init_push(&mut push_state, &mut header, &key);
-            let mut pull_state = State::new();
-            crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &header, &key);
+            let header: Header = core::array::from_fn(|i| i as u8);
+            crypto_secretstream_xchacha20poly1305_init_pull(&mut push_state, &header, &key);
+            let mut pull_state = push_state.clone();
             let mut so_push_state = so_state(&push_state);
             let mut so_pull_state = so_state(&pull_state);
 
@@ -1087,7 +1086,7 @@ mod tests {
                 CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL,
                 0x42,
             ];
-            let ads: [&[u8]; 3] = [b"", b"aad", &[0x5a; 16]];
+            let ads: [&[u8]; 5] = [b"", b"aad", &[0x5a; 15], &[0x5a; 16], &[0x5a; 17]];
             for len in boundary_lens() {
                 let message: Vec<u8> = (0..len.div_ceil(8))
                     .flat_map(|_| rng.next_u64().to_le_bytes())
