@@ -361,7 +361,7 @@ field inversion; decapsulation also regenerates the ML-KEM key.
 
 ## X25519 and secretstream on Intel
 
-X25519 public-key derivation took 4.71 µs, down from 8.91 µs. The AVX-512IFMA
+X25519 public-key derivation took 4.68 µs, down from 8.90 µs. The AVX-512IFMA
 implementation computes the odd and even basepoint sums together. For a peer's
 public key it instead groups independent field products within each ladder
 step. Both operations use fixed-count divsteps for the final inversion on BMI2.
@@ -370,7 +370,7 @@ in one four-block ChaCha20 run. The 16 KiB path did not measurably improve.
 
 These are medians of three runs per revision and flag setting on the **same**
 Xeon 6975P-C (`c8i.2xlarge`, 8 vCPUs), pinned to logical CPU 7. Before is
-`3032570`; after is `9adddb2` (`src/` tree `266b60eac20e`). The VM ran Debian
+`3032570`; after is `a6433b9` (`src/` tree `f67efb9cfcad`). The VM ran Debian
 13, Linux `6.12.118+deb13-cloud-amd64`, and `rustc 1.102.0-nightly (137d1d494)`.
 Both revisions used the same dependency lockfile, default backends with
 `--features nightly`, and bundled libsodium 1.0.22 (`libsodium-sys-stable`
@@ -381,25 +381,25 @@ Each libsodium column comes from the corresponding *after* binary.
 
 | Operation | Before | After | Before / after | libsodium | libsodium / after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| X25519 public-key derivation | 8,905.39 | 4,705.90 | 1.89× | 10,721.88 | 2.28× |
-| X25519 shared-secret computation | 26,706.17 | 20,414.90 | 1.31× | 31,332.93 | 1.53× |
-| Secretstream push, 64 B | 216.65 | 183.81 | 1.18× | 368.67 | 2.01× |
-| Secretstream push, 16 KiB | 3,910.64 | 3,902.88 | 1.00× | 6,484.38 | 1.66× |
-| X-Wing key generation | 18,689.64 | 14,192.05 | 1.32× | 37,952.36 | 2.67× |
-| X-Wing encapsulation | 42,958.37 | 33,029.68 | 1.30× | 74,402.66 | 2.25× |
-| X-Wing decapsulation | 49,250.25 | 39,385.13 | 1.25× | 106,985.03 | 2.72× |
+| X25519 public-key derivation | 8,895.68 | 4,681.20 | 1.90× | 10,709.01 | 2.29× |
+| X25519 shared-secret computation | 26,701.58 | 20,387.67 | 1.31× | 31,374.13 | 1.54× |
+| Secretstream push, 64 B | 216.61 | 187.08 | 1.16× | 368.77 | 1.97× |
+| Secretstream push, 16 KiB | 3,908.61 | 3,907.27 | 1.00× | 6,585.33 | 1.69× |
+| X-Wing key generation | 18,679.43 | 14,196.82 | 1.32× | 38,236.38 | 2.69× |
+| X-Wing encapsulation | 42,940.06 | 33,119.05 | 1.30× | 74,474.03 | 2.25× |
+| X-Wing decapsulation | 49,257.27 | 39,441.54 | 1.25× | 107,284.59 | 2.72× |
 
 **`RUSTFLAGS` unset** (runtime dispatch), ns/op:
 
 | Operation | Before | After | Before / after | libsodium | libsodium / after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| X25519 public-key derivation | 8,709.17 | 4,976.88 | 1.75× | 10,670.96 | 2.14× |
-| X25519 shared-secret computation | 25,309.65 | 20,551.16 | 1.23× | 31,322.03 | 1.52× |
-| Secretstream push, 64 B | 216.70 | 184.03 | 1.18× | 368.57 | 2.00× |
-| Secretstream push, 16 KiB | 3,901.52 | 3,907.06 | 1.00× | 6,578.55 | 1.68× |
-| X-Wing key generation | 21,191.82 | 16,528.79 | 1.28× | 38,181.19 | 2.31× |
-| X-Wing encapsulation | 45,399.37 | 35,786.93 | 1.27× | 74,480.77 | 2.08× |
-| X-Wing decapsulation | 53,918.87 | 43,200.40 | 1.25× | 107,240.51 | 2.48× |
+| X25519 public-key derivation | 8,730.30 | 4,966.17 | 1.76× | 10,710.38 | 2.16× |
+| X25519 shared-secret computation | 25,327.45 | 20,516.30 | 1.23× | 31,337.39 | 1.53× |
+| Secretstream push, 64 B | 216.61 | 181.97 | 1.19× | 368.34 | 2.02× |
+| Secretstream push, 16 KiB | 3,902.62 | 3,913.09 | 1.00× | 6,477.35 | 1.66× |
+| X-Wing key generation | 21,197.82 | 16,668.49 | 1.27× | 38,181.76 | 2.29× |
+| X-Wing encapsulation | 45,455.55 | 35,876.10 | 1.27× | 74,577.65 | 2.08× |
+| X-Wing decapsulation | 53,910.17 | 43,403.76 | 1.24× | 107,514.80 | 2.48× |
 
 To reproduce, run the [X25519 and secretstream benchmark command](#x25519-and-secretstream-on-arm)
 below, adding `'classic::crypto_kem_xwing::benches::'` as a third filter.
