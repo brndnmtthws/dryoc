@@ -7,7 +7,7 @@ produced by one verify and decrypt under the other. Constants match
 libsodium (`src/constants.rs` asserts equality against libsodium's headers
 in the native tests). Native compatibility tests (`#[cfg(dryoc_native_tests)]`
 throughout `src/`, via the `libsodium-sys-stable` dev-dependency and the
-wrappers in `src/native_test_util.rs`) check dryoc against libsodium 1.0.22.
+wrappers in `src/native_test_util.rs`) check dryoc against libsodium 1.0.23.
 
 The exceptions are deliberate, documented at each function, and summarized
 here.
@@ -15,7 +15,7 @@ here.
 ## Implemented
 
 Supported libsodium operations are checked against
-[1.0.22](https://github.com/jedisct1/libsodium/releases/tag/1.0.22-RELEASE).
+[1.0.23](https://github.com/jedisct1/libsodium/releases/tag/1.0.23-RELEASE).
 APIs marked as [dryoc extensions](#dryoc-extensions) are not part of libsodium.
 
 * [Public-key authenticated encryption](https://docs.rs/dryoc/latest/dryoc/dryocbox/index.html) (`crypto_box_*`) [libsodium link](https://doc.libsodium.org/public-key_cryptography/authenticated_encryption)
@@ -89,6 +89,17 @@ dryoc rejects. See `src/classic/crypto_core.rs`.
 `ED25519_NONDETERMINISTIC` signing mode; signatures are deterministic. See
 `src/classic/crypto_sign.rs`.
 
+### Password-hash rehash checks follow libsodium's stable branch
+
+`crypto_pwhash_str_needs_rehash` returns `true` for every valid Argon2i
+string, because Argon2i is no longer the default algorithm, and accepts valid
+strings longer than `CRYPTO_PWHASH_STRBYTES`. libsodium made both changes on
+its stable branch on December 21, 2026
+([`300d748b95`](https://github.com/jedisct1/libsodium/commit/300d748b95),
+[`004a4914d3`](https://github.com/jedisct1/libsodium/commit/004a4914d3)).
+The 1.0.23 release and earlier return `0` for an Argon2i string whose costs
+match, and reject the longer strings. See `src/classic/crypto_pwhash.rs`.
+
 ### Secretstream quirks preserved
 
 `crypto_secretstream_xchacha20poly1305_push`/`pull` replicate libsodium's
@@ -106,6 +117,7 @@ implemented. Other crates may provide equivalent functionality.
 
 * [AEAD constructions](https://doc.libsodium.org/secret-key_cryptography/aead) beyond the ChaCha20-Poly1305-IETF variants, including AEGIS-128L/256, AES256-GCM, and the legacy 64-bit-nonce ChaCha20-Poly1305 construction
 * XChaCha20-Poly1305 box and secretbox variants (`crypto_box_curve25519xchacha20poly1305_*`, `crypto_secretbox_xchacha20poly1305_*`)
+* ML-DSA-44 and SLH-DSA-SHA2-128s signatures (`crypto_pqsign_mldsa44_*`, `crypto_pqsign_slhdsa_sha2128s_*`), added in libsodium 1.0.23. dryoc's own post-quantum signatures use [other parameter sets](#dryoc-extensions)
 * Deterministic random data for reproducible tests (`randombytes_buf_deterministic`)
 * Short-input hash variants beyond SipHash-2-4 with 64-bit output (`crypto_shorthash_siphashx24_*`)
 * [IP address encryption](https://doc.libsodium.org/secret-key_cryptography/ip_address_encryption) (`crypto_ipcrypt_*`, `sodium_ip2bin`, `sodium_bin2ip`), added in libsodium 1.0.21

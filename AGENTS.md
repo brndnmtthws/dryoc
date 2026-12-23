@@ -328,7 +328,7 @@ annotated tag, which starts `publish.yml`.
   (`results-<arch>.dat`) and the gnuplot script that renders the charts.
 - `src/native_test_util.rs`: safe wrappers over the libsodium FFI calls
   (from the `libsodium-sys-stable` dev-dependency, currently libsodium
-  1.0.22) shared by the `dryoc_native_tests` compatibility tests.
+  1.0.23) shared by the `dryoc_native_tests` compatibility tests.
 - `tests/integration_tests.rs`: public behavior and feature integration.
 - `fuzz/`: cargo-fuzz target workspace.
 - `python/`: PyPI package `dryoc`, built with PyO3 and maturin as one
