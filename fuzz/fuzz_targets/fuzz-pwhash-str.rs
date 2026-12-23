@@ -5,13 +5,15 @@
 //! the target down; instead every accepted string is checked for invariants
 //! that hold for libsodium's format:
 //!
-//! - parsing and verification accept valid strings, while `needs_rehash` and
-//!   string re-encoding also require the value to fit libsodium's fixed buffer;
+//! - parsing, verification and `needs_rehash` accept valid strings of any
+//!   length, while string re-encoding also requires the value to fit
+//!   libsodium's fixed buffer;
 //! - the format is canonical (minimal decimals, unpadded base64 with zero pad
 //!   bits), so re-encoding an in-range accepted string reproduces it exactly;
 //! - an accepted string is `$argon2i$` or `$argon2id$`, then
-//!   `v=19$m=M,t=T,p=P$`, and needs no rehash for exactly its own `T` and `M`
-//!   KiB.
+//!   `v=19$m=M,t=T,p=P$`;
+//! - an Argon2id string needs no rehash for exactly its own `T` and `M` KiB,
+//!   and an Argon2i string always needs one.
 //!
 //! Valid argon2i/argon2id strings (generated with dryoc and verified by
 //! libsodium, at minimal costs) and boundary cases live in
@@ -63,9 +65,7 @@ fuzz_target!(|data: &[u8]| {
             CRYPTO_PWHASH_MEMLIMIT_INTERACTIVE,
         );
         let parsed = PwHash::<Vec<u8>, Vec<u8>>::from_string(&hashed_password);
-        if hashed_password.len() < CRYPTO_PWHASH_STRBYTES {
-            assert_eq!(rehash.is_ok(), parsed.is_ok(), "{hashed_password:?}");
-        }
+        assert_eq!(rehash.is_ok(), parsed.is_ok(), "{hashed_password:?}");
 
         let Ok(parsed) = parsed else {
             // Rejected before any hashing, so this stays cheap.
@@ -73,16 +73,19 @@ fuzz_target!(|data: &[u8]| {
             return;
         };
         if hashed_password.len() >= CRYPTO_PWHASH_STRBYTES {
-            assert!(rehash.is_err(), "oversized needs_rehash accepted");
-            assert!(parsed.to_encoded_string().is_err(), "oversized re-encode accepted");
-            return;
+            assert!(
+                parsed.to_encoded_string().is_err(),
+                "oversized re-encode accepted"
+            );
+        } else {
+            let encoded = parsed.to_encoded_string().expect("re-encode");
+            assert_eq!(encoded, hashed_password, "not canonical");
         }
-        assert_eq!(parsed.to_encoded_string().expect("re-encode"), hashed_password, "not canonical");
         let (m_cost, t_cost) = costs(&hashed_password);
         let memlimit = usize::try_from(m_cost * 1024).expect("memlimit fits");
         assert_eq!(
             crypto_pwhash_str_needs_rehash(&hashed_password, t_cost, memlimit).ok(),
-            Some(false)
+            Some(hashed_password.starts_with("$argon2i$"))
         );
         if let Some(other_t) = t_cost.checked_add(1).filter(|&t| t <= u64::from(u32::MAX)) {
             assert_eq!(

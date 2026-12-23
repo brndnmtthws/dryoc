@@ -694,11 +694,19 @@ pub(crate) fn verify_pwhash_parts(
     verify_ct(hash.as_slice(), expected_hash)
 }
 
-/// Checks if the parameters for `hashed_password` match those passed to the
-/// function. Returns `false` if the parameters match, and `true` if the
-/// parameters are mismatched (requiring a rehash).
+/// Checks whether `hashed_password` should be replaced with a new hash the next
+/// time the user logs in. Returns `false` if it uses Argon2id, the default
+/// algorithm, with the costs given by `opslimit` and `memlimit`, and `true`
+/// otherwise.
 ///
-/// Compatible with libsodium's `crypto_pwhash_str_needs_rehash`.
+/// Every valid Argon2i string needs a rehash, even if its costs match. If you
+/// hash with Argon2i on purpose, compare the costs yourself, or this function
+/// will ask for a rehash at every login.
+///
+/// Matches `crypto_pwhash_str_needs_rehash` on libsodium's stable branch since
+/// December 21, 2026. Earlier versions, including the 1.0.23 release, return 0
+/// for an Argon2i string whose costs match, and reject strings that do not fit
+/// in [`CRYPTO_PWHASH_STRBYTES`] bytes.
 ///
 /// # Errors
 ///
@@ -711,13 +719,11 @@ pub fn crypto_pwhash_str_needs_rehash(
     opslimit: u64,
     memlimit: usize,
 ) -> Result<bool, Error> {
-    validate_length!(
-        max CRYPTO_PWHASH_STRBYTES - 1,
-        hashed_password.len(),
-        crate::ErrorContext::PasswordHash
-    );
     let (t_cost, m_cost) = convert_costs_checked(opslimit, memlimit)?;
     let pwhash = Pwhash::parse_encoded_pwhash(hashed_password)?;
+    let algorithm = pwhash.type_.ok_or(Error::missing_data(
+        crate::ErrorContext::PasswordHashAlgorithm,
+    ))?;
     let parsed_t_cost = pwhash.t_cost.ok_or(Error::missing_data(
         crate::ErrorContext::PasswordHashTimeCost,
     ))?;
@@ -725,11 +731,9 @@ pub fn crypto_pwhash_str_needs_rehash(
         crate::ErrorContext::PasswordHashMemoryCost,
     ))?;
 
-    if t_cost != parsed_t_cost || m_cost != parsed_m_cost {
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    Ok(algorithm != PasswordHashAlgorithm::Argon2id13
+        || t_cost != parsed_t_cost
+        || m_cost != parsed_m_cost)
 }
 
 #[cfg(test)]
@@ -1301,10 +1305,16 @@ mod tests {
                 crypto_pwhash_str_needs_rehash(&encoded, 1, 8192).is_err(),
                 "needs_rehash: {name}"
             );
+            // A malformed Argon2i string is an error, not a rehash.
+            let argon2i = encoded.replacen("$argon2id$", "$argon2i$", 1);
+            assert!(
+                crypto_pwhash_str_needs_rehash(&argon2i, 1, 8192).is_err(),
+                "argon2i needs_rehash: {name}"
+            );
         }
 
-        // Parsing and verification accept long hashes, unlike generation,
-        // which writes into libsodium's fixed-size output buffer.
+        // Parsing, verification and rehash checks accept long hashes, unlike
+        // generation, which writes into libsodium's fixed-size output buffer.
         let salt = [0x5au8; 16];
         let mut hash = [0u8; 64];
         argon2_hash(
@@ -1323,7 +1333,8 @@ mod tests {
         assert_eq!(long.len(), 136);
         Pwhash::parse_encoded_pwhash(&long).expect("long hash parses");
         crypto_pwhash_str_verify(&long, b"password").expect("long hash verifies");
-        assert!(crypto_pwhash_str_needs_rehash(&long, 1, 8192).is_err());
+        assert!(!crypto_pwhash_str_needs_rehash(&long, 1, 8192).expect("rehash"));
+        assert!(crypto_pwhash_str_needs_rehash(&long, 2, 8192).expect("rehash"));
         let encoded = exact_max_password_hash();
         Pwhash::parse_encoded_pwhash(&encoded).expect("max string parses");
         crypto_pwhash_str_verify(&encoded, b"password").expect("max string verifies");
@@ -1332,7 +1343,10 @@ mod tests {
 
         Pwhash::parse_encoded_pwhash(&argon2i).expect("algorithm mutation parses");
         assert!(crypto_pwhash_str_verify(&argon2i, b"password").is_err());
-        assert!(!crypto_pwhash_str_needs_rehash(&argon2i, 1, 8192).expect("rehash"));
+        // Argon2i is not the default algorithm, so matching costs don't matter.
+        assert!(crypto_pwhash_str_needs_rehash(&argon2i, 1, 8192).expect("rehash"));
+        assert!(crypto_pwhash_str_needs_rehash(&argon2i, 2, 8192).expect("rehash"));
+        assert!(crypto_pwhash_str_needs_rehash(&argon2i, u64::from(u32::MAX) + 1, 8192).is_err());
 
         let parallel = FIXED_PASSWORD_HASH_M16.replace("p=1", "p=2");
         Pwhash::parse_encoded_pwhash(&parallel).expect("parallelism mutation parses");
@@ -1341,7 +1355,7 @@ mod tests {
     }
 
     /// Invalid parser/verify/rehash results in the mutation matrix agree with
-    /// libsodium, including canonical pad bits and oversized rehash input.
+    /// libsodium, including canonical pad bits.
     #[cfg(all(feature = "base64", dryoc_native_tests))]
     #[test]
     fn mutation_matrix_matches_libsodium() {
@@ -1376,23 +1390,61 @@ mod tests {
     fn algorithm_and_parallelism_mutations_match_libsodium() {
         use crate::native_test_util::{pwhash_str_needs_rehash, pwhash_str_verify};
 
-        for (encoded, memlimit) in [
-            (
-                FIXED_PASSWORD_HASH.replacen("$argon2id$", "$argon2i$", 1),
-                8192,
-            ),
-            (FIXED_PASSWORD_HASH_M16.replace("p=1", "p=2"), 16_384),
+        let argon2i = FIXED_PASSWORD_HASH.replacen("$argon2id$", "$argon2i$", 1);
+        let parallel = FIXED_PASSWORD_HASH_M16.replace("p=1", "p=2");
+        for encoded in [&argon2i, &parallel] {
+            assert_eq!(
+                crypto_pwhash_str_verify(encoded, b"password").is_ok(),
+                pwhash_str_verify(encoded, b"password")
+            );
+        }
+        for (encoded, opslimit, memlimit) in [
+            (&argon2i, 2, 8192),
+            (&parallel, 1, 16_384),
+            (&parallel, 2, 16_384),
         ] {
             assert_eq!(
-                crypto_pwhash_str_verify(&encoded, b"password").is_ok(),
-                pwhash_str_verify(&encoded, b"password")
-            );
-            assert_eq!(
-                crypto_pwhash_str_needs_rehash(&encoded, 1, memlimit).expect("rehash"),
-                pwhash_str_needs_rehash(&encoded, 1, memlimit) == Ok(true)
+                Ok(crypto_pwhash_str_needs_rehash(encoded, opslimit, memlimit).expect("rehash")),
+                pwhash_str_needs_rehash(encoded, opslimit, memlimit)
             );
         }
     }
+
+    /// Argon2i strings with matching costs, and strings longer than
+    /// `CRYPTO_PWHASH_STRBYTES`, follow libsodium's stable branch (commits
+    /// `300d748b95` and `004a4914d3`). `libsodium-sys-stable` 1.25.0 links a
+    /// build with those commits on Windows only. Elsewhere it compiles the
+    /// 1.0.23 release, which returns 0 for the first and rejects the second.
+    #[cfg(all(feature = "base64", dryoc_native_tests))]
+    #[test]
+    fn needs_rehash_matches_libsodium_stable() {
+        use crate::native_test_util::pwhash_str_needs_rehash;
+
+        let argon2i = FIXED_PASSWORD_HASH.replacen("$argon2id$", "$argon2i$", 1);
+        // Parsed only, so the 64-byte hash need not match a password.
+        let long = pwhash_to_string(
+            PasswordHashAlgorithm::Argon2id13,
+            1,
+            8,
+            1,
+            &[0x5au8; 16],
+            &[0xa5u8; 64],
+        );
+        assert!(long.len() >= CRYPTO_PWHASH_STRBYTES);
+
+        for (encoded, expected, before) in [(&argon2i, true, Ok(false)), (&long, false, Err(()))] {
+            assert_eq!(
+                crypto_pwhash_str_needs_rehash(encoded, 1, 8192).expect("rehash"),
+                expected
+            );
+            let sodium = pwhash_str_needs_rehash(encoded, 1, 8192);
+            assert!(
+                sodium == Ok(expected) || (cfg!(not(windows)) && sodium == before),
+                "{encoded}: libsodium returned {sodium:?}"
+            );
+        }
+    }
+
     /// The longest encodable string (`CRYPTO_PWHASH_STRBYTES - 1` bytes, a
     /// 66-byte hash) verifies and reports `needs_rehash` exactly as libsodium.
     #[cfg(all(feature = "base64", dryoc_native_tests))]
