@@ -59,6 +59,11 @@ pub(crate) const SQRT_M1: Fe = Fe([
     0x0002_b832_4804_fc1d,
 ]);
 
+/// `-1`.
+const MINUS_ONE: Fe = Fe::ONE.canonical_neg();
+/// `-sqrt(-1)`, the other root.
+const MINUS_SQRT_M1: Fe = SQRT_M1.canonical_neg();
+
 /// Element of GF(2^255 - 19) as five little-endian radix-2^51 limbs.
 ///
 /// Multiply and square results are weakly reduced (each limb below
@@ -150,7 +155,7 @@ impl Fe {
     /// Carries every limb once; limbs below 2^64 - 2^59 come out below
     /// `2^51 + 19 * 2^13`.
     #[inline(always)]
-    fn reduce(self) -> Fe {
+    pub(crate) fn reduce(self) -> Fe {
         let l = self.0;
         Fe([
             (l[0] & MASK51) + (l[4] >> 51) * 19,
@@ -366,6 +371,46 @@ impl Fe {
         unsafe { Self::sqrt_ratio_i_bmi2_unchecked(u, v) }
     }
 
+    /// Square root of `self`, or of `2 * self` when `self` is a nonsquare (2 is
+    /// one too, so exactly one of them exists for a nonzero `self`), with a
+    /// mask that is all ones in the first case and zero in the second. Zero
+    /// is a square with root zero. Either root may be returned.
+    ///
+    /// Selection is by masks, so timing does not depend on the value.
+    #[inline(always)]
+    pub(crate) fn sqrt_or_sqrt_double(&self) -> (u64, Fe) {
+        // With `e = self^((p - 5) / 8)`, `(self e)^2 = chi self` for the
+        // fourth root of unity `chi = self^((p - 1) / 4)`.
+        let e = self.pow_p58();
+        let root = self.mul(&e);
+        let chi = root.mul(&e).canonical_words();
+        let is_minus_one = MINUS_ONE.equal_to_words(&chi);
+        let is_i = SQRT_M1.equal_to_words(&chi);
+        let is_minus_i = MINUS_SQRT_M1.equal_to_words(&chi);
+
+        // `i^2 = -1`, `(i - 1)^2 = -2i` and `(i + 1)^2 = 2i` turn `chi` into
+        // 1, 2 and 2.
+        let mut factor = Fe::ONE;
+        factor.conditional_assign(&SQRT_M1, is_minus_one);
+        factor.conditional_assign(&SQRT_M1.add(&MINUS_ONE), is_i);
+        factor.conditional_assign(&SQRT_M1.add(&Fe::ONE), is_minus_i);
+        (!(is_i | is_minus_i), root.mul(&factor))
+    }
+
+    /// All ones when `self` is the fourth power of a nonzero element, that is
+    /// when `self^((p - 1) / 4) = 1`, and zero otherwise.
+    #[inline(always)]
+    pub(crate) fn is_nonzero_fourth_power(&self) -> u64 {
+        self.pow_p58().square().mul(self).equal(&Fe::ONE)
+    }
+
+    /// All ones when both hold the same field element and zero otherwise, in
+    /// constant time.
+    #[inline(always)]
+    pub(crate) fn equal(&self, other: &Fe) -> u64 {
+        self.equal_to_words(&other.canonical_words())
+    }
+
     /// All-ones on equality with an already canonical field element. Combine
     /// differences across every word before passing the result through subtle.
     #[inline(always)]
@@ -392,6 +437,20 @@ impl Fe {
     #[inline(always)]
     pub(crate) fn neg(&self) -> Fe {
         Fe::ZERO.sub(self)
+    }
+
+    /// `-self` for a nonzero constant with limbs below `2^51`, whose lowest
+    /// limb is at most `2^51 - 19`, as `p - self` limb-wise: canonical, with
+    /// limbs below `2^51`. Anything else fails to compile.
+    pub(crate) const fn canonical_neg(&self) -> Fe {
+        let l = self.0;
+        Fe([
+            MASK51 - 18 - l[0],
+            MASK51 - l[1],
+            MASK51 - l[2],
+            MASK51 - l[3],
+            MASK51 - l[4],
+        ])
     }
 
     /// Replaces `self` with `other` when `mask` is all ones and leaves it when
@@ -694,6 +753,54 @@ mod tests {
         }
     }
 
+    /// `sqrt_or_sqrt_double`, `is_nonzero_fourth_power` and `equal` agree with
+    /// their definitions, on small values, random ones, and fourth powers
+    /// times each fourth root of unity, 2 and `i`-multiples of 2.
+    #[test]
+    fn test_square_and_fourth_power_checks_against_bigint() {
+        let p = prime();
+        let one = BigUint::from(1u8);
+        let mut rng = XorShift64::new(0x5be0_cd19_1f83_d9ab);
+        let mut cases: Vec<Fe> = edge_operands()
+            .into_iter()
+            .filter(Fe::fits_mul_input)
+            .collect();
+        cases.extend((0..if cfg!(miri) { 3 } else { 40 }).map(|n| Fe([n, 0, 0, 0, 0])));
+        for _ in 0..if cfg!(miri) { 1 } else { 32 } {
+            let random = Fe::from_bytes(&rng.next_bytes32());
+            let fourth = random.square().square();
+            let double = fourth.add(&fourth);
+            cases.push(random);
+            for unit in [Fe::ONE, MINUS_ONE, SQRT_M1, MINUS_SQRT_M1] {
+                cases.push(fourth.mul(&unit));
+                cases.push(double.mul(&unit));
+            }
+        }
+
+        let (mut squares, mut fourths) = (0, 0);
+        for a in &cases {
+            let ia = int(a) % &p;
+            let zero = ia == BigUint::ZERO;
+            let square = zero || ia.modpow(&((&p - 1u8) >> 1), &p) == one;
+            let fourth = ia.modpow(&((&p - 1u8) >> 2), &p) == one;
+            let mask = |condition: bool| if condition { u64::MAX } else { 0 };
+
+            let (is_square, root) = a.sqrt_or_sqrt_double();
+            assert_eq!(is_square, mask(square), "{:x?}", a.0);
+            let target = if square { ia.clone() } else { (&ia << 1) % &p };
+            assert!(root.is_reduced());
+            assert_eq!(int(&root).modpow(&2u8.into(), &p), target, "{:x?}", a.0);
+
+            assert_eq!(a.is_nonzero_fourth_power(), mask(fourth), "{:x?}", a.0);
+            assert_eq!(a.equal(&Fe::ZERO), mask(zero), "{:x?}", a.0);
+            assert_eq!(a.equal(&Fe::from_bytes(&a.to_bytes())), u64::MAX);
+            assert_eq!(a.equal(&a.add(&Fe::ONE)), 0, "{:x?}", a.0);
+            squares += usize::from(square);
+            fourths += usize::from(fourth);
+        }
+        assert!(0 < fourths && fourths < squares && squares < cases.len());
+    }
+
     /// The register-only operations agree with the portable u128 versions,
     /// and their outputs are weakly reduced (every limb below 2^51 + 2^13,
     /// so they are valid inputs to the next operation), on random operands
@@ -803,6 +910,8 @@ mod tests {
         assert_eq!(EDWARDS_D.mul(&m121666).to_bytes(), m121665.neg().to_bytes());
         assert_eq!(SQRT_M1.square().to_bytes(), Fe::ONE.neg().to_bytes());
         assert!(!SQRT_M1.is_negative());
+        assert_eq!(MINUS_ONE.to_bytes(), Fe::ONE.neg().to_bytes());
+        assert_eq!(MINUS_SQRT_M1.to_bytes(), SQRT_M1.neg().to_bytes());
 
         // 4 / 1 has root 2; 2 is a nonsquare mod p (p = 5 mod 8).
         let four = Fe([4, 0, 0, 0, 0]);
