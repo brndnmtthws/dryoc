@@ -87,6 +87,14 @@ trait Kernel: Copy + core::fmt::Debug {
         partial: Option<&mut [u8; 64]>,
     );
 
+    /// Shortest run, in blocks including a trailing partial one, worth
+    /// [`Kernel::xor_small`] rather than dependent scalar blocks; by default
+    /// the same as for a full run.
+    #[inline]
+    fn small_min_blocks(self) -> usize {
+        self.tail_min_blocks()
+    }
+
     /// Whether [`Kernel::xor_chunk_with_block`] computes the extra block
     /// alongside the lane set rather than after it, which is what makes a
     /// run with a companion block worth choosing over a run and a scalar
@@ -403,7 +411,7 @@ impl ChaCha20 {
             return false;
         };
         let max = N.min(vector::SMALL_BLOCKS).min(kernel.blocks());
-        if !(kernel.tail_min_blocks()..=max).contains(&blocks) {
+        if !(kernel.small_min_blocks()..=max).contains(&blocks) {
             return false;
         }
         let mut batch = crate::utils::WideZeroizing::new([[0; 64]; N]);
@@ -586,18 +594,27 @@ impl ChaCha20 {
 
     /// [`apply`](Self::apply) with a chosen vector kernel (`None` for scalar
     /// blocks only): whole chunks through the kernel while enough blocks
-    /// remain, the rest through scalar blocks; a full chunk followed by
-    /// exactly one more block (whole or partial) takes that block as the
-    /// run's companion block when the kernel fuses it.
+    /// remain, a short tail through the kernel's small run, the rest through
+    /// scalar blocks; a full chunk followed by exactly one more block (whole
+    /// or partial) takes that block as the run's companion block when the
+    /// kernel fuses it.
     #[cfg(dryoc_stream_kernel)]
     fn apply_using<S: Sink>(&mut self, kernel: Option<vector::Kernel>, mut sink: S) {
         if let Some(kernel) = kernel {
             // A kernel run costs about the same whatever the number of blocks
-            // it is asked for, so from `tail_min_blocks` on even a partly
-            // used chunk beats a run of dependent scalar blocks.
+            // it is asked for, so from `tail_min_blocks` on (or
+            // `small_min_blocks`, for a tail that fits a small run) even a
+            // partly used one beats a run of dependent scalar blocks.
             let chunk = kernel.chunk();
             loop {
-                if sink.len().div_ceil(64) < kernel.tail_min_blocks() {
+                let blocks = sink.len().div_ceil(64);
+                let small = blocks <= vector::SMALL_BLOCKS;
+                let min_blocks = if small {
+                    kernel.small_min_blocks()
+                } else {
+                    kernel.tail_min_blocks()
+                };
+                if blocks < min_blocks {
                     break;
                 }
                 let len = (sink.len() / 64 * 64).min(chunk);
@@ -626,6 +643,14 @@ impl ChaCha20 {
                             self.counter().wrapping_add(kernel.blocks() as u64),
                             &mut partial,
                         ),
+                    );
+                } else if small {
+                    kernel.xor_small(
+                        &self.state,
+                        self.counter(),
+                        input,
+                        output,
+                        (partial_tail > 0).then_some(&mut partial),
                     );
                 } else {
                     kernel.xor_chunk(
@@ -1125,6 +1150,26 @@ mod tests {
             }
         }
 
+        /// The small run of each kernel, for the two blocks that have a path
+        /// of their own on NEON and for as many as a small run holds.
+        #[test]
+        fn test_kernel_small_run_matches_scalar_blocks() {
+            let cipher = ChaCha20::legacy(&[0x11u8; 32], &[0x22u8; 8], 0);
+            for kernel in kernels() {
+                for blocks in [2, vector::SMALL_BLOCKS.min(kernel.blocks())] {
+                    check_kernel_chunk(
+                        &(kernel, "small run"),
+                        blocks,
+                        &cipher.state,
+                        chacha20_soft::block,
+                        |counter, input, output, partial| {
+                            kernel.xor_small(&cipher.state, counter, input, output, partial)
+                        },
+                    );
+                }
+            }
+        }
+
         /// Every kernel the CPU supports plus the scalar-only path, each
         /// driven through the production driver.
         fn drivers() -> Vec<Option<vector::Kernel>> {
@@ -1138,6 +1183,7 @@ mod tests {
         fn threshold_lens() -> Vec<usize> {
             let mut lens: Vec<usize> = LENS.into();
             lens.extend([31, 127, 128, 200, 1024 + 32]);
+            lens.extend((0..=vector::SMALL_BLOCKS).flat_map(|b| [b * 64, b * 64 + 1, b * 64 + 63]));
             for kernel in kernels() {
                 let tail_min = kernel.tail_min_blocks() * 64;
                 let chunk = kernel.chunk();
@@ -1227,10 +1273,7 @@ mod tests {
         fn test_head_driver_matches_scalar_keystream_for_every_kernel() {
             let key = [0x77u8; 32];
             let nonce = [0x88u8; 8];
-            let mut lens = threshold_lens();
-            lens.extend(
-                (0..vector::SMALL_BLOCKS + 1).flat_map(|b| [b * 64, b * 64 + 1, b * 64 + 63]),
-            );
+            let lens = threshold_lens();
             for kernel in drivers() {
                 for &len in &lens {
                     let plaintext = pattern(len);
