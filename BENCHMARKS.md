@@ -438,6 +438,33 @@ taskset -c 7 cargo +nightly bench --lib --features nightly -- \
     'classic::crypto_secretstream_xchacha20poly1305::tests::native_tests::benches::'
 ```
 
+## Short ChaCha20 messages on NEON
+
+AArch64 CPUs without SVE2, such as Apple silicon, use the NEON ChaCha20 kernel,
+whose full chunk is nine blocks. Runs of two blocks now use two interleaved scalar
+blocks, and runs of three or four use a single four-block lane set. That covers
+short ChaCha20-Poly1305 and secretstream messages, plus the short tail of longer
+ones.
+
+These are Apple M3 Max timings: medians of three alternating runs per revision,
+`RUSTFLAGS` unset, without CPU affinity. Before is `769cbf2`; after is `70657e6`
+(`src/` tree `d963d473a398`). macOS 27.3.1, `rustc 1.102.0-nightly (5989b83b1)`,
+bundled libsodium 1.0.23 (`libsodium-sys-stable` 1.25.0). Spreads were at most 1.1%
+for dryoc and 2.4% for libsodium.
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ChaCha20-Poly1305 encrypt, 64 B | 234.92 ns | 160.86 ns | 1.46× | 208.08 ns | 1.29× |
+| ChaCha20-Poly1305 encrypt, 256 B | 337.34 ns | 299.16 ns | 1.13× | 477.59 ns | 1.60× |
+| Secretstream push, 64 B | 330.98 ns | 218.55 ns | 1.51× | 309.68 ns | 1.42× |
+| Secretstream push, 16 KiB | 7,675.81 ns | 7,592.24 ns | 1.01× | 23,749.01 ns | 3.13× |
+
+```sh
+cargo +nightly bench --lib --features nightly -- \
+    crypto_aead_chacha20poly1305_ietf::benches \
+    crypto_secretstream_xchacha20poly1305
+```
+
 ## Without `target-cpu=native`
 
 Same `cargo +nightly bench --features nightly` run with no `RUSTFLAGS` — what
