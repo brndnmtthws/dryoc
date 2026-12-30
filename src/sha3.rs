@@ -384,3 +384,40 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "nightly", dryoc_native_tests))]
+mod benches {
+    extern crate test;
+
+    use core::hint::black_box;
+
+    use super::*;
+    use crate::native_test_util as sodium;
+
+    fn bench(b: &mut test::Bencher, len: usize, hash: impl Fn(&[u8]) -> [u8; 32]) {
+        let message = vec![0x42; len];
+        assert_eq!(hash(&message), sodium::crypto_hash_sha3256(&message));
+        b.bytes = len as u64;
+        b.iter(|| hash(black_box(&message)));
+    }
+
+    #[bench]
+    fn sha3_256_64b_bench(b: &mut test::Bencher) {
+        bench(b, 64, Sha3256::compute);
+    }
+
+    #[bench]
+    fn sha3_256_16kib_bench(b: &mut test::Bencher) {
+        bench(b, 16 * 1024, Sha3256::compute);
+    }
+
+    #[bench]
+    fn libsodium_sha3_256_64b_bench(b: &mut test::Bencher) {
+        bench(b, 64, sodium::crypto_hash_sha3256);
+    }
+
+    #[bench]
+    fn libsodium_sha3_256_16kib_bench(b: &mut test::Bencher) {
+        bench(b, 16 * 1024, sodium::crypto_hash_sha3256);
+    }
+}

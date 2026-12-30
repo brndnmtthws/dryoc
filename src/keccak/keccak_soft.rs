@@ -1,5 +1,6 @@
 //! Portable scalar Keccak-p[1600] with lazy rotations, the single-state
-//! permutation on AArch64.
+//! permutation on AArch64 except on Apple CPUs with the SHA3 extension (see
+//! [`permute1_xor`](super::permute1_xor)).
 //!
 //! The `rho` rotation of every lane is not applied when the lane is
 //! computed but carried as a pending rotation into the next round, where it
@@ -103,6 +104,7 @@ fn bic_rol<const N: u32>(a: u64, b: u64) -> u64 {
 }
 
 /// Keccak-p[1600, `ROUNDS`] on one state, in place.
+#[cfg(test)]
 pub(super) fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
     permute_xor::<ROUNDS>(state, &[]);
 }
