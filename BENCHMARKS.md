@@ -359,6 +359,33 @@ X-Wing encapsulation and decapsulation take `30.53 µs` and `35.32 µs`
 respectively. Both derive the X25519 shared secret and public key with one
 field inversion; decapsulation also regenerates the ML-KEM key.
 
+## Ed25519 point validation
+
+`crypto_core_ed25519_is_valid_point` and `crypto_sign_ed25519_pk_to_curve25519`
+check that a point lies in the prime-order subgroup. The check now halves the point
+and tests a quartic residue instead of multiplying by the group order; libsodium
+1.0.23 uses the same method. Signature verification does not run this check.
+
+Medians of three alternating runs per revision with `RUSTFLAGS` unset, on core 7 on
+the Linux machines and without CPU affinity on macOS. Before is `769cbf2`; after is
+`5487d5f` (`src/` tree `0fe90f4183ee`). Bundled libsodium 1.0.23 (`libsodium-sys-stable`
+1.25.0). The compilers were `rustc 1.102.0-nightly` `5989b83b1` (M3) and `d25cb0721`
+(V3), and `rustc 1.103.0-nightly` `86e1353db` (Xeon). All spreads were below 0.5%.
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Point validation, Apple M3 Max | 16,625.53 ns | 8,502.26 ns | 1.96× | 9,726.99 ns | 1.14× |
+| Point validation, Neoverse V3 | 23,278.87 ns | 10,834.90 ns | 2.15× | 17,647.67 ns | 1.63× |
+| Point validation, Xeon 6975P-C | 22,052.84 ns | 9,735.06 ns | 2.27× | 15,635.75 ns | 1.61× |
+| Public key to X25519, Apple M3 Max | 17,670.05 ns | 9,586.73 ns | 1.84× | 10,786.87 ns | 1.13× |
+| Public key to X25519, Neoverse V3 | 24,327.31 ns | 11,891.20 ns | 2.05× | 19,129.68 ns | 1.61× |
+| Public key to X25519, Xeon 6975P-C | 23,792.67 ns | 11,536.18 ns | 2.06× | 17,096.26 ns | 1.48× |
+
+```sh
+cargo +nightly bench --lib --features nightly -- \
+    crypto_core::benches::ed25519 crypto_core::benches::libsodium_ed25519
+```
+
 ## X25519 and secretstream on Intel
 
 With `-Ctarget-cpu=native`, X25519 public-key derivation took 4.68 µs, down
