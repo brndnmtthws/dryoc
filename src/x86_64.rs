@@ -31,24 +31,13 @@ use core::arch::x86_64::{
 #[cfg(feature = "alloc")]
 use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
 
-// The 64-bit lane rotations serve the Argon2 kernels, which need `alloc`, and
-// the BLAKE2b kernels, which are compiled out (except in tests) when the
-// portable-SIMD BLAKE2b backend is selected. They are gated on the union of
-// those cfgs.
-#[cfg(any(
-    feature = "alloc",
-    test,
-    not(all(feature = "simd_backend", feature = "nightly"))
-))]
+// The 64-bit lane rotations serve the Argon2 kernels, which need `alloc`.
+#[cfg(feature = "alloc")]
 pub(crate) use lane_rotations::*;
 
 pub(crate) use crate::stream::Dest;
 
-#[cfg(any(
-    feature = "alloc",
-    test,
-    not(all(feature = "simd_backend", feature = "nightly"))
-))]
+#[cfg(feature = "alloc")]
 mod lane_rotations {
     use core::arch::x86_64::{
         __m256i, _mm256_add_epi64, _mm256_or_si256, _mm256_setr_epi8, _mm256_shuffle_epi32,
@@ -82,24 +71,6 @@ mod lane_rotations {
     #[target_feature(enable = "avx2")]
     pub(crate) fn ror32(v: __m256i) -> __m256i {
         _mm256_shuffle_epi32::<0xB1>(v)
-    }
-
-    // `ror24` and `ror16` are only used by the BLAKE2b kernels; Argon2 uses
-    // the tables directly.
-    /// Rotates every 64-bit lane right by 24 bits.
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    #[cfg(any(test, not(all(feature = "simd_backend", feature = "nightly"))))]
-    pub(crate) fn ror24(v: __m256i) -> __m256i {
-        core::arch::x86_64::_mm256_shuffle_epi8(v, ror24_table())
-    }
-
-    /// Rotates every 64-bit lane right by 16 bits.
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    #[cfg(any(test, not(all(feature = "simd_backend", feature = "nightly"))))]
-    pub(crate) fn ror16(v: __m256i) -> __m256i {
-        core::arch::x86_64::_mm256_shuffle_epi8(v, ror16_table())
     }
 
     /// Rotates every 64-bit lane right by 63 bits (left by one).

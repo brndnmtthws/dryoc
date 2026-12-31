@@ -38,7 +38,6 @@ test(/^types::tests::/)
 inherits = "miri-smoke"
 default-filter = '''
 test(=poly1305::poly1305_soft::tests::avx2_blocks_match_scalar)
-| test(=blake2b::blake2b_soft::tests::test_x86_64_compress_matches_portable)
 | test(=argon2::tests::test_fill_block_x86_64_matches_soft)
 | test(=chacha20::tests::vector_path::test_kernel_chunk_matches_scalar_blocks)
 | test(=salsa20::tests::vector_path::test_kernel_chunk_matches_scalar_blocks)

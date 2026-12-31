@@ -21,7 +21,8 @@ pub(crate) mod blake2b_aarch64;
 // The x86-64 kernels are only reached through the soft backend's `compress`.
 #[cfg(all(
     target_arch = "x86_64",
-    any(test, not(all(feature = "simd_backend", feature = "nightly")))
+    any(test, not(all(feature = "simd_backend", feature = "nightly"))),
+    not(miri)
 ))]
 pub(crate) mod blake2b_x86_64;
 

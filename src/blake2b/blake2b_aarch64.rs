@@ -1,14 +1,40 @@
 //! Register-scheduled rounds for AArch64.
 //!
-//! Each `G` step `z = (z ^ x) >>> r` is emitted as `ror z, z, #r` followed by
-//! `eor z, z, x, ror #r`: the rotation of `z` (ready one step earlier) leaves
-//! the dependency chain, so a step costs two dependent instructions instead
-//! of three. The message word is added to `a` before `b` is, for the same
-//! reason. Message words are loaded straight from the little-endian block
-//! with immediate offsets, so the working state and four temporaries fit in
-//! registers without spilling.
+//! Each `G` step `z = (z ^ x) >>> r` is emitted by [`xor_rotate!`] in the form
+//! that suits the CPU, and the message word is added to `a` before `b` is, so
+//! that it stays out of the dependency chain. Message words are loaded straight
+//! from the little-endian block with immediate offsets, so the working state
+//! and four temporaries fit in registers without spilling.
 
 use super::BLOCKBYTES;
+
+/// `$z = ($z ^ $x) >>> $r`.
+///
+/// Arm's cores XOR with a rotated operand in one cycle, so rotating `$z` first,
+/// which is ready one step before `$x`, leaves one instruction on the
+/// dependency chain.
+#[cfg(not(target_vendor = "apple"))]
+macro_rules! xor_rotate {
+    ($z:literal, $x:literal, $r:literal) => {
+        concat!(
+            "ror {", $z, "}, {", $z, "}, #", $r, "\n", "eor {", $z, "}, {", $z, "}, {", $x,
+            "}, ror #", $r, "\n",
+        )
+    };
+}
+
+/// `$z = ($z ^ $x) >>> $r`.
+///
+/// Apple's cores take two cycles for an XOR with a rotated operand, and issue
+/// fewer of them at once than of plain XORs and rotations.
+#[cfg(target_vendor = "apple")]
+macro_rules! xor_rotate {
+    ($z:literal, $x:literal, $r:literal) => {
+        concat!(
+            "eor {", $z, "}, {", $z, "}, {", $x, "}\n", "ror {", $z, "}, {", $z, "}, #", $r, "\n",
+        )
+    };
+}
 
 /// The first or second half of `G`: `a += b + m[$x]`, then two
 /// add/xor-rotate steps with rotations `$r1` and `$r2`.
@@ -43,22 +69,7 @@ macro_rules! half_g {
             "}, {",
             $b,
             "}\n",
-            "ror {",
-            $d,
-            "}, {",
-            $d,
-            "}, #",
-            $r1,
-            "\n",
-            "eor {",
-            $d,
-            "}, {",
-            $d,
-            "}, {",
-            $a,
-            "}, ror #",
-            $r1,
-            "\n",
+            xor_rotate!($d, $a, $r1),
             "add {",
             $c,
             "}, {",
@@ -66,22 +77,7 @@ macro_rules! half_g {
             "}, {",
             $d,
             "}\n",
-            "ror {",
-            $b,
-            "}, {",
-            $b,
-            "}, #",
-            $r2,
-            "\n",
-            "eor {",
-            $b,
-            "}, {",
-            $b,
-            "}, {",
-            $c,
-            "}, ror #",
-            $r2,
-            "\n",
+            xor_rotate!($b, $c, $r2),
         )
     };
 }
