@@ -276,8 +276,9 @@ annotated tag, which starts `publish.yml`.
 - `src/neon.rs`: AArch64 NEON load/store/transpose/XOR helpers shared by the
   `*_neon.rs` kernels.
 - `src/x86_64.rs`: the x86-64 CPU feature tokens (`Avx2`, `Avx512`,
-  `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Bmi2`) and the AVX2/AVX-512
-  load/store/transpose/XOR helpers shared by the `*_x86_64.rs` kernels.
+  `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Avx512Vbmi2`, `Bmi2`) and the
+  AVX2/AVX-512 load/store/transpose/XOR helpers shared by the `*_x86_64.rs`
+  kernels.
 - `src/x86.rs`: the CPU feature tokens (`Sha`, `Bmi`) of the kernels that
   32-bit x86 also has.
 - `src/wasm32.rs`: WebAssembly `simd128` load/store/transpose/XOR helpers

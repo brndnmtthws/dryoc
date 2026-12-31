@@ -288,7 +288,9 @@ fn test_compression_exhaustive() {
 }
 
 /// Every non-portable backend computes exactly the portable values for
-/// each kernel operation, including coefficients at the input bounds.
+/// each kernel operation, including coefficients at the input bounds. The
+/// multiply-add may give `q` where the portable code gives 0 or the
+/// reverse.
 #[test]
 fn test_backends_match_soft() {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
@@ -330,7 +332,12 @@ fn test_backends_match_soft() {
             let (mut r, mut expected) = ([0; N], [0; N]);
             Arith::Soft.basemul_acc(&mut expected, &a, &b);
             arith.basemul_acc(&mut r, &a, &b);
-            assert_eq!(r, expected, "{arith:?} basemul round {round}");
+            assert!(r.iter().all(|x| (0..=Q).contains(x)));
+            assert_eq!(
+                r.map(canonical),
+                expected.map(canonical),
+                "{arith:?} basemul round {round}"
+            );
 
             // Rows against one right-hand side: each row is its own
             // `basemul_acc`.
@@ -342,7 +349,12 @@ fn test_backends_match_soft() {
             let mut r = [[0; N]; 3];
             let [r0, r1, r2] = &mut r;
             arith.basemul_rows([r0, r1, r2], [&rows[0], &rows[1], &rows[2]], &b);
-            assert_eq!(r, expected, "{arith:?} basemul rows round {round}");
+            assert!(r.as_flattened().iter().all(|x| (0..=Q).contains(x)));
+            assert_eq!(
+                r.map(|r| r.map(canonical)),
+                expected.map(|r| r.map(canonical)),
+                "{arith:?} basemul rows round {round}"
+            );
 
             // The fused tails, on multiply and transform outputs plus noise
             // (and the message).
@@ -371,11 +383,25 @@ fn test_backends_match_soft() {
             decompress_u(&mut expected, &bytes);
             arith.decompress_u(&mut u, &bytes);
             assert_eq!(u, expected, "{arith:?} decompress_u round {round}");
+
+            let bytes: &[u8; 128] = bytes.first_chunk().unwrap();
+            let (mut r, mut expected) = ([0; N], [0; N]);
+            decompress_v(&mut expected, bytes);
+            arith.decompress_v(&mut r, bytes);
+            assert_eq!(r, expected, "{arith:?} decompress_v round {round}");
+            cbd2_poly(&mut expected, bytes);
+            arith.cbd2(&mut r, bytes);
+            assert_eq!(r, expected, "{arith:?} cbd2 round {round}");
+            let bytes: &[u8; 32] = bytes.first_chunk().unwrap();
+            poly_from_msg(&mut expected, bytes);
+            arith.poly_from_msg(&mut r, bytes);
+            assert_eq!(r, expected, "{arith:?} poly_from_msg round {round}");
         }
 
-        // `poly_to_msg` of every Barrett-reduced value `[0, q]`, each at
-        // every lane position of its byte (only the first under Miri).
-        for start in 0..if cfg!(miri) { 1 } else { 8 } {
+        // The encodings of every Barrett-reduced value `[0, q]` (and the
+        // decoding of every 12-bit value), each at every lane position of a
+        // vector (only the first under Miri).
+        for start in 0..if cfg!(miri) { 1 } else { 16 } {
             let mut values = (0..=Q).cycle().skip(start);
             for _ in 0..(Q as usize + 1).div_ceil(N) {
                 let p: Poly = std::array::from_fn(|_| values.next().unwrap());
@@ -383,7 +409,54 @@ fn test_backends_match_soft() {
                 poly_to_msg(&mut expected, &p);
                 arith.poly_to_msg(&mut m, &p);
                 assert_eq!(m, expected, "{arith:?} poly_to_msg from {start}");
+                let (mut bytes, mut expected) = ([0u8; POLYBYTES], [0u8; POLYBYTES]);
+                encode12(&mut expected, &p);
+                arith.encode12(&mut bytes, &p);
+                assert_eq!(bytes, expected, "{arith:?} encode12 from {start}");
+                let (mut v, mut expected) = ([0u8; 128], [0u8; 128]);
+                compress_v(&mut expected, &p);
+                arith.compress_v(&mut v, &p);
+                assert_eq!(v, expected, "{arith:?} compress_v from {start}");
+                let u: PolyVec = std::array::from_fn(|i| {
+                    let mut p = p;
+                    p.rotate_left(i);
+                    p
+                });
+                let mut bytes = [0u8; POLYVEC_COMPRESSEDBYTES];
+                let mut expected = [0u8; POLYVEC_COMPRESSEDBYTES];
+                compress_u(&mut expected, &u);
+                arith.compress_u(&mut bytes, &u);
+                assert_eq!(bytes, expected, "{arith:?} compress_u from {start}");
             }
+            let mut values = (0..4096u16).cycle().skip(start);
+            for _ in 0..4096 / N {
+                let p: [u16; N] = std::array::from_fn(|_| values.next().unwrap());
+                let mut bytes = [0u8; POLYBYTES];
+                for (bytes, &[a, b]) in bytes
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(p.as_chunks::<2>().0)
+                {
+                    *bytes = [a as u8, (a >> 8 | b << 4) as u8, (b >> 4) as u8];
+                }
+                let mut r = [0; N];
+                let valid = arith.decode12(&mut r, &bytes);
+                assert_eq!(r, p.map(|x| x as i16), "{arith:?} decode12 from {start}");
+                assert_eq!(valid, p.iter().all(|&x| x < Q as u16));
+            }
+        }
+        // One unreduced coefficient in any position fails the check.
+        for i in 0..N {
+            let mut p = [Q - 1; N];
+            let mut bytes = [0u8; POLYBYTES];
+            encode12(&mut bytes, &p);
+            assert!(arith.decode12(&mut p, &bytes), "{arith:?}");
+            let bits = Q as u16 ^ (Q as u16 - 1);
+            bytes[3 * i / 2] ^= (bits << (4 * (i % 2))) as u8;
+            bytes[3 * i / 2 + 1] ^= (bits << (4 * (i % 2)) >> 8) as u8;
+            assert!(!arith.decode12(&mut p, &bytes), "{arith:?} {i}");
+            assert_eq!(p[i], Q);
         }
     }
 }

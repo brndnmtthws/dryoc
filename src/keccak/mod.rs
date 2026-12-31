@@ -312,6 +312,40 @@ impl<const RATE: usize> Sponge<RATE, ROUNDS_FULL> {
     }
 }
 
+/// Two companions as one: the second is advanced where the first has no
+/// permutation left (for now), and never asks for more than spare slots.
+pub(crate) struct InTurn<'a>(
+    pub(crate) &'a mut dyn Companion,
+    pub(crate) &'a mut dyn Companion,
+);
+
+impl Companion for InTurn<'_> {
+    fn pending(&mut self) -> Option<&mut [u64; 25]> {
+        // Asked again because the borrow of a returned state would last.
+        if self.0.pending().is_some() {
+            self.0.pending()
+        } else {
+            self.1.pending()
+        }
+    }
+
+    fn permuted(&mut self) {
+        if self.0.pending().is_some() {
+            self.0.permuted();
+        } else {
+            self.1.permuted();
+        }
+    }
+
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little", not(miri))
+    ))]
+    fn quota(&mut self) -> usize {
+        0
+    }
+}
+
 /// [`hash`] of the concatenation of `parts` as a [`Companion`], so its
 /// permutations can share a [`ParSponge`]'s calls; [`finish`](Self::finish)
 /// runs the rest alone and squeezes the output. The permutations are the
@@ -376,6 +410,17 @@ impl<'a, const RATE: usize> Chain<'a, RATE> {
     pub(crate) fn finish(&mut self, output: &mut [u8]) {
         while self.pending().is_some() {
             self.sponge.permute();
+            self.permuted();
+        }
+        self.sponge.squeeze(output);
+    }
+
+    /// [`finish`](Self::finish), taking `companion` along where two states
+    /// can be permuted together.
+    pub(crate) fn finish_alongside(&mut self, output: &mut [u8], companion: &mut dyn Companion) {
+        while let Some(state) = self.pending() {
+            let state = core::array::from_mut(state);
+            permute_lanes::<ROUNDS_FULL, 1>(state, [true], Some(&mut *companion));
             self.permuted();
         }
         self.sponge.squeeze(output);
