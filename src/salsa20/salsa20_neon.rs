@@ -36,7 +36,7 @@ const SVE2_BLOCKS: u64 = SET_BLOCKS + 2;
 
 /// A vector kernel the running CPU has been verified to support: its variant
 /// holds the token for the CPU features the kernel is compiled for, which is
-/// what makes [`Kernel::xor_chunk`] safe.
+/// what makes [`Kernel::xor_chunk`](super::Kernel::xor_chunk) safe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Kernel(Variant);
 

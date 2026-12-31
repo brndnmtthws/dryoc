@@ -53,7 +53,7 @@ struct Trans {
 /// selects: when `g` is odd and `zeta < 0`, `(f, g, u, v, q, r)` become
 /// `(g, g - f, q, r, q - u, r - v)`; when `g` is odd otherwise, `f`, `u`, `v`
 /// are added to `g`, `q`, `r`; then `g` is halved, `u` and `v` doubled and
-/// `zeta` updated. That is [`divsteps_59_portable`]'s step (libsecp256k1's),
+/// `zeta` updated. That is `divsteps_59_portable`'s step (libsecp256k1's),
 /// arranged so that the next `g` is two selects after its test: `g` is
 /// never halved but kept scaled by `2^(k + 1)` at step `k` (so step `k`
 /// tests bit `k + 1`, marked by `bit`, which is bit 0 of the true `g`, and

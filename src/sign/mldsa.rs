@@ -194,7 +194,7 @@ mldsa_api!(
     /// Detached signatures with Pure ML-DSA-87 (FIPS 204, NIST security
     /// category 5).
     ///
-    /// See [`mldsa65`](crate::sign::mldsa65) for an example using the same API.
+    /// See [`mldsa65`] for an example using the same API.
     mldsa87,
     MlDsa87,
     8,

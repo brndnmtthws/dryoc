@@ -167,7 +167,7 @@ sha3_hasher! {
 /// the rate) are the Keccak team's `ShortMsgKAT` entries at those byte
 /// lengths, as vendored by the RustCrypto `sha3` crate; every digest was
 /// cross-checked against Python's `hashlib` (OpenSSL) and a from-scratch
-/// Keccak-f[1600]. The 272-byte SHA3-256 message (twice its rate) is the
+/// Keccak-f\[1600\]. The 272-byte SHA3-256 message (twice its rate) is the
 /// `(i * 31 % 251)` pattern used by the SHA-2 tests, checked the same way.
 /// The million-`a` digests are the NIST SHA-3 example values.
 #[cfg(test)]

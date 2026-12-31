@@ -1,4 +1,4 @@
-//! WebAssembly `simd128` 2-way Keccak-p[1600].
+//! WebAssembly `simd128` 2-way Keccak-p\[1600\].
 //!
 //! Two independent states are permuted together: vector `i` holds lane `i`
 //! (`x + 5 * y`) of both, one state per 64-bit word, so each step of a round
@@ -94,7 +94,7 @@ macro_rules! rotl {
     }};
 }
 
-/// One Keccak-p[1600] round with round constant `rc` on the two states.
+/// One Keccak-p\[1600\] round with round constant `rc` on the two states.
 #[inline(always)]
 fn round(a: &mut [v128; 25], rc: u64) {
     // theta: the column parities `c`, then `d[x] = c[x - 1] ^ (c[x + 1] <<<
