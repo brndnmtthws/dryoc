@@ -484,14 +484,13 @@ pub fn crypto_pwhash_str_alg(
 }
 
 #[cfg(feature = "base64")]
-#[derive(Default)]
 pub(crate) struct Pwhash {
-    pub(crate) pwhash: Option<Vec<u8>>,
-    pub(crate) salt: Option<Vec<u8>>,
-    pub(crate) type_: Option<PasswordHashAlgorithm>,
-    pub(crate) t_cost: Option<u32>,
-    pub(crate) m_cost: Option<u32>,
-    pub(crate) parallelism: Option<u32>,
+    pub(crate) pwhash: Vec<u8>,
+    pub(crate) salt: Vec<u8>,
+    pub(crate) type_: PasswordHashAlgorithm,
+    pub(crate) t_cost: u32,
+    pub(crate) m_cost: u32,
+    pub(crate) parallelism: u32,
 }
 
 #[cfg(feature = "base64")]
@@ -590,12 +589,12 @@ impl Pwhash {
         )?;
 
         Ok(Self {
-            pwhash: Some(pwhash),
-            salt: Some(salt),
-            type_: Some(algorithm),
-            t_cost: Some(t_cost),
-            m_cost: Some(m_cost),
-            parallelism: Some(parallelism),
+            pwhash,
+            salt,
+            type_: algorithm,
+            t_cost,
+            m_cost,
+            parallelism,
         })
     }
 }
@@ -639,33 +638,14 @@ fn parse_minimal_pwhash_decimal(value: &str, context: crate::ErrorContext) -> Re
 #[cfg_attr(all(feature = "nightly", doc), doc(cfg(feature = "base64")))]
 pub fn crypto_pwhash_str_verify(hashed_password: &str, password: &[u8]) -> Result<(), Error> {
     let pwhash = Pwhash::parse_encoded_pwhash(hashed_password)?;
-    let t_cost = pwhash.t_cost.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashTimeCost,
-    ))?;
-    let m_cost = pwhash.m_cost.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashMemoryCost,
-    ))?;
-    let parallelism = pwhash.parallelism.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashParallelism,
-    ))?;
-    let salt = pwhash
-        .salt
-        .ok_or(Error::missing_data(crate::ErrorContext::PasswordHashSalt))?;
-    let algorithm = pwhash.type_.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashAlgorithm,
-    ))?;
-    let expected_hash = pwhash
-        .pwhash
-        .ok_or(Error::missing_data(crate::ErrorContext::PasswordHash))?;
-
     verify_pwhash_parts(
-        &expected_hash,
+        &pwhash.pwhash,
         password,
-        &salt,
-        t_cost,
-        m_cost,
-        parallelism,
-        algorithm,
+        &pwhash.salt,
+        pwhash.t_cost,
+        pwhash.m_cost,
+        pwhash.parallelism,
+        pwhash.type_,
     )
 }
 
@@ -721,19 +701,9 @@ pub fn crypto_pwhash_str_needs_rehash(
 ) -> Result<bool, Error> {
     let (t_cost, m_cost) = convert_costs_checked(opslimit, memlimit)?;
     let pwhash = Pwhash::parse_encoded_pwhash(hashed_password)?;
-    let algorithm = pwhash.type_.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashAlgorithm,
-    ))?;
-    let parsed_t_cost = pwhash.t_cost.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashTimeCost,
-    ))?;
-    let parsed_m_cost = pwhash.m_cost.ok_or(Error::missing_data(
-        crate::ErrorContext::PasswordHashMemoryCost,
-    ))?;
-
-    Ok(algorithm != PasswordHashAlgorithm::Argon2id13
-        || t_cost != parsed_t_cost
-        || m_cost != parsed_m_cost)
+    Ok(pwhash.type_ != PasswordHashAlgorithm::Argon2id13
+        || t_cost != pwhash.t_cost
+        || m_cost != pwhash.m_cost)
 }
 
 #[cfg(test)]
@@ -748,8 +718,6 @@ mod tests {
     fn test_crypto_pwhash() {
         use crate::native_test_util::pwhash_argon2id;
         use crate::rng::copy_randombytes;
-
-        crate::native_test_util::init();
 
         let mut hash = [0u8; 32];
         let mut salt = [0u8; CRYPTO_PWHASH_SALTBYTES];
@@ -1036,6 +1004,7 @@ mod tests {
             assert_eq!(output, sentinel, "case {case}");
         }
     }
+
     #[test]
     fn password_hashing_enforces_classic_parameter_contract() {
         let mut output = [0u8; CRYPTO_PWHASH_BYTES_MIN];
@@ -1106,10 +1075,7 @@ mod tests {
         let parsed = Pwhash::parse_encoded_pwhash(&pwhash).expect("couldn't parse pwhash");
         let parsed2 = Pwhash::parse_encoded_pwhash(&pwhash2).expect("couldn't parse pwhash");
 
-        assert_ne!(
-            parsed.salt.as_ref().expect("missing salt"),
-            &vec![0u8; CRYPTO_PWHASH_SALTBYTES]
-        );
+        assert_ne!(parsed.salt, [0u8; CRYPTO_PWHASH_SALTBYTES]);
         assert_ne!(parsed.salt, parsed2.salt);
 
         let mut pwhash_bytes = [0u8; CRYPTO_PWHASH_STRBYTES];
@@ -1133,8 +1099,6 @@ mod tests {
     #[test]
     fn test_crypto_pwhash_str_verify() {
         use crate::native_test_util::pwhash_argon2id_str;
-
-        crate::native_test_util::init();
 
         let password = b"donkey kong";
 
@@ -1480,7 +1444,7 @@ mod tests {
         assert_eq!(encoded.len(), 136);
 
         let parsed = Pwhash::parse_encoded_pwhash(&encoded).expect("long hash parses");
-        assert_eq!(parsed.pwhash.as_deref(), Some(hash.as_slice()));
+        assert_eq!(parsed.pwhash, hash);
         crypto_pwhash_str_verify(&encoded, password).expect("dryoc verifies long hash");
 
         assert!(

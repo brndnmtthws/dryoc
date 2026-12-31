@@ -259,13 +259,12 @@ fn validate_direct_config(
     password_len: usize,
     salt_len: usize,
 ) -> Result<(), Error> {
-    if config.parallelism != 1 {
-        return Err(Error::InvalidValue {
-            context: crate::ErrorContext::PasswordHashParallelism,
-            actual: config.parallelism as u64,
-            constraint: crate::ValueConstraint::Between { min: 1, max: 1 },
-        });
-    }
+    validate_value!(
+        1,
+        1,
+        config.parallelism,
+        crate::ErrorContext::PasswordHashParallelism
+    );
     crypto_pwhash::validate_pwhash_parameters(
         output_len,
         password_len,
@@ -459,49 +458,29 @@ impl<Hash: Bytes + From<Vec<u8>> + Zeroize, Salt: Bytes + From<Vec<u8>> + Zeroiz
     /// algorithm or version, omits a required field, or contains an invalid
     /// encoded value.
     pub fn from_string(hashed_password: &str) -> Result<Self, Error> {
-        let parsed_pwhash = crypto_pwhash::Pwhash::parse_encoded_pwhash(hashed_password)?;
-
-        let opslimit = parsed_pwhash.t_cost.ok_or(Error::missing_data(
-            crate::ErrorContext::PasswordHashTimeCost,
-        ))? as u64;
-        let encoded_memlimit = parsed_pwhash.m_cost.ok_or(Error::missing_data(
-            crate::ErrorContext::PasswordHashMemoryCost,
-        ))?;
+        let parsed = crypto_pwhash::Pwhash::parse_encoded_pwhash(hashed_password)?;
         let memlimit =
             1024usize
-                .checked_mul(encoded_memlimit as usize)
+                .checked_mul(parsed.m_cost as usize)
                 .ok_or(Error::InvalidValue {
                     context: crate::ErrorContext::PasswordHashMemoryCost,
-                    actual: encoded_memlimit as u64,
+                    actual: parsed.m_cost as u64,
                     constraint: crate::ValueConstraint::Between {
                         min: 0,
                         max: (usize::MAX / 1024) as u64,
                     },
                 })?;
-        let hash = parsed_pwhash
-            .pwhash
-            .ok_or(Error::missing_data(crate::ErrorContext::PasswordHash))?;
-        let salt = parsed_pwhash
-            .salt
-            .ok_or(Error::missing_data(crate::ErrorContext::PasswordHashSalt))?;
-        let algorithm = parsed_pwhash.type_.ok_or(Error::missing_data(
-            crate::ErrorContext::PasswordHashAlgorithm,
-        ))?;
-        let parallelism = parsed_pwhash.parallelism.ok_or(Error::missing_data(
-            crate::ErrorContext::PasswordHashParallelism,
-        ))?;
-        let hash_length = hash.len();
 
         Ok(Self {
-            hash: hash.into(),
-            salt: salt.into(),
             config: Config {
-                algorithm,
-                hash_length,
+                algorithm: parsed.type_,
+                hash_length: parsed.pwhash.len(),
                 memlimit,
-                opslimit,
-                parallelism,
+                opslimit: parsed.t_cost as u64,
+                parallelism: parsed.parallelism,
             },
+            hash: parsed.pwhash.into(),
+            salt: parsed.salt.into(),
         })
     }
 }
