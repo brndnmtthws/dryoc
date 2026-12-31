@@ -155,16 +155,15 @@ mod test_prelude {
     pub(crate) use alloc::string::{String, ToString};
     pub(crate) use alloc::vec::Vec;
 }
-#[cfg(test)]
-#[path = "../tests/support/vectors.rs"]
-mod test_vectors;
 #[cfg(any(
     all(feature = "protected", any(unix, windows)),
     all(doc, not(doctest), feature = "std")
 ))]
 #[cfg_attr(all(feature = "nightly", doc), doc(cfg(feature = "protected")))]
-#[macro_use]
 pub mod protected;
+#[cfg(test)]
+#[path = "../tests/support/vectors.rs"]
+mod test_vectors;
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod aarch64;

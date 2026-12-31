@@ -333,10 +333,9 @@ macro_rules! impl_bytes_for_slice {
 impl_bytes_for_slice!([u8], &[u8], &mut [u8]);
 
 /// Implements [`Bytes`] for a fixed-size byte array (or reference to one),
-/// delegating to `$this` (e.g. `a` or `a.deref()`).
+/// delegating to `$this` (e.g. `a` or `*a`).
 macro_rules! impl_bytes_for_array {
-    ($($(#[$meta:meta])* $t:ty, |$a:ident| $this:expr;)*) => {$(
-        $(#[$meta])*
+    ($($t:ty, |$a:ident| $this:expr;)*) => {$(
         impl<const LENGTH: usize> Bytes for $t {
             #[inline]
             fn as_slice(&self) -> &[u8] {
@@ -361,7 +360,7 @@ macro_rules! impl_bytes_for_array {
 
 impl_bytes_for_array! {
     [u8; LENGTH], |a| a;
-    #[allow(suspicious_double_ref_op)] &[u8; LENGTH], |a| a.deref();
+    &[u8; LENGTH], |a| *a;
 }
 
 impl<const LENGTH: usize> ByteArray<LENGTH> for [u8; LENGTH] {
