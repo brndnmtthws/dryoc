@@ -18,8 +18,6 @@ use crate::types::*;
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod sha512_aarch64;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-mod sha512_x86;
 
 /// Type alias for a SHA-512 digest.
 pub type Digest = StackByteArray<CRYPTO_HASH_SHA512_BYTES>;
@@ -38,7 +36,7 @@ const IV: [u64; 8] = [
 ];
 
 /// Compresses whole blocks into `state`, using the hardware SHA-512
-/// instructions on AArch64, or BMI1 and BMI2 on x86, when the running CPU has
+/// instructions on AArch64, or AVX and BMI on x86-64, when the running CPU has
 /// them.
 ///
 /// Out of line at opt-level `z` (with the kernels it calls at `z`, `s` and
@@ -51,9 +49,9 @@ fn compress(state: &mut [u64; 8], blocks: &[[u8; BLOCK_BYTES]]) {
         sha512_aarch64::compress(sha3, state, blocks);
         return;
     }
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    if let Some(bmi) = crate::x86::Bmi::new() {
-        sha512_x86::compress(bmi, state, blocks);
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let (Some(avx2), Some(bmi)) = (crate::x86_64::Avx2::new(), crate::x86_64::Bmi::new()) {
+        crate::sha2::sha2_x86_64::compress512(avx2, bmi, state, blocks);
         return;
     }
     crate::sha2::sha2_soft::compress512(state, blocks);
@@ -75,6 +73,7 @@ sha2_hasher! {
     digest_bytes: CRYPTO_HASH_SHA512_BYTES,
     iv: IV,
     compress: compress,
+    wipe_words: zeroize_u64s,
 }
 
 impl Sha512 {
@@ -272,23 +271,10 @@ mod tests {
 
     /// The hardware loop agrees with the portable compression for every block
     /// count around its loop boundaries, including the empty run.
-    #[cfg(any(
-        all(target_arch = "aarch64", target_endian = "little"),
-        target_arch = "x86",
-        target_arch = "x86_64"
-    ))]
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
     #[test]
     fn test_hw_compress_matches_portable() {
-        #[cfg(target_arch = "aarch64")]
-        use sha512_aarch64::compress;
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        use sha512_x86::compress;
-
-        #[cfg(target_arch = "aarch64")]
-        let token = crate::aarch64::Sha3::new();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        let token = crate::x86::Bmi::new();
-        let Some(token) = token else {
+        let Some(token) = crate::aarch64::Sha3::new() else {
             return;
         };
         let blocks: Vec<[u8; 128]> = (0..if cfg!(miri) { 5 } else { 40u32 })
@@ -300,7 +286,7 @@ mod tests {
             let mut expected = IV;
             let mut actual = IV;
             sha2::block_api::compress512(&mut expected, &blocks[..n]);
-            compress(token, &mut actual, &blocks[..n]);
+            sha512_aarch64::compress(token, &mut actual, &blocks[..n]);
             assert_eq!(actual, expected, "{n} blocks");
         }
     }
