@@ -10,6 +10,25 @@
 use crate::aarch64::Sha2;
 use crate::sha2::sha2_soft::K32;
 
+/// Four rounds with the sum of message words and constants in `$sum`, then
+/// `$next`, the sum of the following words `$w1` and their constants. While
+/// message words are still to be computed, `$w`, the words of these rounds,
+/// becomes the ones sixteen rounds later, from itself and `$w1` to `$w3`.
+#[rustfmt::skip]
+macro_rules! group {
+    ($sum:literal, $next:literal, $w1:literal $(; $w:literal, $w2:literal, $w3:literal)?) => {
+        concat!(
+            "ld1 {{v1.4s}}, [x3], #16\n",
+            $("sha256su0 v", $w, ".4s, v", $w1, ".4s\n",)?
+            "mov v2.16b, v22.16b\n",
+            "sha256h q22, q23, v", $sum, ".4s\n",
+            "sha256h2 q23, q2, v", $sum, ".4s\n",
+            "add v", $next, ".4s, v", $w1, ".4s, v1.4s\n",
+            $("sha256su1 v", $w, ".4s, v", $w2, ".4s, v", $w3, ".4s\n",)?
+        )
+    };
+}
+
 /// Compresses `blocks` into `state` using the `sha2` instructions.
 #[target_feature(enable = "sha2")]
 fn compress_unchecked(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
@@ -35,124 +54,25 @@ fn compress_unchecked(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
             "mov v20.16b, v22.16b",
             "mov v21.16b, v23.16b",
             "add v4.4s, v16.4s, v0.4s",
-        // round group 0
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v16.4s, v17.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v17.4s, v1.4s",
-        "sha256su1 v16.4s, v18.4s, v19.4s",
-        // round group 1
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v17.4s, v18.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v18.4s, v1.4s",
-        "sha256su1 v17.4s, v19.4s, v16.4s",
-        // round group 2
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v18.4s, v19.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v19.4s, v1.4s",
-        "sha256su1 v18.4s, v16.4s, v17.4s",
-        // round group 3
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v19.4s, v16.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v16.4s, v1.4s",
-        "sha256su1 v19.4s, v17.4s, v18.4s",
-        // round group 4
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v16.4s, v17.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v17.4s, v1.4s",
-        "sha256su1 v16.4s, v18.4s, v19.4s",
-        // round group 5
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v17.4s, v18.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v18.4s, v1.4s",
-        "sha256su1 v17.4s, v19.4s, v16.4s",
-        // round group 6
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v18.4s, v19.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v19.4s, v1.4s",
-        "sha256su1 v18.4s, v16.4s, v17.4s",
-        // round group 7
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v19.4s, v16.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v16.4s, v1.4s",
-        "sha256su1 v19.4s, v17.4s, v18.4s",
-        // round group 8
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v16.4s, v17.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v17.4s, v1.4s",
-        "sha256su1 v16.4s, v18.4s, v19.4s",
-        // round group 9
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v17.4s, v18.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v18.4s, v1.4s",
-        "sha256su1 v17.4s, v19.4s, v16.4s",
-        // round group 10
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v18.4s, v19.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v19.4s, v1.4s",
-        "sha256su1 v18.4s, v16.4s, v17.4s",
-        // round group 11
-        "ld1 {{v1.4s}}, [x3], #16",
-        "sha256su0 v19.4s, v16.4s",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v16.4s, v1.4s",
-        "sha256su1 v19.4s, v17.4s, v18.4s",
-        // round group 12
-        "ld1 {{v1.4s}}, [x3], #16",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v17.4s, v1.4s",
-        // round group 13
-        "ld1 {{v1.4s}}, [x3], #16",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
-        "add v4.4s, v18.4s, v1.4s",
-        // round group 14
-        "ld1 {{v1.4s}}, [x3], #16",
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v4.4s",
-        "sha256h2 q23, q2, v4.4s",
-        "add v5.4s, v19.4s, v1.4s",
-        // round group 15
-        "mov v2.16b, v22.16b",
-        "sha256h q22, q23, v5.4s",
-        "sha256h2 q23, q2, v5.4s",
+            group!(4, 5, 17; 16, 18, 19),
+            group!(5, 4, 18; 17, 19, 16),
+            group!(4, 5, 19; 18, 16, 17),
+            group!(5, 4, 16; 19, 17, 18),
+            group!(4, 5, 17; 16, 18, 19),
+            group!(5, 4, 18; 17, 19, 16),
+            group!(4, 5, 19; 18, 16, 17),
+            group!(5, 4, 16; 19, 17, 18),
+            group!(4, 5, 17; 16, 18, 19),
+            group!(5, 4, 18; 17, 19, 16),
+            group!(4, 5, 19; 18, 16, 17),
+            group!(5, 4, 16; 19, 17, 18),
+            group!(4, 5, 17),
+            group!(5, 4, 18),
+            group!(4, 5, 19),
+            // The last four rounds: no further words or constants.
+            "mov v2.16b, v22.16b",
+            "sha256h q22, q23, v5.4s",
+            "sha256h2 q23, q2, v5.4s",
             "add v22.4s, v22.4s, v20.4s",
             "add v23.4s, v23.4s, v21.4s",
             "subs {n}, {n}, #1",
@@ -167,7 +87,7 @@ fn compress_unchecked(state: &mut [u32; 8], blocks: &[[u8; 64]]) {
             out("v16") _, out("v17") _, out("v18") _, out("v19") _,
             out("v20") _, out("v21") _, out("v22") _, out("v23") _,
             options(nostack),
-            );
+        );
     }
 }
 
