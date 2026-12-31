@@ -28,6 +28,8 @@ use salsa20_neon as vector;
 mod salsa20_x86_64;
 #[cfg(target_arch = "x86_64")]
 use salsa20_x86_64 as vector;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use salsa20_x86_64::{detect_hsalsa20, hsalsa20_avx512vl};
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod salsa20_wasm32;
@@ -176,9 +178,33 @@ impl XSalsa20 {
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) const POLY_CHUNK: usize = vector::POLY_CHUNK;
 
+    /// The words of the Salsa20 key: HSalsa20 of `key` and the first sixteen
+    /// bytes of the nonce.
+    #[inline(always)]
+    fn subkey(key: &[u8; 32], nonce: &[u8; 16]) -> [u32; 8] {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(token) = detect_hsalsa20() {
+            let mut bytes = [0u8; 32];
+            hsalsa20_avx512vl(token, SIGMA, key, nonce, &mut bytes);
+            let words = bytes.as_chunks::<4>().0;
+            let words = [
+                u32::from_le_bytes(words[0]),
+                u32::from_le_bytes(words[1]),
+                u32::from_le_bytes(words[2]),
+                u32::from_le_bytes(words[3]),
+                u32::from_le_bytes(words[4]),
+                u32::from_le_bytes(words[5]),
+                u32::from_le_bytes(words[6]),
+                u32::from_le_bytes(words[7]),
+            ];
+            zeroize_bytes(&mut bytes);
+            return words;
+        }
+        hsalsa20_words(nonce, key, None)
+    }
+
     pub(crate) fn new(key: &[u8; 32], nonce: &[u8; 24]) -> Self {
-        let [k0, k1, k2, k3, k4, k5, k6, k7] =
-            hsalsa20_words(nonce.first_chunk::<16>().unwrap(), key, None);
+        let [k0, k1, k2, k3, k4, k5, k6, k7] = Self::subkey(key, nonce.first_chunk().unwrap());
 
         let state = [
             SIGMA[0],
