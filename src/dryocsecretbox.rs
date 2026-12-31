@@ -110,7 +110,7 @@ pub mod protected {
     //! // Generate a random secret key, lock it, protect memory as read-only
     //! let secret_key = Key::generate_readonly_locked().expect("key failed");
     //!
-    //! // Generate a random secret key, lock it, protect memory as read-only
+    //! // Generate a random nonce, lock it, protect memory as read-only
     //! let nonce = Nonce::generate_readonly_locked().expect("nonce failed");
     //!
     //! // Load a message, lock it, protect memory as read-only

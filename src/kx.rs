@@ -115,15 +115,15 @@ pub mod protected {
     //! let server_keypair = LockedROKeyPair::generate_readonly_locked_keypair()
     //!     .expect("couldn't generate server keypair");
     //!
-    //! // Compute client session keys, into default stack-allocated byte array
+    //! // Compute client session keys, into locked memory
     //! let client_session_keys: LockedSession =
     //!     Session::new_client(&client_keypair, &server_keypair.public_key)
     //!         .expect("compute client failed");
     //!
-    //! // Compute server session keys, into default stack-allocated byte array
+    //! // Compute server session keys, into locked memory
     //! let server_session_keys: LockedSession =
     //!     Session::new_server(&server_keypair, &client_keypair.public_key)
-    //!         .expect("compute client failed");
+    //!         .expect("compute server failed");
     //!
     //! let (client_rx, client_tx) = client_session_keys.into_parts();
     //! let (server_rx, server_tx) = server_session_keys.into_parts();

@@ -90,7 +90,7 @@ With `std`, CPU extensions are detected at runtime and no special compiler flags
 | `serde` | **Yes** | `Serialize` / `Deserialize` implementations for keys, nonces, and ciphertexts. |
 | `base64` | **Yes** | Password hashing string helpers (implies `alloc`). |
 | `wincode_0_6` | No | Direct binary serialization via `wincode 0.6` for box types (implies `alloc`). |
-| `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
+| `simd_backend` | No | Portable SIMD on nightly: replaces the native BLAKE2b implementation, and serves Argon2, Poly1305 and XSalsa20 where they have no native kernel. Not needed for native SIMD. |
 | `nightly` | No | Nightly toolchain support for portable SIMD and documentation feature annotations. |
 
 ### `#![no_std]` Support

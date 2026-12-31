@@ -226,9 +226,8 @@ pub trait Lockable<A: Zeroize + Bytes> {
     /// Consumes `self`, creates a new protected region of memory, and returns
     /// the result in a heap-allocated, page-aligned region of memory. The
     /// memory is locked with `mlock()` on UNIX, or `VirtualLock()` on
-    /// Windows. By default, the protect mode is set to ReadWrite (i.e., no
-    /// exec) using `mprotect()` on UNIX, or `VirtualProtect()` on Windows.
-    /// On Linux, it will also set `MADV_DONTDUMP` using `madvise()`.
+    /// Windows, and stays readable and writable. On Linux, it will also set
+    /// `MADV_DONTDUMP` using `madvise()`.
     ///
     /// # Errors
     ///
@@ -240,9 +239,8 @@ pub trait Lockable<A: Zeroize + Bytes> {
 /// Protected region of memory that can be locked.
 pub trait Lock<A: Zeroize + Bytes, PM: traits::ProtectMode> {
     /// Locks a region of memory, using `mlock()` on UNIX, or `VirtualLock()` on
-    /// Windows. By default, the protect mode is set to ReadWrite (i.e., no
-    /// exec) using `mprotect()` on UNIX, or `VirtualProtect()` on Windows.
-    /// On Linux, it will also set `MADV_DONTDUMP` using `madvise()`.
+    /// Windows. The protect mode does not change. On Linux, it will also set
+    /// `MADV_DONTDUMP` using `madvise()`.
     ///
     /// # Errors
     ///
@@ -306,7 +304,7 @@ pub trait NewLocked<A: Zeroize + NewBytes + Lockable<A>> {
     /// Returns [`error::Error::Io`] if the allocation cannot be locked,
     /// commonly because the process has reached its locked-memory limit.
     fn new_locked() -> Result<Protected<A, traits::ReadWrite, traits::Locked>, error::Error>;
-    /// Returns a new locked byte array.
+    /// Returns a new read-only, locked byte array.
     ///
     /// # Errors
     ///

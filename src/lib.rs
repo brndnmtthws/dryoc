@@ -89,7 +89,7 @@
 //! | `base64` | Yes | Password-hash string formatting helpers. |
 //! | `serde` | Yes | Serde serialization support for keys, nonces, and containers. |
 //! | `wincode_0_6` | No | `wincode` 0.6 `SchemaRead`/`SchemaWrite` impls for the `Vec`-backed `DryocBox`, `DryocSecretBox`, and `DryocAead` box and envelope types. |
-//! | `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
+//! | `simd_backend` | No | Portable SIMD on nightly: replaces the native BLAKE2b implementation, and serves Argon2, Poly1305 and XSalsa20 where they have no native kernel. Not needed for native SIMD. |
 //! | `nightly` | No | Nightly compiler features for portable SIMD and documentation feature annotations. |
 //!
 //! ## Security Notes

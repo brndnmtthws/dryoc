@@ -138,8 +138,8 @@ impl<
     SecretKey: ByteArray<CRYPTO_BOX_SECRETKEYBYTES> + core::convert::TryFrom<&'a [u8]> + Zeroize,
 > KeyPair<PublicKey, SecretKey>
 {
-    /// Constructs a new keypair from key slices, consuming them. Does not check
-    /// validity or authenticity of keypair.
+    /// Constructs a new keypair by copying key slices. Does not check validity
+    /// or authenticity of keypair.
     ///
     /// # Errors
     ///

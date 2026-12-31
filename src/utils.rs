@@ -127,8 +127,8 @@ pub(crate) fn pad16(n: usize) -> usize {
 /// Splits `bytes` into a fixed-length prefix and the remainder.
 ///
 /// Returns [`Error::InvalidLength`] with `context` when `bytes` is shorter
-/// than `len`. Shared by the Rustaceous `from_bytes` constructors, which all
-/// parse an authentication tag, signature, or nonce off one end of a slice.
+/// than `len`, as the Rustaceous `from_bytes` constructors do when the input is
+/// too short for its authentication tag or signature.
 pub(crate) fn split_prefix(
     bytes: &[u8],
     len: usize,
