@@ -774,21 +774,22 @@ kem_wrappers!(
     crypto_kem_dec,
 );
 
-/// `crypto_kdf_blake2b_derive_from_key` for an `N`-byte subkey.
-pub(crate) fn kdf_blake2b_derive_from_key<const N: usize>(
+/// `crypto_kdf_blake2b_derive_from_key` for a `len`-byte subkey.
+pub(crate) fn kdf_blake2b_derive_from_key(
+    len: usize,
     subkey_id: u64,
     context: &[u8],
     key: &[u8],
-) -> [u8; N] {
+) -> Vec<u8> {
     init();
     let (context, key) = (fixed::<8>(context), fixed::<32>(key));
-    let mut subkey = [0u8; N];
-    // SAFETY: `subkey` is writable for `N` bytes, `context` is 8 bytes and
+    let mut subkey = vec![0u8; len];
+    // SAFETY: `subkey` is writable for `len` bytes, `context` is 8 bytes and
     // `key` is 32 bytes, the sizes libsodium requires.
     let rc = unsafe {
         ffi::crypto_kdf_blake2b_derive_from_key(
             subkey.as_mut_ptr(),
-            N,
+            len,
             subkey_id,
             context.as_ptr().cast(),
             key.as_ptr(),

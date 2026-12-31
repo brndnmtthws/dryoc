@@ -189,34 +189,35 @@ mod tests {
         }
     }
 
-    /// Both roles derive libsodium's session keys for a fixed seeded pair,
-    /// and each side's rx is the other's tx.
-    #[test]
-    fn test_kx_session_keys_match_libsodium_for_seeded_pair() {
-        let (client_pk, client_sk) = crypto_kx_seed_keypair(&[0x11; CRYPTO_KX_SEEDBYTES]).unwrap();
-        let (server_pk, server_sk) = crypto_kx_seed_keypair(&[0x22; CRYPTO_KX_SEEDBYTES]).unwrap();
-
-        let (mut crx, mut ctx, mut srx, mut stx) = (
-            SessionKey::default(),
-            SessionKey::default(),
-            SessionKey::default(),
-            SessionKey::default(),
-        );
+    /// Both roles derive libsodium's session keys, and each side's rx is the
+    /// other's tx.
+    fn assert_session_keys_match(
+        (client_pk, client_sk): (PublicKey, SecretKey),
+        (server_pk, server_sk): (PublicKey, SecretKey),
+    ) {
+        let [mut crx, mut ctx, mut srx, mut stx] = [SessionKey::default(); 4];
         crypto_kx_client_session_keys(&mut crx, &mut ctx, &client_pk, &client_sk, &server_pk)
             .expect("client kx failed");
         crypto_kx_server_session_keys(&mut srx, &mut stx, &server_pk, &server_sk, &client_pk)
             .expect("server kx failed");
-        assert_eq!(crx, stx);
-        assert_eq!(ctx, srx);
+        assert_eq!((crx, ctx), (stx, srx));
 
-        let (so_crx, so_ctx) =
-            kx_client_session_keys(&client_pk, &client_sk, &server_pk).expect("libsodium client");
-        let (so_srx, so_stx) =
-            kx_server_session_keys(&server_pk, &server_sk, &client_pk).expect("libsodium server");
-        assert_eq!(crx, so_crx);
-        assert_eq!(ctx, so_ctx);
-        assert_eq!(srx, so_srx);
-        assert_eq!(stx, so_stx);
+        assert_eq!(
+            kx_client_session_keys(&client_pk, &client_sk, &server_pk),
+            Ok((crx, ctx))
+        );
+        assert_eq!(
+            kx_server_session_keys(&server_pk, &server_sk, &client_pk),
+            Ok((srx, stx))
+        );
+    }
+
+    #[test]
+    fn test_kx_session_keys_match_libsodium_for_seeded_pair() {
+        assert_session_keys_match(
+            crypto_kx_seed_keypair(&[0x11; CRYPTO_KX_SEEDBYTES]).unwrap(),
+            crypto_kx_seed_keypair(&[0x22; CRYPTO_KX_SEEDBYTES]).unwrap(),
+        );
     }
 
     /// Every low-order peer key (libsodium's blacklist, with and without bit
@@ -255,40 +256,7 @@ mod tests {
     #[test]
     fn test_kx() {
         for _ in 0..20 {
-            let (client_pk, client_sk) = crypto_kx_keypair();
-            let (server_pk, server_sk) = crypto_kx_keypair();
-
-            let (mut crx, mut ctx, mut srx, mut stx) = (
-                SessionKey::default(),
-                SessionKey::default(),
-                SessionKey::default(),
-                SessionKey::default(),
-            );
-
-            crypto_kx_client_session_keys(&mut crx, &mut ctx, &client_pk, &client_sk, &server_pk)
-                .expect("client kx failed");
-
-            crypto_kx_server_session_keys(&mut srx, &mut stx, &server_pk, &server_sk, &client_pk)
-                .expect("server kx failed");
-
-            assert_eq!(crx, stx);
-            assert_eq!(ctx, srx);
-
-            let (rx1, tx1) = match kx_client_session_keys(&client_pk, &client_sk, &server_pk) {
-                Ok((rx, tx)) => (rx, tx),
-                Err(()) => panic!("bad server signature"),
-            };
-
-            // server performs the same operation
-            let (rx2, tx2) = match kx_server_session_keys(&server_pk, &server_sk, &client_pk) {
-                Ok((rx, tx)) => (rx, tx),
-                Err(()) => panic!("bad client signature"),
-            };
-
-            assert_eq!(rx1, crx);
-            assert_eq!(rx2, srx);
-            assert_eq!(tx1, ctx);
-            assert_eq!(tx2, stx);
+            assert_session_keys_match(crypto_kx_keypair(), crypto_kx_keypair());
         }
     }
 }
