@@ -608,7 +608,7 @@ mod tests {
         fn blake2b_update(S: *mut B2state, input: *const u8, inlen: u64);
         fn blake2b_final(S: *mut B2state, output: *mut u8, outlen: u64);
         #[cfg(feature = "alloc")]
-        fn blake2b_long(pout: *mut u8, outlen: u64, input: *const u8, inlen: u64);
+        fn blake2b_long(pout: *mut u8, outlen: usize, input: *const u8, inlen: usize);
     }
 
     #[test]
@@ -756,9 +756,9 @@ mod tests {
             unsafe {
                 blake2b_long(
                     so_output.as_mut_ptr(),
-                    so_output.len() as u64,
+                    so_output.len(),
                     input.as_ptr(),
-                    input.len() as u64,
+                    input.len(),
                 )
             };
 
@@ -789,9 +789,9 @@ mod tests {
             unsafe {
                 blake2b_long(
                     so_output.as_mut_ptr(),
-                    so_output.len() as u64,
+                    so_output.len(),
                     input.as_ptr(),
-                    input.len() as u64,
+                    input.len(),
                 )
             };
 

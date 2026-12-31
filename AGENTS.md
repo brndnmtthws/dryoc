@@ -280,7 +280,7 @@ annotated tag, which starts `publish.yml`.
   the AVX2/AVX-512 load/store/transpose/XOR helpers shared by the
   `*_x86_64.rs` kernels. `Avx512Vl::slow_vector_arithmetic`, recorded when the
   token is constructed, identifies Zen 5, whose two-cycle vector additions make
-  general registers faster for a single dependency chain (HChaCha20).
+  general registers faster for a single dependency chain (BLAKE2b, HChaCha20).
 - `src/x86.rs`: the CPU feature token (`Sha`) of the kernel that 32-bit x86
   also has.
 - `src/wasm32.rs`: WebAssembly `simd128` load/store/transpose/XOR helpers

@@ -5,7 +5,7 @@ use super::{
     increment_counter,
 };
 use crate::error::Error;
-use crate::utils::{load_u64_le, zeroize_bytes};
+use crate::utils::{load_u64_le, zeroize_bytes, zeroize_u64s};
 
 #[derive(Clone, Debug)]
 pub struct State {
@@ -51,7 +51,10 @@ impl Default for State {
 
 /// One BLAKE2b `G` mixing step on four state words with two message words.
 #[cfg(any(
-    not(all(target_arch = "aarch64", target_endian = "little")),
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )),
     miri,
     test
 ))]
@@ -71,7 +74,10 @@ macro_rules! g {
 /// One full BLAKE2b round; `$s*` are the SIGMA permutation entries for the
 /// round, spelled out as literals so every index is a compile-time constant.
 #[cfg(any(
-    not(all(target_arch = "aarch64", target_endian = "little")),
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )),
     miri,
     test
 ))]
@@ -113,6 +119,7 @@ macro_rules! round {
 /// `#[inline(always)]`, as are the rounds it selects: out of line (at
 /// opt-level `z`, once there is a second caller) they would take the working
 /// state `v` through memory.
+#[cfg(any(not(target_arch = "x86_64"), miri, test))]
 #[inline(always)]
 fn rounds(v: &mut [u64; 16], block: &[u8; BLOCKBYTES]) {
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -122,7 +129,10 @@ fn rounds(v: &mut [u64; 16], block: &[u8; BLOCKBYTES]) {
 }
 
 #[cfg(any(
-    not(all(target_arch = "aarch64", target_endian = "little")),
+    not(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )),
     miri,
     test
 ))]
@@ -187,19 +197,16 @@ fn rounds_portable(v: &mut [u64; 16], block: &[u8; BLOCKBYTES]) {
     round!(v, m, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
 }
 
-/// Compresses `block` into `sh`, through the runtime-detected x86-64 kernel
-/// when there is one, else the portable rounds.
+/// Compresses `block` into `sh`, on x86-64 with the kernel for the running CPU.
 ///
 /// Out of line at opt-level `z` (on x86-64 at every level), which adds no
 /// copy: it only gets `&mut` to the chaining value it updates (the state's
-/// own, or `hash_single_block`'s wiped one) and `&` to the block.
+/// own, or `hash_whole`'s wiped one) and `&` to the block.
 #[inline]
 fn compress(sh: &mut [u64; 8], st: &[u64; 2], sf: &[u64; 2], block: &[u8; BLOCKBYTES]) {
-    #[cfg(target_arch = "x86_64")]
-    if let Some(kernel) = super::blake2b_x86_64::detect() {
-        kernel.compress(sh, st, sf, block);
-        return;
-    }
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    super::blake2b_x86_64::detect().compress(sh, *st, *sf, block);
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
     compress_portable(sh, st, sf, block);
 }
 
@@ -208,6 +215,7 @@ fn compress(sh: &mut [u64; 8], st: &[u64; 2], sf: &[u64; 2], block: &[u8; BLOCKB
 /// The working state `v` and the message words only flow through inlined
 /// rounds with constant indices, so they live in registers and compiler
 /// spill slots, which are out of Rust's reach and are not wiped.
+#[cfg(any(not(target_arch = "x86_64"), miri, test))]
 #[inline]
 fn compress_portable(sh: &mut [u64; 8], st: &[u64; 2], sf: &[u64; 2], block: &[u8; BLOCKBYTES]) {
     let mut v = [
@@ -301,6 +309,9 @@ impl State {
             input = &input[take..];
             increment_counter(&mut self.t, BLOCKBYTES);
             compress(&mut self.h, &self.t, &self.f, &self.buf);
+            // The buffer outlives this call and `Clone` copies it, so
+            // processed input, or the key, must not stay in it.
+            zeroize_bytes(&mut self.buf);
             self.buflen = 0;
         }
 
@@ -341,24 +352,7 @@ impl State {
         self.buf[self.buflen..].fill(0);
         compress(&mut self.h, &self.t, &self.f, &self.buf);
 
-        // Stored word by word: `copy_from_slice` of each word's bytes stayed
-        // out of line at opt-level `z` and `s`, taking every chaining word
-        // (those past a short output are never released) through a stack
-        // temporary.
-        let mut buffer = [0u8; OUTBYTES];
-        let ([b0, b1, b2, b3, b4, b5, b6, b7], []) = buffer.as_chunks_mut::<8>() else {
-            unreachable!("the digest is eight words")
-        };
-        *b0 = self.h[0].to_le_bytes();
-        *b1 = self.h[1].to_le_bytes();
-        *b2 = self.h[2].to_le_bytes();
-        *b3 = self.h[3].to_le_bytes();
-        *b4 = self.h[4].to_le_bytes();
-        *b5 = self.h[5].to_le_bytes();
-        *b6 = self.h[6].to_le_bytes();
-        *b7 = self.h[7].to_le_bytes();
-        output.copy_from_slice(&buffer[..output.len()]);
-        zeroize_bytes(&mut buffer);
+        write_digest(output, &self.h);
 
         Ok(())
     }
@@ -387,58 +381,93 @@ impl State {
     }
 }
 
-/// Hashes a message that fits one block in a single compression, without
-/// building, buffering through and wiping a `State`.
-///
-/// `h` is the parameter-block-adjusted IV, `block` the zero-padded final
-/// block and `counter` the byte count it stands for (`BLOCKBYTES` for a key
-/// block, the message length otherwise). `output` must hold `1..=OUTBYTES`.
-fn hash_single_block(
-    output: &mut [u8],
-    mut h: [u64; 8],
-    block: &mut [u8; BLOCKBYTES],
-    counter: u64,
-) {
-    debug_assert!(!output.is_empty() && output.len() <= OUTBYTES);
-    let t = [counter, 0];
-    let f = [u64::MAX, 0];
-    compress(&mut h, &t, &f, block);
-
+/// Writes the first `output.len()` bytes of the digest, at most `OUTBYTES`.
+fn write_digest(output: &mut [u8], h: &[u64; 8]) {
+    // Stored word by word: `copy_from_slice` of each word's bytes stayed out of
+    // line at opt-level `z` and `s`, taking every chaining word (those past a
+    // short output are never released) through a stack temporary.
     let mut buffer = [0u8; OUTBYTES];
-    for (chunk, word) in buffer.as_chunks_mut::<8>().0.iter_mut().zip(&h) {
-        *chunk = word.to_le_bytes();
-    }
+    let ([b0, b1, b2, b3, b4, b5, b6, b7], []) = buffer.as_chunks_mut::<8>() else {
+        unreachable!("the digest is eight words")
+    };
+    *b0 = h[0].to_le_bytes();
+    *b1 = h[1].to_le_bytes();
+    *b2 = h[2].to_le_bytes();
+    *b3 = h[3].to_le_bytes();
+    *b4 = h[4].to_le_bytes();
+    *b5 = h[5].to_le_bytes();
+    *b6 = h[6].to_le_bytes();
+    *b7 = h[7].to_le_bytes();
     output.copy_from_slice(&buffer[..output.len()]);
     zeroize_bytes(&mut buffer);
-    zeroize_bytes(block);
-    h.zeroize();
+}
+
+/// Hashes a whole message, without building, buffering through and wiping a
+/// `State`: full blocks are compressed where they are.
+///
+/// `h` is the parameter-block-adjusted IV, `key` holds at most `KEYBYTES` and
+/// `output` `1..=OUTBYTES`.
+fn hash_whole(output: &mut [u8], mut h: [u64; 8], key: Option<&[u8]>, mut input: &[u8]) {
+    debug_assert!(!output.is_empty() && output.len() <= OUTBYTES);
+    let mut t = [0u64; 2];
+    let mut block = [0u8; BLOCKBYTES];
+    let key_only = key.is_some() && input.is_empty();
+    if let Some(key) = key {
+        block[..key.len()].copy_from_slice(key);
+        if !key_only {
+            increment_counter(&mut t, BLOCKBYTES);
+            compress(&mut h, &t, &[0, 0], &block);
+        }
+    }
+    while input.len() > BLOCKBYTES
+        && let Some((block, rest)) = input.split_first_chunk()
+    {
+        increment_counter(&mut t, BLOCKBYTES);
+        compress(&mut h, &t, &[0, 0], block);
+        input = rest;
+    }
+
+    let last = if let Ok(last) = input.try_into() {
+        last
+    } else {
+        if !key_only {
+            block[..input.len()].copy_from_slice(input);
+            if key.is_some() {
+                block[input.len()..].fill(0);
+            }
+        }
+        &block
+    };
+    increment_counter(&mut t, if key_only { BLOCKBYTES } else { input.len() });
+    compress(&mut h, &t, &[u64::MAX, 0], last);
+
+    write_digest(output, &h);
+    zeroize_bytes(&mut block);
+    zeroize_u64s(&mut h);
+}
+
+/// The IV adjusted by the parameter block's first word (`digest_length |
+/// key_length << 8 | fanout << 16 | depth << 24`), which is all of it without
+/// salt and personalization.
+fn keyed_iv(output_len: usize, key_len: usize) -> [u64; 8] {
+    let mut h = IV;
+    h[0] ^= (output_len as u64) | ((key_len as u64) << 8) | (1 << 16) | (1 << 24);
+    h
 }
 
 pub fn hash(output: &mut [u8], input: &[u8], key: Option<&[u8]>) -> Result<(), Error> {
     validate_length!(max OUTBYTES, output.len(), crate::ErrorContext::Blake2bOutput);
-
-    if key.is_none() && !output.is_empty() && input.len() <= BLOCKBYTES {
-        // Unkeyed message of at most one block. The parameter block is
-        // `digest_length | fanout << 16 | depth << 24` in the first word and
-        // zero elsewhere (no key, salt or personalization).
-        let mut h = IV;
-        h[0] ^= (output.len() as u64) | (1 << 16) | (1 << 24);
-        let mut block = [0u8; BLOCKBYTES];
-        block[..input.len()].copy_from_slice(input);
-        hash_single_block(output, h, &mut block, input.len() as u64);
-        return Ok(());
-    }
-
-    // Work on the state inside `init`'s result: `?` would move it out, and
-    // `finalize` by value would move it again, each leaving an unwiped copy
-    // of the key block or keyed chaining value. The `Result` drops (wipes)
-    // the one copy here.
-    let mut state = State::init(output.len() as u8, key, None, None);
-    let Ok(inner) = &mut state else {
-        return state.map(|_| ());
-    };
-    inner.update(input);
-    inner.finalize_in_place(output)
+    validate_length!(
+        1,
+        OUTBYTES,
+        output.len(),
+        crate::ErrorContext::Blake2bOutput
+    );
+    let key_len = key.map_or(0, <[u8]>::len);
+    validate_length!(max KEYBYTES, key_len, crate::ErrorContext::Blake2bKey);
+    let h = keyed_iv(output.len(), key_len);
+    hash_whole(output, h, key, input);
+    Ok(())
 }
 
 /// Keyed BLAKE2b of the empty message with `salt` and `personal` (the
@@ -457,18 +486,14 @@ pub(crate) fn hash_key_only(
         crate::ErrorContext::Blake2bOutput
     );
     validate_length!(1, KEYBYTES, key.len(), crate::ErrorContext::Blake2bKey);
-    // Parameter block words: digest_length | key_length << 8 | fanout << 16 |
-    // depth << 24, then leaf_length/node_offset/node_depth/inner_length/
-    // reserved (all zero), then salt (words 4, 5) and personal (words 6, 7).
-    let mut h = IV;
-    h[0] ^= (output.len() as u64) | ((key.len() as u64) << 8) | (1 << 16) | (1 << 24);
+    // Salt is words 4 and 5 of the parameter block, personalization words 6
+    // and 7.
+    let mut h = keyed_iv(output.len(), key.len());
     h[4] ^= load_u64_le(&salt[..8]);
     h[5] ^= load_u64_le(&salt[8..]);
     h[6] ^= load_u64_le(&personal[..8]);
     h[7] ^= load_u64_le(&personal[8..]);
-    let mut block = [0u8; BLOCKBYTES];
-    block[..key.len()].copy_from_slice(key);
-    hash_single_block(output, h, &mut block, BLOCKBYTES as u64);
+    hash_whole(output, h, Some(key), &[]);
     Ok(())
 }
 
@@ -514,7 +539,7 @@ mod tests {
 
     /// Every supported x86-64 kernel agrees with the portable compression
     /// on random chaining states, counters, flags and blocks.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
     #[test]
     fn test_x86_64_compress_matches_portable() {
         let mut seed = 0x1319_8a2e_0370_7344u64;
@@ -536,7 +561,7 @@ mod tests {
                 let mut expected = h;
                 compress_portable(&mut expected, &t, &f, &block);
                 let mut actual = h;
-                kernel.compress(&mut actual, &t, &f, &block);
+                kernel.compress(&mut actual, t, f, &block);
                 assert_eq!(actual, expected, "{kernel:?}");
             }
         }
@@ -552,6 +577,24 @@ mod tests {
             state.finalize(&mut output).expect("finalize");
             assert_eq!(output.as_slice(), expected);
         });
+    }
+
+    /// Once the key block or a buffered block has been compressed, only input
+    /// still to be processed is in the buffer.
+    #[test]
+    fn test_update_wipes_processed_input() {
+        let pending = |state: &State, input: &[u8]| {
+            assert_eq!(state.buflen, input.len());
+            assert_eq!(&state.buf[..input.len()], input);
+            assert!(state.buf[input.len()..].iter().all(|&byte| byte == 0));
+        };
+        let mut state = State::init(64, Some(&[0xaa; KEYBYTES]), None, None).expect("init");
+        state.update(&[1; 3]);
+        pending(&state, &[1; 3]);
+        state.update(&[2; BLOCKBYTES]);
+        pending(&state, &[2; 3]);
+        state.update(&[3; 2 * BLOCKBYTES]);
+        pending(&state, &[3; 3]);
     }
 
     /// The one-shot `hash` (single-block fast path for unkeyed messages of at
@@ -661,7 +704,7 @@ mod tests {
             fn blake2b_update(S: *mut B2state, input: *const u8, inlen: u64);
             fn blake2b_final(S: *mut B2state, output: *mut u8, outlen: u64);
             #[cfg(feature = "alloc")]
-            fn blake2b_long(pout: *mut u8, outlen: u64, input: *const u8, inlen: u64);
+            fn blake2b_long(pout: *mut u8, outlen: usize, input: *const u8, inlen: usize);
         }
 
         #[test]
@@ -763,9 +806,9 @@ mod tests {
                 unsafe {
                     blake2b_long(
                         so_output.as_mut_ptr(),
-                        so_output.len() as u64,
+                        so_output.len(),
                         input.as_ptr(),
-                        input.len() as u64,
+                        input.len(),
                     )
                 };
 
@@ -796,9 +839,9 @@ mod tests {
                 unsafe {
                     blake2b_long(
                         so_output.as_mut_ptr(),
-                        so_output.len() as u64,
+                        so_output.len(),
                         input.as_ptr(),
-                        input.len() as u64,
+                        input.len(),
                     )
                 };
 
