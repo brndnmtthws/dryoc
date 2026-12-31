@@ -37,6 +37,53 @@ macro_rules! each_word {
 }
 pub(crate) use each_word;
 
+/// XORs the raw keystream of the scalar block `counter` into `extra`,
+/// zeroizing the block copy afterwards. Shared by the ChaCha20 and XSalsa20
+/// kernel drivers for companion blocks that no lane set covers. `block` and
+/// the `zip` are out of line at opt-level `z` and `s`, which adds no copy:
+/// they only get `state` (the cipher's own, wiped on drop), `extra` and the
+/// scratch `ks`, which is wiped here.
+#[cfg(dryoc_salsa20_kernel)]
+pub(crate) fn xor_scalar_block(
+    state: &[u32; 16],
+    counter: u64,
+    extra: &mut [u8; 64],
+    block: impl Fn(&[u32; 16], u64, &mut [u8; 64]),
+) {
+    let mut ks = [0u8; 64];
+    block(state, counter, &mut ks);
+    for (byte, ks_byte) in extra.iter_mut().zip(&ks) {
+        *byte ^= *ks_byte;
+    }
+    crate::utils::zeroize_bytes(&mut ks);
+}
+
+/// Finalises a scalar block: adds the input back and XORs the 64 keystream
+/// bytes into `output`, from `input` or in place. Spelled out with
+/// [`each_word`]: at opt-level `z` a `zip` over `x` and `initial` was out of
+/// line and took both blocks' addresses.
+#[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little", not(miri)),
+    target_arch = "x86_64"
+))]
+#[inline(always)]
+pub(crate) fn finish_scalar_block(
+    x: &[u32; 16],
+    initial: &[u32; 16],
+    input: Option<&[u8; 64]>,
+    output: &mut [u8; 64],
+) {
+    let input = input.map(|input| input.as_chunks::<4>().0);
+    let output = output.as_chunks_mut::<4>().0;
+    each_word!(I, {
+        let source = match input {
+            Some(input) => input[I],
+            None => output[I],
+        };
+        output[I] = (u32::from_le_bytes(source) ^ x[I].wrapping_add(initial[I])).to_le_bytes();
+    });
+}
+
 /// Destination of keystream bytes: either a buffer XORed in place, or an
 /// `input` buffer XORed into a distinct `output` buffer. Each XOR consumes
 /// the front of the sink.
@@ -88,27 +135,6 @@ impl Sink for InPlace<'_> {
 pub(crate) struct BufferToBuffer<'a> {
     pub(crate) input: &'a [u8],
     pub(crate) output: &'a mut [u8],
-}
-
-/// XORs the raw keystream of the scalar block `counter` into `extra`,
-/// zeroizing the block copy afterwards. Shared by the ChaCha20 and XSalsa20
-/// kernel drivers for companion blocks that no lane set covers. `block` and
-/// the `zip` are out of line at opt-level `z` and `s`, which adds no copy:
-/// they only get `state` (the cipher's own, wiped on drop), `extra` and the
-/// scratch `ks`, which is wiped here.
-#[cfg(dryoc_salsa20_kernel)]
-pub(crate) fn xor_scalar_block(
-    state: &[u32; 16],
-    counter: u64,
-    extra: &mut [u8; 64],
-    block: impl Fn(&[u32; 16], u64, &mut [u8; 64]),
-) {
-    let mut ks = [0u8; 64];
-    block(state, counter, &mut ks);
-    for (byte, ks_byte) in extra.iter_mut().zip(&ks) {
-        *byte ^= *ks_byte;
-    }
-    crate::utils::zeroize_bytes(&mut ks);
 }
 
 impl Sink for BufferToBuffer<'_> {

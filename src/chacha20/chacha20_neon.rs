@@ -24,7 +24,8 @@ use core::arch::aarch64::{
 
 use super::chacha20_soft as soft;
 use crate::aarch64::{Neon, Sve2};
-use crate::neon::{Dest, load, transpose, words, xor_block};
+use crate::neon::{Dest, finish_lanes, load, words, xor_block};
+use crate::stream::finish_scalar_block;
 
 /// Blocks per 4-lane vector set.
 const SET_BLOCKS: u64 = 4;
@@ -331,33 +332,6 @@ macro_rules! input_rows {
     }};
 }
 
-/// Finalises a lane set: adds the input back, transposes into block order
-/// and XORs the keystream into blocks `$base .. $base + 4` of `$dest`.
-///
-/// A macro rather than a function so it expands inside whichever kernel uses
-/// it (a `#[target_feature]` function cannot be `#[inline(always)]`, and the
-/// SVE2 kernel's results would otherwise take a round trip through memory).
-/// Spelled out per block: indexing the transposed rows by a loop variable
-/// makes the compiler stage all sixteen vectors through the stack and reload
-/// them, which stalls on store forwarding.
-macro_rules! finish_lanes {
-    ($x:expr, $initial:expr, $base:expr, $dest:expr) => {{
-        let mut x: [uint32x4_t; 16] = $x;
-        for (word, init) in x.iter_mut().zip($initial) {
-            *word = vaddq_u32(*word, *init);
-        }
-        // `r<i>[block]` holds words `4 * i .. 4 * i + 4` of `block`.
-        let r0 = transpose(x[0], x[1], x[2], x[3]);
-        let r1 = transpose(x[4], x[5], x[6], x[7]);
-        let r2 = transpose(x[8], x[9], x[10], x[11]);
-        let r3 = transpose(x[12], x[13], x[14], x[15]);
-        xor_block!([r0[0], r1[0], r2[0], r3[0]], $base, $dest);
-        xor_block!([r0[1], r1[1], r2[1], r3[1]], $base + 1, $dest);
-        xor_block!([r0[2], r1[2], r2[2], r3[2]], $base + 2, $dest);
-        xor_block!([r0[3], r1[3], r2[3], r3[3]], $base + 3, $dest);
-    }};
-}
-
 /// Finalises a row block `$x`: adds the input `$initial` back and XORs the
 /// keystream into block `$index` of `$dest`. A macro for the same reason as
 /// [`finish_lanes`]: as a function it was out of line at opt-level `z` and
@@ -377,28 +351,6 @@ macro_rules! finish_rows {
             $dest
         );
     }};
-}
-
-/// Finalises a scalar block: adds the input back and XORs the 64 keystream
-/// bytes into `output`. Spelled out with
-/// [`each_word`](crate::stream::each_word): at opt-level `z` a `zip` over
-/// `x` and `initial` was out of line and took both blocks' addresses.
-#[inline(always)]
-fn finish_scalar_block(
-    x: &[u32; 16],
-    initial: &[u32; 16],
-    input: Option<&[u8; 64]>,
-    output: &mut [u8; 64],
-) {
-    let input = input.map(|input| input.as_chunks::<4>().0);
-    let output = output.as_chunks_mut::<4>().0;
-    crate::stream::each_word!(I, {
-        let source = match input {
-            Some(input) => input[I],
-            None => output[I],
-        };
-        output[I] = (u32::from_le_bytes(source) ^ x[I].wrapping_add(initial[I])).to_le_bytes();
-    });
 }
 
 /// XORs the keystream for blocks `counter .. counter + NEON_BLOCKS` into
@@ -570,11 +522,10 @@ macro_rules! xar_step {
     };
 }
 
-/// The same quarter-round step for the four quarter rounds of both lane
-/// sets (registers `0..16` and `16..32`), interleaved so eight independent
-/// chains are in flight. `$a`/`$b`/`$d` name the first set's registers of
-/// column 0; the other columns and set follow by fixed offsets.
-macro_rules! xar_step_all {
+/// The same step for the four quarter rounds of one lane set, whose `a`, `b`
+/// and `d` registers are listed in that order. With two lane sets the steps
+/// alternate between them, so that eight independent chains are in flight.
+macro_rules! xar_step_set {
     (
         $ror:literal;
         $a0:literal,
@@ -588,29 +539,13 @@ macro_rules! xar_step_all {
         $d0:literal,
         $d1:literal,
         $d2:literal,
-        $d3:literal;
-        $e0:literal,
-        $e1:literal,
-        $e2:literal,
-        $e3:literal;
-        $f0:literal,
-        $f1:literal,
-        $f2:literal,
-        $f3:literal;
-        $g0:literal,
-        $g1:literal,
-        $g2:literal,
-        $g3:literal
+        $d3:literal
     ) => {
         concat!(
             xar_step!($a0, $b0, $d0, $ror),
             xar_step!($a1, $b1, $d1, $ror),
             xar_step!($a2, $b2, $d2, $ror),
             xar_step!($a3, $b3, $d3, $ror),
-            xar_step!($e0, $f0, $g0, $ror),
-            xar_step!($e1, $f1, $g1, $ror),
-            xar_step!($e2, $f2, $g2, $ror),
-            xar_step!($e3, $f3, $g3, $ror),
         )
     };
 }
@@ -632,19 +567,27 @@ macro_rules! sve2_double_round_with {
         concat!(
             // Column round: quarter rounds (0,4,8,12) (1,5,9,13) (2,6,10,14)
             // (3,7,11,15) per set.
-            xar_step_all!(16; 0, 1, 2, 3; 4, 5, 6, 7; 12, 13, 14, 15; 16, 17, 18, 19; 20, 21, 22, 23; 28, 29, 30, 31),
-            xar_step_all!(20; 8, 9, 10, 11; 12, 13, 14, 15; 4, 5, 6, 7; 24, 25, 26, 27; 28, 29, 30, 31; 20, 21, 22, 23),
+            xar_step_set!(16; 0, 1, 2, 3; 4, 5, 6, 7; 12, 13, 14, 15),
+            xar_step_set!(16; 16, 17, 18, 19; 20, 21, 22, 23; 28, 29, 30, 31),
+            xar_step_set!(20; 8, 9, 10, 11; 12, 13, 14, 15; 4, 5, 6, 7),
+            xar_step_set!(20; 24, 25, 26, 27; 28, 29, 30, 31; 20, 21, 22, 23),
             $x1,
-            xar_step_all!(24; 0, 1, 2, 3; 4, 5, 6, 7; 12, 13, 14, 15; 16, 17, 18, 19; 20, 21, 22, 23; 28, 29, 30, 31),
-            xar_step_all!(25; 8, 9, 10, 11; 12, 13, 14, 15; 4, 5, 6, 7; 24, 25, 26, 27; 28, 29, 30, 31; 20, 21, 22, 23),
+            xar_step_set!(24; 0, 1, 2, 3; 4, 5, 6, 7; 12, 13, 14, 15),
+            xar_step_set!(24; 16, 17, 18, 19; 20, 21, 22, 23; 28, 29, 30, 31),
+            xar_step_set!(25; 8, 9, 10, 11; 12, 13, 14, 15; 4, 5, 6, 7),
+            xar_step_set!(25; 24, 25, 26, 27; 28, 29, 30, 31; 20, 21, 22, 23),
             $x3,
             // Diagonal round: quarter rounds (0,5,10,15) (1,6,11,12)
             // (2,7,8,13) (3,4,9,14) per set.
-            xar_step_all!(16; 0, 1, 2, 3; 5, 6, 7, 4; 15, 12, 13, 14; 16, 17, 18, 19; 21, 22, 23, 20; 31, 28, 29, 30),
-            xar_step_all!(20; 10, 11, 8, 9; 15, 12, 13, 14; 5, 6, 7, 4; 26, 27, 24, 25; 31, 28, 29, 30; 21, 22, 23, 20),
+            xar_step_set!(16; 0, 1, 2, 3; 5, 6, 7, 4; 15, 12, 13, 14),
+            xar_step_set!(16; 16, 17, 18, 19; 21, 22, 23, 20; 31, 28, 29, 30),
+            xar_step_set!(20; 10, 11, 8, 9; 15, 12, 13, 14; 5, 6, 7, 4),
+            xar_step_set!(20; 26, 27, 24, 25; 31, 28, 29, 30; 21, 22, 23, 20),
             $x5,
-            xar_step_all!(24; 0, 1, 2, 3; 5, 6, 7, 4; 15, 12, 13, 14; 16, 17, 18, 19; 21, 22, 23, 20; 31, 28, 29, 30),
-            xar_step_all!(25; 10, 11, 8, 9; 15, 12, 13, 14; 5, 6, 7, 4; 26, 27, 24, 25; 31, 28, 29, 30; 21, 22, 23, 20),
+            xar_step_set!(24; 0, 1, 2, 3; 5, 6, 7, 4; 15, 12, 13, 14),
+            xar_step_set!(24; 16, 17, 18, 19; 21, 22, 23, 20; 31, 28, 29, 30),
+            xar_step_set!(25; 10, 11, 8, 9; 15, 12, 13, 14; 5, 6, 7, 4),
+            xar_step_set!(25; 26, 27, 24, 25; 31, 28, 29, 30; 21, 22, 23, 20),
             $x7,
         )
     };
@@ -771,6 +714,30 @@ fn xor_chunk_sve2(
     unsafe { xor_chunk_sve2_unchecked(state, counter, input, output, partial) }
 }
 
+/// [`sve2_double_round`] with two Poly1305 blocks of each lane.
+macro_rules! sve2_double_round_poly4 {
+    () => {
+        sve2_double_round_with!(
+            crate::poly1305::poly_block!("a"),
+            crate::poly1305::poly_block!("b"),
+            crate::poly1305::poly_block!("a"),
+            crate::poly1305::poly_block!("b")
+        )
+    };
+}
+
+/// [`sve2_double_round`] with one Poly1305 block of each lane.
+macro_rules! sve2_double_round_poly2 {
+    () => {
+        sve2_double_round_with!(
+            "",
+            crate::poly1305::poly_block!("a"),
+            "",
+            crate::poly1305::poly_block!("b")
+        )
+    };
+}
+
 /// [`sve2_double_rounds`] with the 32 Poly1305 blocks of the two lanes (16
 /// each) spread over the double rounds: four per round in the first six,
 /// two per round in the last four, alternating lanes.
@@ -778,66 +745,16 @@ macro_rules! sve2_poly_double_rounds {
     () => {
         concat!(
             align_rounds!(),
-            sve2_double_round_with!(
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b"),
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b"),
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b"),
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b"),
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b"),
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b"),
-                crate::poly1305::poly_block!("a"),
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                "",
-                crate::poly1305::poly_block!("a"),
-                "",
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                "",
-                crate::poly1305::poly_block!("a"),
-                "",
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                "",
-                crate::poly1305::poly_block!("a"),
-                "",
-                crate::poly1305::poly_block!("b")
-            ),
-            sve2_double_round_with!(
-                "",
-                crate::poly1305::poly_block!("a"),
-                "",
-                crate::poly1305::poly_block!("b")
-            ),
+            sve2_double_round_poly4!(),
+            sve2_double_round_poly4!(),
+            sve2_double_round_poly4!(),
+            sve2_double_round_poly4!(),
+            sve2_double_round_poly4!(),
+            sve2_double_round_poly4!(),
+            sve2_double_round_poly2!(),
+            sve2_double_round_poly2!(),
+            sve2_double_round_poly2!(),
+            sve2_double_round_poly2!(),
         )
     };
 }
@@ -1075,33 +992,6 @@ fn xor_chunk_sve2_with_block(
     // SAFETY: an `Sve2` token exists only after detection of `sve2`,
     // which implies `neon`: the features the kernel is compiled for.
     unsafe { xor_chunk_sve2_with_block_unchecked(state, counter, input, output, partial, extra) }
-}
-
-/// The quarter-round step for the four quarter rounds of the first lane set
-/// only (registers `0..16`).
-macro_rules! xar_step_set {
-    (
-        $ror:literal;
-        $a0:literal,
-        $a1:literal,
-        $a2:literal,
-        $a3:literal;
-        $b0:literal,
-        $b1:literal,
-        $b2:literal,
-        $b3:literal;
-        $d0:literal,
-        $d1:literal,
-        $d2:literal,
-        $d3:literal
-    ) => {
-        concat!(
-            xar_step!($a0, $b0, $d0, $ror),
-            xar_step!($a1, $b1, $d1, $ror),
-            xar_step!($a2, $b2, $d2, $ror),
-            xar_step!($a3, $b3, $d3, $ror),
-        )
-    };
 }
 
 /// One ChaCha20 double round on the lane set in `z0..z15`.

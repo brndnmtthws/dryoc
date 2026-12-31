@@ -144,3 +144,31 @@ macro_rules! xor_block {
     };
 }
 pub(crate) use xor_block;
+
+/// Finalises a lane set: adds the input back, transposes into block order
+/// and XORs the keystream into blocks `$base .. $base + 4` of `$dest`.
+///
+/// A macro rather than a function so it expands inside whichever kernel uses
+/// it (a `#[target_feature]` function cannot be `#[inline(always)]`, and the
+/// SVE2 kernel's results would otherwise take a round trip through memory).
+/// Spelled out per block: indexing the transposed rows by a loop variable
+/// makes the compiler stage all sixteen vectors through the stack and reload
+/// them, which stalls on store forwarding.
+macro_rules! finish_lanes {
+    ($x:expr, $initial:expr, $base:expr, $dest:expr) => {{
+        let mut x: [::core::arch::aarch64::uint32x4_t; 16] = $x;
+        for (word, init) in x.iter_mut().zip($initial) {
+            *word = ::core::arch::aarch64::vaddq_u32(*word, *init);
+        }
+        // `r<i>[block]` holds words `4 * i .. 4 * i + 4` of `block`.
+        let r0 = $crate::neon::transpose(x[0], x[1], x[2], x[3]);
+        let r1 = $crate::neon::transpose(x[4], x[5], x[6], x[7]);
+        let r2 = $crate::neon::transpose(x[8], x[9], x[10], x[11]);
+        let r3 = $crate::neon::transpose(x[12], x[13], x[14], x[15]);
+        $crate::neon::xor_block!([r0[0], r1[0], r2[0], r3[0]], $base, $dest);
+        $crate::neon::xor_block!([r0[1], r1[1], r2[1], r3[1]], $base + 1, $dest);
+        $crate::neon::xor_block!([r0[2], r1[2], r2[2], r3[2]], $base + 2, $dest);
+        $crate::neon::xor_block!([r0[3], r1[3], r2[3], r3[3]], $base + 3, $dest);
+    }};
+}
+pub(crate) use finish_lanes;

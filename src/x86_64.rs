@@ -880,19 +880,6 @@ macro_rules! finish_lanes512 {
 }
 pub(crate) use finish_lanes512;
 
-/// XORs the keystream of a finished scalar block into `extra`: `x` holds
-/// the words after the rounds and `initial` the block's input, added back
-/// word by word (the feed-forward) before the XOR. Spelled out with
-/// [`each_word`](crate::stream::each_word): at opt-level `z` a three-way
-/// `zip` over them was out of line and took both blocks' addresses.
-#[inline(always)]
-pub(crate) fn xor_scalar_words(x: &[u32; 16], initial: &[u32; 16], extra: &mut [u8; 64]) {
-    let extra = extra.as_chunks_mut::<4>().0;
-    crate::stream::each_word!(I, {
-        extra[I] = (u32::from_le_bytes(extra[I]) ^ x[I].wrapping_add(initial[I])).to_le_bytes();
-    });
-}
-
 /// Reference checks shared by the ChaCha20 and Salsa20 AVX-512 kernel tests.
 #[cfg(test)]
 pub(crate) mod test_util {
