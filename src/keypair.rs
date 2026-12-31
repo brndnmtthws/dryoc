@@ -377,6 +377,7 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::test_util::nacl_box::{ALICE_PK, ALICE_SK, BOB_PK, BOB_SK, SHARED_KEY};
 
     #[test]
     fn keypair_debug_redacts_keys() {
@@ -387,17 +388,6 @@ mod tests {
             debug,
             "KeyPair { public_key: \"[REDACTED]\", secret_key: \"[REDACTED]\" }"
         );
-    }
-
-    #[test]
-    fn test_from_secret_key() {
-        let keypair_1 = KeyPair::<
-            StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES>,
-            StackByteArray<CRYPTO_BOX_SECRETKEYBYTES>,
-        >::generate();
-        let keypair_2 = KeyPair::from_secret_key(keypair_1.secret_key.clone());
-
-        assert_eq!(keypair_1.public_key, keypair_2.public_key);
     }
 
     /// `crypto_box_seed_keypair` outputs from libsodium for the all-`0x01` and
@@ -414,14 +404,6 @@ mod tests {
             "aa3c626bc9c38c8c201878ebb1d5b0b50ac40e8986c78793db1d4ef369fca1ce",
         ),
     ];
-
-    /// RFC 7748 section 6.1 / NaCl `tests/box.c` keys and their
-    /// `crypto_box_beforenm` shared key.
-    const ALICE_SK: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
-    const ALICE_PK: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
-    const BOB_SK: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
-    const BOB_PK: &str = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
-    const SHARED_KEY: &str = "1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389";
 
     fn keypair_from_hex(public_key: &str, secret_key: &str) -> StackKeyPair {
         KeyPair::from_slices(

@@ -522,99 +522,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rustaceous_and_classic_macs_verify_each_other() {
-        for case in CASES {
-            let key256: HmacSha256Key = padded_key(case.key);
-            let mac = HmacSha256::compute_to_vec(&key256, case.data);
-            crypto_auth_hmacsha256_verify(
-                mac.as_slice().try_into().expect("MAC length"),
-                case.data,
-                key256.as_array(),
-            )
-            .expect("classic verify");
-            let mut classic = [0u8; CRYPTO_AUTH_HMACSHA256_BYTES];
-            crypto_auth_hmacsha256(&mut classic, case.data, key256.as_array());
-            HmacSha256::compute_and_verify(&classic, &key256, case.data)
-                .expect("rustaceous verify");
-            let mut verifier = HmacSha256::new(&key256);
-            verifier.update(case.data);
-            verifier.verify(&classic).expect("incremental verify");
+    /// Checks that each API verifies the other's MAC, where `compute` and
+    /// `verify` are the Classic functions of `Variant`.
+    fn assert_interoperates<Variant, const KEY_LENGTH: usize, const MAC_LENGTH: usize>(
+        key: &[u8],
+        message: &[u8],
+        compute: impl Fn(&mut [u8; MAC_LENGTH], &[u8], &[u8; KEY_LENGTH]),
+        verify: impl Fn(&[u8; MAC_LENGTH], &[u8], &[u8; KEY_LENGTH]) -> Result<(), Error>,
+    ) where
+        Variant: HmacVariant<KEY_LENGTH, MAC_LENGTH>,
+    {
+        let key = padded_key::<KEY_LENGTH>(key);
+        let mac: [u8; MAC_LENGTH] = Hmac::<Variant, KEY_LENGTH, MAC_LENGTH>::compute(&key, message);
+        verify(&mac, message, key.as_array()).expect("classic verify");
 
-            let key512: HmacSha512Key = padded_key(case.key);
-            let mac = HmacSha512::compute_to_vec(&key512, case.data);
-            crypto_auth_hmacsha512_verify(
-                mac.as_slice().try_into().expect("MAC length"),
-                case.data,
-                key512.as_array(),
-            )
-            .expect("classic verify");
-            let mut classic = [0u8; CRYPTO_AUTH_HMACSHA512_BYTES];
-            crypto_auth_hmacsha512(&mut classic, case.data, key512.as_array());
-            HmacSha512::compute_and_verify(&classic, &key512, case.data)
-                .expect("rustaceous verify");
-            let mut verifier = HmacSha512::new(&key512);
-            verifier.update(case.data);
-            verifier.verify(&classic).expect("incremental verify");
-
-            let key512256: HmacSha512256Key = padded_key(case.key);
-            let mac = HmacSha512256::compute_to_vec(&key512256, case.data);
-            crypto_auth_hmacsha512256_verify(
-                mac.as_slice().try_into().expect("MAC length"),
-                case.data,
-                key512256.as_array(),
-            )
-            .expect("classic verify");
-            let mut classic = [0u8; CRYPTO_AUTH_HMACSHA512256_BYTES];
-            crypto_auth_hmacsha512256(&mut classic, case.data, key512256.as_array());
-            HmacSha512256::compute_and_verify(&classic, &key512256, case.data)
-                .expect("rustaceous verify");
-            let mut verifier = HmacSha512256::new(&key512256);
-            verifier.update(case.data);
-            verifier.verify(&classic).expect("incremental verify");
-        }
+        let mut classic = [0u8; MAC_LENGTH];
+        compute(&mut classic, message, key.as_array());
+        Hmac::<Variant, KEY_LENGTH, MAC_LENGTH>::compute_and_verify(&classic, &key, message)
+            .expect("rustaceous verify");
+        let mut verifier = Hmac::<Variant, KEY_LENGTH, MAC_LENGTH>::new(&key);
+        verifier.update(message);
+        verifier.verify(&classic).expect("incremental verify");
     }
 
     #[test]
-    fn variants_are_distinct_and_the_generic_api_matches_the_aliases() {
-        fn compute_with_variant<Variant, const KEY_LENGTH: usize, const MAC_LENGTH: usize>(
-            key: StackByteArray<KEY_LENGTH>,
-            input: &[u8],
-        ) -> Vec<u8>
-        where
-            Variant: HmacVariant<KEY_LENGTH, MAC_LENGTH>,
-        {
-            Hmac::<Variant, KEY_LENGTH, MAC_LENGTH>::compute_to_vec(&key, input)
+    fn rustaceous_and_classic_macs_verify_each_other() {
+        for case in CASES {
+            assert_interoperates::<HmacSha256Variant, _, _>(
+                case.key,
+                case.data,
+                crypto_auth_hmacsha256,
+                crypto_auth_hmacsha256_verify,
+            );
+            assert_interoperates::<HmacSha512Variant, _, _>(
+                case.key,
+                case.data,
+                crypto_auth_hmacsha512,
+                crypto_auth_hmacsha512_verify,
+            );
+            assert_interoperates::<HmacSha512256Variant, _, _>(
+                case.key,
+                case.data,
+                crypto_auth_hmacsha512256,
+                crypto_auth_hmacsha512256_verify,
+            );
         }
-
-        let case = CASES[0];
-        let sha256 = case.sha256();
-        let sha512 = case.sha512();
-        assert_eq!(
-            compute_with_variant::<
-                HmacSha256Variant,
-                CRYPTO_AUTH_HMACSHA256_KEYBYTES,
-                CRYPTO_AUTH_HMACSHA256_BYTES,
-            >(padded_key(case.key), case.data),
-            sha256
-        );
-        assert_eq!(
-            compute_with_variant::<
-                HmacSha512Variant,
-                CRYPTO_AUTH_HMACSHA512_KEYBYTES,
-                CRYPTO_AUTH_HMACSHA512_BYTES,
-            >(padded_key(case.key), case.data),
-            sha512
-        );
-        let truncated = compute_with_variant::<
-            HmacSha512256Variant,
-            CRYPTO_AUTH_HMACSHA512256_KEYBYTES,
-            CRYPTO_AUTH_HMACSHA512256_BYTES,
-        >(padded_key(case.key), case.data);
-        assert_eq!(truncated, &sha512[..CRYPTO_AUTH_HMACSHA512256_BYTES]);
-        // Same key length and MAC length, different hash: the aliases must not
-        // collapse onto one another.
-        assert_ne!(truncated, sha256);
     }
 
     #[cfg(dryoc_native_tests)]

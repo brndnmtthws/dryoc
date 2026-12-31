@@ -372,101 +372,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_zeroize_u64s_covers_unaligned_ends_and_odd_lengths() {
-        let mut buffer = [0xa5a5_a5a5_a5a5_a5a5u64; 19];
-        for start in 0..3 {
-            for len in [0, 1, 2, 3, 4, 7, 8, 9, 16] {
-                buffer.fill(0xa5a5_a5a5_a5a5_a5a5);
-                zeroize_u64s(&mut buffer[start..start + len]);
-                assert!(
-                    buffer[..start].iter().all(|&w| w == 0xa5a5_a5a5_a5a5_a5a5),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer[start..start + len].iter().all(|&w| w == 0),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer[start + len..]
-                        .iter()
-                        .all(|&w| w == 0xa5a5_a5a5_a5a5_a5a5),
-                    "{start} {len}"
-                );
+    /// Checks that `zeroize` clears exactly the range it is given, for every
+    /// start in `starts` and length in `lens` within a `buffer` of `fill`.
+    fn assert_clears_exactly<T: Copy + Default + PartialEq>(
+        buffer: &mut [T],
+        fill: T,
+        starts: core::ops::Range<usize>,
+        lens: &[usize],
+        zeroize: fn(&mut [T]),
+    ) {
+        for start in starts {
+            for &len in lens {
+                let range = start..start + len;
+                buffer.fill(fill);
+                zeroize(&mut buffer[range.clone()]);
+                for (i, &value) in buffer.iter().enumerate() {
+                    let expected = if range.contains(&i) {
+                        T::default()
+                    } else {
+                        fill
+                    };
+                    assert!(value == expected, "element {i} after zeroizing {range:?}");
+                }
             }
         }
     }
 
-    /// Every start offset within a 16-byte-aligned buffer (so the `u128`
-    /// middle starts at each of the four `u32` positions) and lengths around
-    /// the 16- and 64-byte boundaries: exactly the range is cleared.
+    #[test]
+    fn test_zeroize_u64s_covers_unaligned_ends_and_odd_lengths() {
+        let lens = [0, 1, 2, 3, 4, 7, 8, 9, 16];
+        assert_clears_exactly(
+            &mut [0u64; 19],
+            0xa5a5_a5a5_a5a5_a5a5,
+            0..3,
+            &lens,
+            zeroize_u64s,
+        );
+    }
+
+    /// The starts within a 16-byte-aligned buffer put the `u128` middle at each
+    /// of the four `u32` positions, and the lengths are around the 16- and
+    /// 64-byte boundaries.
     #[test]
     fn test_zeroize_u32s_covers_unaligned_ends_and_odd_lengths() {
         #[repr(align(16))]
         struct Aligned([u32; 40]);
-        const FILL: u32 = 0xa5a5_a5a5;
-        let mut buffer = Aligned([FILL; 40]);
-        for start in 0..4 {
-            for len in [0, 1, 2, 3, 4, 5, 7, 8, 12, 15, 16, 17, 20, 32] {
-                buffer.0.fill(FILL);
-                zeroize_u32s(&mut buffer.0[start..start + len]);
-                assert!(
-                    buffer.0[..start].iter().all(|&w| w == FILL),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer.0[start..start + len].iter().all(|&w| w == 0),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer.0[start + len..].iter().all(|&w| w == FILL),
-                    "{start} {len}"
-                );
-            }
-        }
+        let lens = [0, 1, 2, 3, 4, 5, 7, 8, 12, 15, 16, 17, 20, 32];
+        let mut buffer = Aligned([0; 40]);
+        assert_clears_exactly(&mut buffer.0, 0xa5a5_a5a5, 0..4, &lens, zeroize_u32s);
     }
 
     #[test]
     fn test_zeroize_bytes_covers_unaligned_ends_and_odd_lengths() {
-        let mut buffer = [0xa5u8; 71];
-        for start in 0..9 {
-            for len in [0, 1, 7, 8, 9, 15, 16, 17, 31, 40, 62] {
-                buffer.fill(0xa5);
-                zeroize_bytes(&mut buffer[start..start + len]);
-                assert!(buffer[..start].iter().all(|&b| b == 0xa5), "{start} {len}");
-                assert!(
-                    buffer[start..start + len].iter().all(|&b| b == 0),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer[start + len..].iter().all(|&b| b == 0xa5),
-                    "{start} {len}"
-                );
-            }
-        }
+        let lens = [0, 1, 7, 8, 9, 15, 16, 17, 31, 40, 62];
+        assert_clears_exactly(&mut [0u8; 71], 0xa5, 0..9, &lens, zeroize_bytes);
     }
 
     #[test]
     fn test_zeroize_i16s_covers_unaligned_ends_and_odd_lengths() {
-        let mut buffer = [0x5a5au16 as i16; 43];
-        for start in 0..9 {
-            for len in [0, 1, 7, 8, 9, 15, 16, 17, 34] {
-                buffer.fill(0x5a5a);
-                zeroize_i16s(&mut buffer[start..start + len]);
-                assert!(
-                    buffer[..start].iter().all(|&w| w == 0x5a5a),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer[start..start + len].iter().all(|&w| w == 0),
-                    "{start} {len}"
-                );
-                assert!(
-                    buffer[start + len..].iter().all(|&w| w == 0x5a5a),
-                    "{start} {len}"
-                );
-            }
-        }
+        let lens = [0, 1, 7, 8, 9, 15, 16, 17, 34];
+        assert_clears_exactly(&mut [0i16; 43], 0x5a5a, 0..9, &lens, zeroize_i16s);
     }
 
     /// `sodium_increment` vectors: little-endian, the carry propagates
@@ -594,6 +559,7 @@ mod tests {
 pub(crate) mod test_util {
     use crate::error::{Error, ErrorContext, LengthConstraint};
     use crate::test_prelude::*;
+    use crate::types::StackByteArray;
 
     /// Bounds Miri runs and disables filesystem-backed failure persistence.
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -637,6 +603,49 @@ pub(crate) mod test_util {
     /// Decodes a hexadecimal string into an exact-length byte array.
     pub(crate) fn hex_array<const N: usize>(s: &str) -> [u8; N] {
         hex(s).try_into().expect("hex array length")
+    }
+
+    /// The two public keys whose X25519 shared secret is zero for every secret
+    /// key: the points with `u = 0` and `u = 1`.
+    pub(crate) fn low_order_public_keys() -> [StackByteArray<32>; 2] {
+        let mut one = StackByteArray::default();
+        one[0] = 1;
+        [StackByteArray::default(), one]
+    }
+
+    /// NaCl `tests/box.c` vector, with the X25519 keys of RFC 7748 section 6.1.
+    pub(crate) mod nacl_box {
+        pub(crate) const ALICE_SK: &str =
+            "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+        pub(crate) const ALICE_PK: &str =
+            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
+        pub(crate) const BOB_SK: &str =
+            "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
+        pub(crate) const BOB_PK: &str =
+            "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
+        /// `beforenm(bobpk, alicesk)`, the `firstkey` of NaCl's
+        /// `tests/secretbox.c`, whose nonce, message and output are the ones
+        /// below.
+        pub(crate) const SHARED_KEY: &str =
+            "1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389";
+        #[cfg(feature = "alloc")]
+        pub(crate) const NONCE: &str = "69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37";
+        /// 131 bytes.
+        #[cfg(feature = "alloc")]
+        pub(crate) const MESSAGE: &str = concat!(
+            "be075fc53c81f2d5cf141316ebeb0c7b5228c52a4c62cbd44b66849b64244ffce5ecbaaf33bd751a",
+            "1ac728d45e6c61296cdc3c01233561f41db66cce314adb310e3be8250c46f06dceea3a7fa1348057",
+            "e2f6556ad6b1318a024a838f21af1fde048977eb48f59ffd4924ca1c60902e52f0a089bc76897040",
+            "e082f937763848645e0705",
+        );
+        /// 147 bytes: `tag || ciphertext`.
+        #[cfg(feature = "alloc")]
+        pub(crate) const BOXED: &str = concat!(
+            "f3ffc7703f9400e52a7dfb4b3d3305d98e993b9f48681273c29650ba32fc76ce48332ea7164d96a4",
+            "476fb8c531a1186ac0dfc17c98dce87b4da7f011ec48c97271d2c20f9b928fe2270d6fb863d51738",
+            "b48eeee314a7cc8ab932164548e526ae90224368517acfeabd6bb3732bc0e9da99832b61ca01b6de",
+            "56244a9e88d5f9b37973f622a43d14a6599b1f654cb45a74e355a5",
+        );
     }
 
     /// Deterministic xorshift64 generator for reproducible random test inputs.

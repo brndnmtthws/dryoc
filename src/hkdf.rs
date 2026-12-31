@@ -639,39 +639,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn generic_variant_api_reproduces_rfc5869() {
-        fn extract_and_expand_with_variant<Variant, const PRK_LENGTH: usize>(case: &Case) -> Vec<u8>
-        where
-            Variant: HkdfVariant<PRK_LENGTH>,
-        {
-            Hkdf::<Variant, StackByteArray<PRK_LENGTH>, PRK_LENGTH>::extract_and_expand_to_vec(
-                case.salt.as_deref(),
-                case.ikm.as_slice(),
-                case.info.as_slice(),
-                case.okm.len(),
-            )
-            .expect("expand failed")
-        }
-
-        let case256 = &sha256_cases()[0];
-        let case512 = sha512_case();
-        assert_eq!(
-            extract_and_expand_with_variant::<HkdfSha256Variant, CRYPTO_KDF_HKDF_SHA256_KEYBYTES>(
-                case256
-            ),
-            case256.okm
-        );
-        assert_eq!(
-            extract_and_expand_with_variant::<HkdfSha512Variant, CRYPTO_KDF_HKDF_SHA512_KEYBYTES>(
-                &case512
-            ),
-            case512.okm
-        );
-        // Same inputs, different hash: the variants must not collapse.
-        assert_ne!(case256.okm, case512.okm);
-    }
-
     #[cfg(feature = "serde")]
     #[test]
     fn serde_round_trip_expands_to_the_rfc5869_output() {

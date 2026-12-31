@@ -1803,25 +1803,9 @@ mod tests {
         assert_eq!(state.pm, int::ProtectMode::ReadOnly);
 
         // Verify the operating-system permissions, not just the typestate.
-        let child = unsafe { libc::fork() };
-        assert!(child >= 0, "fork failed");
-        if child == 0 {
-            let data = readonly.as_slice().as_ptr() as *mut u8;
-            // SAFETY: The child intentionally probes the read-only page. A
-            // correct implementation terminates it with SIGSEGV or SIGBUS.
-            unsafe {
-                std::ptr::write_volatile(data, 1);
-                libc::_exit(0);
-            }
-        }
-
-        let mut status = 0;
-        // SAFETY: `child` is the positive PID returned by `fork`, and `status`
-        // points to writable storage for the wait status.
-        let wait_ret = unsafe { libc::waitpid(child, &mut status, 0) };
-        assert_eq!(wait_ret, child);
+        let data = readonly.as_slice().as_ptr() as *mut u8;
         assert!(
-            libc::WIFSIGNALED(status),
+            child_faults(|| unsafe { ptr::write_volatile(data, 1) }),
             "child unexpectedly wrote to explicitly zeroized read-only memory"
         );
 
@@ -2120,26 +2104,9 @@ mod tests {
         let data = vec.as_mut_slice().as_mut_ptr();
         dryoc_mprotect(region, int::ProtectMode::NoAccess).expect("noaccess mprotect failed");
 
-        let child = unsafe { libc::fork() };
-        assert!(child >= 0, "fork failed");
-
-        if child == 0 {
-            let tail = unsafe { data.add(pagesize) };
-            unsafe {
-                std::ptr::write_volatile(tail, 1);
-                libc::_exit(0);
-            }
-        }
-
-        let mut status = 0;
-        let wait_ret = unsafe { libc::waitpid(child, &mut status, 0) };
+        let faulted = child_faults(|| unsafe { ptr::write_volatile(data.add(pagesize), 1) });
         dryoc_mprotect(region, int::ProtectMode::ReadWrite).expect("readwrite mprotect failed");
-
-        assert_eq!(wait_ret, child);
-        assert!(
-            libc::WIFSIGNALED(status),
-            "child unexpectedly wrote to protected tail page"
-        );
+        assert!(faulted, "child unexpectedly wrote to protected tail page");
     }
 
     const SRC: [u8; 6] = [10, 20, 30, 40, 50, 60];

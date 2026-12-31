@@ -254,6 +254,9 @@ impl<SessionKey: ByteArray<CRYPTO_KX_SESSIONKEYBYTES> + Zeroize + ZeroizeOnDrop>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classic::crypto_kx::{crypto_kx_client_session_keys, crypto_kx_server_session_keys};
+    use crate::constants::CRYPTO_BOX_SEEDBYTES;
+    use crate::utils::test_util::{XorShift64, low_order_public_keys};
 
     #[test]
     fn session_debug_redacts_keys() {
@@ -268,10 +271,6 @@ mod tests {
         );
     }
 
-    use crate::classic::crypto_kx::{crypto_kx_client_session_keys, crypto_kx_server_session_keys};
-    use crate::constants::CRYPTO_BOX_SEEDBYTES;
-    use crate::utils::test_util::XorShift64;
-
     /// Client and server keypairs from `crypto_box_seed_keypair([1; 32])` and
     /// `[2; 32]`, with the session keys libsodium's `crypto_kx_*_session_keys`
     /// derive for them.
@@ -285,12 +284,6 @@ mod tests {
             StackKeyPair::from_seed(&CLIENT_SEED),
             StackKeyPair::from_seed(&SERVER_SEED),
         )
-    }
-
-    fn low_order_public_keys() -> [PublicKey; 2] {
-        let mut identity = PublicKey::default();
-        identity[0] = 1;
-        [PublicKey::default(), identity]
     }
 
     #[test]

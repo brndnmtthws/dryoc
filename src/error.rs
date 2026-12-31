@@ -437,6 +437,7 @@ mod tests {
             (ErrorContext::Ciphertext, "ciphertext"),
             (ErrorContext::Curve25519PublicKey, "Curve25519 public key"),
             (ErrorContext::Data, "data"),
+            (ErrorContext::Domain, "domain separator"),
             (ErrorContext::Ed25519PublicKey, "Ed25519 public key"),
             (ErrorContext::EphemeralPublicKey, "ephemeral public key"),
             (ErrorContext::MemoryCost, "memory cost"),
@@ -479,6 +480,7 @@ mod tests {
             (ErrorContext::Subkey, "subkey"),
             (ErrorContext::Tag, "tag"),
             (ErrorContext::TimeCost, "time cost"),
+            (ErrorContext::Xof, "XOF"),
         ];
 
         for (context, expected) in cases {

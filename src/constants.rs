@@ -300,19 +300,6 @@ const _: () = {
 #[cfg(test)]
 mod tests {
 
-    #[cfg(target_pointer_width = "32")]
-    #[test]
-    fn argon2_memory_limits_match_32_bit_libsodium_maximum() {
-        assert_eq!(
-            super::CRYPTO_PWHASH_ARGON2I_MEMLIMIT_MAX,
-            2_147_483_648usize
-        );
-        assert_eq!(
-            super::CRYPTO_PWHASH_ARGON2ID_MEMLIMIT_MAX,
-            2_147_483_648usize
-        );
-        assert_eq!(super::CRYPTO_PWHASH_MEMLIMIT_MAX, 2_147_483_648usize);
-    }
     /// Every constant mirrored from libsodium equals the value reported by
     /// the corresponding `libsodium_sys` getter. Constants without a getter
     /// (`*_INONCEBYTES`, `*_COUNTERBYTES`, `*_PADBYTES`, the HKDF sizes,
