@@ -19,11 +19,10 @@
 //! one is what makes that wrapper's single `unsafe` call sound.
 
 use core::arch::x86_64::{
-    __m256i, __m512i, _mm256_add_epi32, _mm256_cmpgt_epi32, _mm256_loadu_si256,
-    _mm256_permute2x128_si256, _mm256_set1_epi32, _mm256_setr_epi32, _mm256_storeu_si256,
-    _mm256_sub_epi32, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64, _mm256_xor_si256,
-    _mm512_add_epi32, _mm512_cmplt_epu32_mask, _mm512_loadu_si512, _mm512_mask_add_epi32,
-    _mm512_set1_epi32, _mm512_setr_epi32, _mm512_storeu_si512,
+    __m256i, __m512i, _mm256_add_epi32, _mm256_cmpgt_epi32, _mm256_loadu_si256, _mm256_set1_epi32,
+    _mm256_setr_epi32, _mm256_storeu_si256, _mm256_sub_epi32, _mm256_xor_si256, _mm512_add_epi32,
+    _mm512_cmplt_epu32_mask, _mm512_loadu_si512, _mm512_mask_add_epi32, _mm512_set1_epi32,
+    _mm512_setr_epi32, _mm512_storeu_si512,
 };
 #[cfg(feature = "alloc")]
 use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -480,25 +479,6 @@ macro_rules! transpose {
     }};
 }
 pub(crate) use transpose;
-
-/// Transposes the 4x4 matrix of 64-bit words held in `r`: word `j` of
-/// vector `i` becomes word `i` of vector `j`. The transpose is its own
-/// inverse.
-#[inline]
-#[target_feature(enable = "avx2")]
-pub(crate) fn transpose_words(r: [__m256i; 4]) -> [__m256i; 4] {
-    // Words `0` and `2` (`lo`) or `1` and `3` (`hi`) of two vectors.
-    let t0 = _mm256_unpacklo_epi64(r[0], r[1]);
-    let t1 = _mm256_unpackhi_epi64(r[0], r[1]);
-    let t2 = _mm256_unpacklo_epi64(r[2], r[3]);
-    let t3 = _mm256_unpackhi_epi64(r[2], r[3]);
-    [
-        _mm256_permute2x128_si256::<0x20>(t0, t2),
-        _mm256_permute2x128_si256::<0x20>(t1, t3),
-        _mm256_permute2x128_si256::<0x31>(t0, t2),
-        _mm256_permute2x128_si256::<0x31>(t1, t3),
-    ]
-}
 
 /// XORs the two 32-byte keystream halves `$lo`, `$hi` into block `$index`
 /// of `$dest`. A macro for the same reason as [`finish_lanes`]: out of line,

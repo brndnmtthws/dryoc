@@ -2,9 +2,12 @@
 
 use zeroize::Zeroizing;
 
-use crate::constant_time::{ct_eq_bytes, ct_eq_u64, ct_gt_u8, ct_mask};
+use crate::constant_time::{ct_eq_bytes, ct_eq_u64, ct_mask};
 use crate::error::{Error, ErrorContext};
-use crate::keccak::{DOMAIN_SHAKE, RATE_256, hash, shake256_64, shake256_80, shake256_batch_lanes};
+use crate::keccak::{
+    DOMAIN_SHAKE, MAX_BATCH_LANES, ParSponge, RATE_256, ROUNDS_FULL, batch_lanes, hash,
+    shake256_words,
+};
 use crate::utils::WideZeroizing;
 
 pub(super) const N: usize = 16;
@@ -23,6 +26,9 @@ const DIGEST_BYTES: usize = FORS_DIGEST_BYTES + TREE_BYTES + LEAF_BYTES;
 const LEAF_MASK: u32 = (1 << XMSS_HEIGHT) - 1;
 const WOTS_CHAINS: usize = 2 * N + 3;
 const WOTS_STEPS: u8 = 15;
+/// The most lanes to compile code for: what [`batch_lanes`] can ask for on the
+/// target, and every width in the tests.
+const MAX_LANES: usize = if cfg!(test) { 8 } else { MAX_BATCH_LANES };
 const FORS_TREE_NODES: usize = 1 + FORS_HEIGHT;
 const FORS_NODES: usize = FORS_TREES * FORS_TREE_NODES;
 const XMSS_NODES: usize = WOTS_CHAINS + XMSS_HEIGHT;
@@ -127,6 +133,31 @@ impl Address {
     }
 }
 
+/// A node as the two little-endian sponge words the batched hashes take.
+type NodeWords = [u64; 2];
+
+fn node_words(node: &Node) -> NodeWords {
+    let [a, b] = node.as_chunks::<8>().0 else {
+        unreachable!()
+    };
+    [u64::from_le_bytes(*a), u64::from_le_bytes(*b)]
+}
+
+fn node_bytes(words: &NodeWords) -> Node {
+    let mut node = [0; N];
+    for (bytes, word) in node.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+        *bytes = word.to_le_bytes();
+    }
+    node
+}
+
+/// Two consecutive big-endian address fields as one sponge word: the type
+/// and key pair (sponge word 4), or the last two fields (word 5), whose top
+/// byte is then the low byte of the last field.
+fn address_word(a: u32, b: u32) -> u64 {
+    u64::from(a.swap_bytes()) | (u64::from(b.swap_bytes()) << 32)
+}
+
 struct Hashes<'a> {
     seed: &'a Node,
     lanes: usize,
@@ -136,7 +167,7 @@ impl<'a> Hashes<'a> {
     fn new(seed: &'a Node) -> Self {
         Self {
             seed,
-            lanes: shake256_batch_lanes(),
+            lanes: batch_lanes(),
         }
     }
 
@@ -154,50 +185,53 @@ impl<'a> Hashes<'a> {
         );
     }
 
-    fn pack_prf<const L: usize>(
-        &self,
-        blocks: &mut [[u64; 8]; L],
-        addresses: &[Address; L],
-        sk_seed: &Node,
-    ) {
-        // PRF and F both absorb 64 bytes: seed || ADRS || node. For PRF
-        // the same secret seed fills the node field of every lane.
-        for (state, address) in blocks.iter_mut().zip(addresses) {
-            for (word, bytes) in state.iter_mut().zip(
-                self.seed
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .chain(address.0.as_chunks::<8>().0)
-                    .chain(sk_seed.as_chunks::<8>().0),
-            ) {
-                *word = u64::from_le_bytes(*bytes);
-            }
-        }
+    /// The four sponge words every hash under `subtree` starts with: the
+    /// seed, then the layer and tree address.
+    fn prefix(&self, subtree: &Address) -> [u64; 4] {
+        let address = subtree.0.first_chunk().expect("32-byte address");
+        let ([a, b], [c, d]) = (node_words(self.seed), node_words(address));
+        [a, b, c, d]
     }
+}
 
-    fn unpack<const L: usize>(blocks: &[[u64; 8]; L], nodes: &mut [Node; L]) {
-        for (state, out) in blocks.iter().zip(nodes) {
-            for (bytes, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(&state[6..]) {
-                *bytes = word.to_le_bytes();
-            }
-        }
-    }
+/// Fills in a PRF or F input block: `seed || ADRS || node`, where the last
+/// four address fields are `kind`, `key_pair`, `a` and `b`.
+fn set_block(
+    block: &mut [u64; 8],
+    prefix: &[u64; 4],
+    kind: AddressType,
+    key_pair: u32,
+    [a, b]: [u32; 2],
+    node: &NodeWords,
+) {
+    block[..4].copy_from_slice(prefix);
+    block[4] = address_word(kind as u32, key_pair);
+    block[5] = address_word(a, b);
+    block[6..].copy_from_slice(node);
+}
 
-    // The address type occupies the low four bytes of sponge word 4;
-    // preserve the adjacent big-endian key-pair index.
-    fn set_type<const L: usize>(blocks: &mut [[u64; 8]; L], kind: AddressType) {
-        let field = u64::from((kind as u32).swap_bytes());
-        for block in blocks {
-            block[4] = (block[4] & !0xffff_ffff) | field;
+/// Calls `$f::<L>` with `L` equal to `$lanes`, one of the listed counts and
+/// at most [`MAX_LANES`].
+macro_rules! with_lanes {
+    ($lanes:expr, [$($count:literal)+], $f:ident $args:tt) => {
+        match $lanes {
+            $($count if $count <= MAX_LANES => $f::<$count> $args,)+
+            _ => unreachable!("unsupported batch"),
         }
-    }
+    };
 }
 
 /// Replaces `output` with `node` when `mask` is all ones and leaves it when
 /// `mask` is zero, with the same operations either way.
 fn assign_node(output: &mut Node, node: &Node, mask: u64) {
     let mask = mask as u8;
+    for (out, value) in output.iter_mut().zip(node) {
+        *out ^= mask & (*out ^ value);
+    }
+}
+
+/// [`assign_node`] on words.
+fn assign_words(output: &mut NodeWords, node: &NodeWords, mask: u64) {
     for (out, value) in output.iter_mut().zip(node) {
         *out ^= mask & (*out ^ value);
     }
@@ -219,23 +253,50 @@ fn wots_digits(digits: &mut [u8; WOTS_CHAINS], message: &Node) {
     digits[2 * N + 2] = (*checksum & 15) as u8;
 }
 
-fn wots_leaf(output: &mut Node, hashes: &Hashes<'_>, subtree: &Address, leaf: u32, sk_seed: &Node) {
-    let mut endpoints = WideZeroizing::new([[0; N]; WOTS_CHAINS]);
-    wots_endpoints(
-        &mut endpoints,
-        hashes,
-        subtree,
-        leaf,
-        WotsStart::Secret(sk_seed),
-    );
-    hashes.at(
-        output,
-        &subtree.with_type(AddressType::WotsPk, leaf),
-        endpoints.as_flattened(),
-    );
+/// The leaves `first..first + L` of an XMSS tree. All of them run chain by
+/// chain in lockstep, so every batch is full whatever `L`, and the chain ends
+/// go straight into the sponges that compress them.
+fn wots_leaves<const L: usize>(
+    leaves: &mut [Node],
+    hashes: &Hashes<'_>,
+    subtree: &Address,
+    first: u32,
+    sk_seed: &Node,
+) {
+    let leaves: &mut [Node; L] = leaves.try_into().expect("one leaf per lane");
+    let prefix = hashes.prefix(subtree);
+    let secret = Zeroizing::new(node_words(sk_seed));
+    let addresses: [Address; L] =
+        core::array::from_fn(|i| subtree.with_type(AddressType::WotsPk, first + i as u32));
+    let mut compress = ParSponge::<RATE_256, ROUNDS_FULL, L>::new();
+    compress.absorb([hashes.seed; L]);
+    compress.absorb(addresses.each_ref().map(|address| &address.0[..]));
+    let mut blocks = [[0; 8]; L];
+    let mut ends = WideZeroizing::new([[0; N]; L]);
+    for chain in 0..WOTS_CHAINS as u32 {
+        for (leaf, block) in (first..).zip(&mut blocks) {
+            let kind = AddressType::WotsPrf;
+            set_block(block, &prefix, kind, leaf, [chain, 0], &secret);
+        }
+        shake256_words(&mut blocks, 1);
+        for (leaf, block) in (first..).zip(&mut blocks) {
+            block[4] = address_word(AddressType::WotsHash as u32, leaf);
+            block[5] = address_word(chain, 0);
+        }
+        shake256_words(&mut blocks, WOTS_STEPS);
+        for (end, block) in ends.iter_mut().zip(&blocks) {
+            *end = node_bytes(block.last_chunk().expect("eight words"));
+        }
+        compress.absorb(ends.each_ref().map(|end| &end[..]));
+    }
+    compress.pad_lanes([DOMAIN_SHAKE; L]);
+    compress.squeeze(leaves.each_mut().map(|leaf| &mut leaf[..]));
+    crate::utils::zeroize_u64s(blocks.as_flattened_mut());
 }
 
-fn wots_sign(
+/// Computes `L` chains at a time. Every chain is completed and the signed
+/// element is selected without branching on or indexing by the digit.
+fn wots_sign<const L: usize>(
     signature: &mut [Node; WOTS_CHAINS],
     hashes: &Hashes<'_>,
     subtree: &Address,
@@ -245,33 +306,45 @@ fn wots_sign(
 ) {
     let mut digits = Zeroizing::new([0; WOTS_CHAINS]);
     wots_digits(&mut digits, message);
-    let mut prf = subtree.with_type(AddressType::WotsPrf, leaf);
-    let mut chain = subtree.with_type(AddressType::WotsHash, leaf);
-    let mut value = Zeroizing::new([0; N]);
-    let mut next = Zeroizing::new([0; N]);
-    let mut selected = Zeroizing::new([0; N]);
-    for (index, (signature_node, digit)) in signature.iter_mut().zip(digits.iter()).enumerate() {
-        prf.set_chain_or_height(index as u32);
-        chain.set_chain_or_height(index as u32);
-        hashes.at(&mut value, &prf, sk_seed);
-        selected.copy_from_slice(&value[..]);
-        // Complete every chain and select the signed element without indexing
-        // by the digit.
-        for step in 0..WOTS_STEPS {
-            chain.set_step_or_index(u32::from(step));
-            hashes.at(&mut next, &chain, &value[..]);
-            assign_node(
-                &mut selected,
-                &next,
-                ct_eq_u64(u64::from(step + 1), u64::from(*digit)),
-            );
-            core::mem::swap(&mut value, &mut next);
+    let prefix = hashes.prefix(subtree);
+    let secret = Zeroizing::new(node_words(sk_seed));
+    let mut blocks = [[0; 8]; L];
+    let mut selected = Zeroizing::new([[0; 2]; L]);
+    for (batch, (signature, digits)) in signature.chunks_mut(L).zip(digits.chunks(L)).enumerate() {
+        let blocks = &mut blocks[..signature.len()];
+        let chains = (batch * L) as u32..;
+        for (chain, block) in chains.clone().zip(&mut *blocks) {
+            let kind = AddressType::WotsPrf;
+            set_block(block, &prefix, kind, leaf, [chain, 0], &secret);
         }
-        signature_node.copy_from_slice(&selected[..]);
+        shake256_words(blocks, 1);
+        for (selected, block) in selected.iter_mut().zip(&mut *blocks) {
+            selected.copy_from_slice(&block[6..]);
+            block[4] = address_word(AddressType::WotsHash as u32, leaf);
+        }
+        for step in 0..WOTS_STEPS {
+            for (chain, block) in chains.clone().zip(&mut *blocks) {
+                block[5] = address_word(chain, u32::from(step));
+            }
+            shake256_words(blocks, 1);
+            for ((selected, block), digit) in selected.iter_mut().zip(&*blocks).zip(digits) {
+                let signed = ct_eq_u64(u64::from(step + 1), u64::from(*digit));
+                assign_words(selected, &[block[6], block[7]], signed);
+            }
+        }
+        for (node, selected) in signature.iter_mut().zip(selected.iter()) {
+            *node = node_bytes(selected);
+        }
     }
+    crate::utils::zeroize_u64s(blocks.as_flattened_mut());
 }
 
-fn wots_from_signature(
+/// Completes the chains of a signature. For verification only: the digits
+/// come from public values (the message digest's FORS root or a tree root),
+/// so each chain hashes only the steps its signature node is missing. Chains
+/// are taken longest first, and a lane that finishes one starts the next, so
+/// that the lanes stay full.
+fn wots_from_signature<const L: usize>(
     output: &mut Node,
     hashes: &Hashes<'_>,
     subtree: &Address,
@@ -279,16 +352,45 @@ fn wots_from_signature(
     signature: &[Node; WOTS_CHAINS],
     message: &Node,
 ) {
-    let mut digits = Zeroizing::new([0; WOTS_CHAINS]);
+    let mut digits = [0; WOTS_CHAINS];
     wots_digits(&mut digits, message);
-    let mut endpoints = WideZeroizing::new([[0; N]; WOTS_CHAINS]);
-    wots_endpoints(
-        &mut endpoints,
-        hashes,
-        subtree,
-        leaf,
-        WotsStart::Signature(signature, &digits),
-    );
+    let mut order: [usize; WOTS_CHAINS] = core::array::from_fn(|chain| chain);
+    order.sort_unstable_by_key(|&chain| digits[chain]);
+    // Chains signed at their last element are already complete.
+    let mut endpoints = *signature;
+    let mut waiting = order.iter().filter(|&&chain| digits[chain] < WOTS_STEPS);
+
+    let prefix = hashes.prefix(subtree);
+    let mut blocks = [[0; 8]; L];
+    // The chain and next step of each busy lane.
+    let mut lanes = [(0, 0); L];
+    let mut busy = 0;
+    loop {
+        for &chain in waiting.by_ref().take(L - busy) {
+            let node = node_words(&signature[chain]);
+            let kind = AddressType::WotsHash;
+            set_block(&mut blocks[busy], &prefix, kind, leaf, [0; 2], &node);
+            lanes[busy] = (chain, digits[chain]);
+            busy += 1;
+        }
+        let Some(count) = lanes[..busy].iter().map(|lane| WOTS_STEPS - lane.1).min() else {
+            break;
+        };
+        for (block, (chain, step)) in blocks.iter_mut().zip(&lanes[..busy]) {
+            block[5] = address_word(*chain as u32, u32::from(*step));
+        }
+        shake256_words(&mut blocks[..busy], count);
+        for lane in (0..busy).rev() {
+            lanes[lane].1 += count;
+            if lanes[lane].1 == WOTS_STEPS {
+                let node = blocks[lane].last_chunk().expect("eight words");
+                endpoints[lanes[lane].0] = node_bytes(node);
+                busy -= 1;
+                lanes.swap(lane, busy);
+                blocks.swap(lane, busy);
+            }
+        }
+    }
     hashes.at(
         output,
         &subtree.with_type(AddressType::WotsPk, leaf),
@@ -296,142 +398,33 @@ fn wots_from_signature(
     );
 }
 
-#[derive(Clone, Copy)]
-enum WotsStart<'a> {
-    Secret(&'a Node),
-    Signature(&'a [Node; WOTS_CHAINS], &'a [u8; WOTS_CHAINS]),
-}
-
-fn wots_endpoints(
-    endpoints: &mut [Node; WOTS_CHAINS],
-    hashes: &Hashes<'_>,
-    subtree: &Address,
-    leaf: u32,
-    start: WotsStart<'_>,
-) {
-    match hashes.lanes {
-        2 => wots_batches::<2, 1>(endpoints, hashes, subtree, leaf, start),
-        3 => wots_batches::<3, 2>(endpoints, hashes, subtree, leaf, start),
-        4 => wots_batches::<4, 3>(endpoints, hashes, subtree, leaf, start),
-        _ => wots_batches::<1, 0>(endpoints, hashes, subtree, leaf, start),
-    }
-}
-
-fn wots_batches<const LANES: usize, const REST: usize>(
-    endpoints: &mut [Node; WOTS_CHAINS],
-    hashes: &Hashes<'_>,
-    subtree: &Address,
-    leaf: u32,
-    start: WotsStart<'_>,
-) {
-    const { assert!(WOTS_CHAINS % LANES == REST) };
-    let (batches, tail) = endpoints.as_chunks_mut::<LANES>();
-    let tail_start = batches.len() * LANES;
-    for (index, batch) in batches.iter_mut().enumerate() {
-        wots_batch(batch, hashes, subtree, leaf, index * LANES, start);
-    }
-    if REST != 0 {
-        wots_batch::<REST>(
-            tail.try_into().unwrap(),
-            hashes,
-            subtree,
-            leaf,
-            tail_start,
-            start,
-        );
-    }
-}
-
-fn wots_batch<const LANES: usize>(
-    batch: &mut [Node; LANES],
-    hashes: &Hashes<'_>,
-    subtree: &Address,
-    leaf: u32,
-    first: usize,
-    start: WotsStart<'_>,
-) {
-    let (kind, signed) = match start {
-        WotsStart::Secret(_) => (AddressType::WotsPrf, None),
-        WotsStart::Signature(signature, digits) => {
-            let end = first + LANES;
-            (
-                AddressType::WotsHash,
-                Some((&signature[first..end], &digits[first..end])),
-            )
-        }
-    };
-    let mut blocks = [[0; 8]; LANES];
-    for (i, block) in blocks.iter_mut().enumerate() {
-        let node = match start {
-            WotsStart::Secret(sk_seed) => sk_seed,
-            WotsStart::Signature(signature, _) => &signature[first + i],
-        };
-        for (word, bytes) in block[..4].iter_mut().zip(
-            hashes
-                .seed
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .chain(subtree.0[..16].as_chunks::<8>().0),
-        ) {
-            *word = u64::from_le_bytes(*bytes);
-        }
-        // ADRS ends in four big-endian fields: type, leaf, chain, step.
-        block[4] = u64::from((kind as u32).swap_bytes()) | (u64::from(leaf.swap_bytes()) << 32);
-        block[5] = u64::from(((first + i) as u32).swap_bytes());
-        for (word, bytes) in block[6..].iter_mut().zip(node.as_chunks::<8>().0) {
-            *word = u64::from_le_bytes(*bytes);
-        }
-    }
-    if signed.is_none() {
-        shake256_64(&mut blocks);
-        Hashes::set_type(&mut blocks, AddressType::WotsHash);
-    }
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    if signed.is_none()
-        && let Ok(three) = blocks.as_mut_slice().try_into()
-        && crate::keccak::wots_chain3(three, WOTS_STEPS)
-    {
-        Hashes::unpack(&blocks, batch);
-        crate::utils::zeroize_u64s(blocks.as_flattened_mut());
-        return;
-    }
-    for step in 0..WOTS_STEPS {
-        for block in &mut blocks {
-            // The low byte of the address step is the high byte of word 5.
-            block[5] = (block[5] & 0xffff_ffff) | (u64::from(step) << 56);
-        }
-        shake256_64(&mut blocks);
-        if let Some((originals, digits)) = signed {
-            // Before the signed suffix begins, restore the original signature
-            // node. There are always 15 hashes, independent of the digits.
-            for ((block, original), digit) in blocks.iter_mut().zip(originals).zip(digits) {
-                let restore = ct_gt_u8(*digit, step);
-                for (word, bytes) in block[6..].iter_mut().zip(original.as_chunks::<8>().0) {
-                    *word ^= restore & (*word ^ u64::from_le_bytes(*bytes));
-                }
-            }
-        }
-    }
-    Hashes::unpack(&blocks, batch);
-    crate::utils::zeroize_u64s(blocks.as_flattened_mut());
-}
-
-/// Visit each node once, retaining one pending left child per height. If
-/// requested, collect the sibling of the selected leaf's ancestor at each
-/// height.
-fn treehash<const HEIGHT: usize>(
+/// The root of the XMSS tree at `subtree`. Visit each node once, retaining
+/// one pending left child per height. If requested, collect the sibling of
+/// the selected leaf's ancestor at each height.
+fn xmss_root(
     root: &mut Node,
     hashes: &Hashes<'_>,
-    mut address: Address,
-    mut leaf: impl FnMut(u32, &mut Node),
-    mut authentication: Option<(u32, &mut [Node; HEIGHT])>,
+    subtree: &Address,
+    sk_seed: &Node,
+    mut authentication: Option<(u32, &mut [Node; XMSS_HEIGHT])>,
 ) {
-    let mut pending = Zeroizing::new([[0; N]; HEIGHT]);
+    let mut address = subtree.with_type(AddressType::Tree, 0);
+    let mut leaves = WideZeroizing::new([[0; N]; MAX_LANES]);
+    let mut pending = Zeroizing::new([[0; N]; XMSS_HEIGHT]);
     let mut node = Zeroizing::new([0; N]);
     let mut parent = Zeroizing::new([0; N]);
-    for leaf_index in 0..1 << HEIGHT {
-        leaf(leaf_index, &mut node);
+    for leaf_index in 0..1u32 << XMSS_HEIGHT {
+        let lane = leaf_index as usize % hashes.lanes;
+        if lane == 0 {
+            let left = (1 << XMSS_HEIGHT) - leaf_index as usize;
+            let batch = &mut leaves[..left.min(hashes.lanes)];
+            with_lanes!(
+                batch.len(),
+                [1 2 3 4 8],
+                wots_leaves(batch, hashes, subtree, leaf_index, sk_seed)
+            );
+        }
+        node.copy_from_slice(&leaves[lane]);
         let mut index = leaf_index;
         for (height, left) in pending.iter_mut().enumerate() {
             if let Some((selected_leaf, path)) = &mut authentication {
@@ -478,11 +471,30 @@ fn root_from_path(
     }
 }
 
+/// Fills in the block of a tree node's hash: `seed || ADRS || left || right`
+/// for the node of `height` and `index`.
+fn set_parent(
+    block: &mut [u64; 10],
+    prefix: &[u64; 4],
+    kind: u64,
+    [height, index]: [u32; 2],
+    left: &NodeWords,
+    right: &NodeWords,
+) {
+    block[..4].copy_from_slice(prefix);
+    block[4] = kind;
+    block[5] = address_word(height, index);
+    block[6..8].copy_from_slice(left);
+    block[8..].copy_from_slice(right);
+}
+
 // Walk independent trees in lockstep. Each lane visits the same local index
 // and height, but hashes under its own global tree index.
+#[allow(clippy::too_many_arguments)]
 fn fors_subtrees<const L: usize>(
     hashes: &Hashes<'_>,
-    base: &Address,
+    subtree: &Address,
+    leaf: u32,
     first: usize,
     digest: &Digest,
     sk_seed: &Node,
@@ -492,53 +504,69 @@ fn fors_subtrees<const L: usize>(
     let selected = Zeroizing::new(core::array::from_fn::<_, L, _>(|i| {
         fors_index(digest, first + i)
     }));
-    let mut addresses = core::array::from_fn::<_, L, _>(|_| Address(WideZeroizing::new(*base.0)));
-    let mut nodes = WideZeroizing::new([[0; N]; L]);
-    let mut pending = Zeroizing::new([[[0; N]; L]; FORS_HEIGHT]);
-    let mut parents = WideZeroizing::new([[0; 5 * N]; L]);
+    // The leftmost node of each tree at height zero.
+    let bases: [u32; L] = core::array::from_fn(|i| ((first + i) as u32) << FORS_HEIGHT);
+    let prefix = hashes.prefix(subtree);
+    let secret = Zeroizing::new(node_words(sk_seed));
+    let tree = address_word(AddressType::ForsTree as u32, leaf);
+    let mut nodes = Zeroizing::new([[0; 2]; L]);
+    let mut pending = Zeroizing::new([[[0; 2]; L]; FORS_HEIGHT]);
+    let mut paths = Zeroizing::new([[[0; 2]; FORS_TREE_NODES]; L]);
+    let mut parents = [[0; 10]; L];
     let mut blocks = [[0; 8]; L];
-    for (i, addr) in addresses.iter_mut().enumerate() {
-        addr.set_step_or_index((((first + i) as u32) << FORS_HEIGHT) + selected[i]);
-        signatures[i].fill([0; N]);
-        hashes.at(&mut signatures[i][0], addr, sk_seed);
-        parents[i][..N].copy_from_slice(hashes.seed);
-        parents[i][N..3 * N].copy_from_slice(&addr.0[..]);
-        parents[i][2 * N..2 * N + 4].copy_from_slice(&(AddressType::ForsTree as u32).to_be_bytes());
-    }
     for index in 0..1u32 << FORS_HEIGHT {
-        for (i, addr) in addresses.iter_mut().enumerate() {
-            addr.set_step_or_index((((first + i) as u32) << FORS_HEIGHT) + index);
+        for (block, base) in blocks.iter_mut().zip(&bases) {
+            let kind = AddressType::ForsPrf;
+            set_block(block, &prefix, kind, leaf, [0, base + index], &secret);
         }
-        hashes.pack_prf(&mut blocks, &addresses, sk_seed);
-        shake256_64(&mut blocks);
-        Hashes::set_type(&mut blocks, AddressType::ForsTree);
-        shake256_64(&mut blocks);
-        Hashes::unpack(&blocks, &mut nodes);
+        shake256_words(&mut blocks, 1);
+        for ((block, path), selected) in blocks.iter_mut().zip(&mut *paths).zip(&*selected) {
+            let signed = ct_eq_u64(index.into(), u64::from(*selected));
+            assign_words(&mut path[0], &[block[6], block[7]], signed);
+            block[4] = tree;
+        }
+        shake256_words(&mut blocks, 1);
+        for (node, block) in nodes.iter_mut().zip(&blocks) {
+            node.copy_from_slice(&block[6..]);
+        }
         for (height, left) in pending.iter_mut().enumerate() {
             let local = index >> height;
-            for (i, node) in nodes.iter().enumerate() {
-                assign_node(
-                    &mut signatures[i][height + 1],
-                    node,
-                    ct_eq_u64(local.into(), u64::from((selected[i] >> height) ^ 1)),
-                );
+            for ((path, node), selected) in paths.iter_mut().zip(&*nodes).zip(&*selected) {
+                let sibling = ct_eq_u64(local.into(), u64::from((selected >> height) ^ 1));
+                assign_words(&mut path[height + 1], node, sibling);
             }
             if local & 1 == 0 {
                 left.copy_from_slice(&nodes[..]);
                 break;
             }
+            let position = |base: u32| {
+                let height = height as u32 + 1;
+                [height, (base + index) >> height]
+            };
             for (i, block) in parents.iter_mut().enumerate() {
-                let parent = (((first + i) as u32) << (FORS_HEIGHT - height - 1)) + (local >> 1);
-                block[3 * N - 8..3 * N - 4].copy_from_slice(&((height + 1) as u32).to_be_bytes());
-                block[3 * N - 4..3 * N].copy_from_slice(&parent.to_be_bytes());
-                block[3 * N..4 * N].copy_from_slice(&left[i]);
-                block[4 * N..].copy_from_slice(&nodes[i]);
+                set_parent(
+                    block,
+                    &prefix,
+                    tree,
+                    position(bases[i]),
+                    &left[i],
+                    &nodes[i],
+                );
             }
-            shake256_80(&mut nodes, &parents);
+            shake256_words(&mut parents, 1);
+            for (node, block) in nodes.iter_mut().zip(&parents) {
+                node.copy_from_slice(&block[8..]);
+            }
         }
     }
-    roots.copy_from_slice(&nodes[..]);
+    for (root, node) in roots.iter_mut().zip(&*nodes) {
+        *root = node_bytes(node);
+    }
+    for (signature, path) in signatures.iter_mut().zip(&*paths) {
+        *signature = path.each_ref().map(node_bytes);
+    }
     crate::utils::zeroize_u64s(blocks.as_flattened_mut());
+    crate::utils::zeroize_u64s(parents.as_flattened_mut());
 }
 
 fn fors_sign(
@@ -550,28 +578,18 @@ fn fors_sign(
     digest: &Digest,
     signature: &mut [Node],
 ) {
-    let base = subtree.with_type(AddressType::ForsPrf, leaf);
     let mut roots = WideZeroizing::new([[0; N]; FORS_TREES]);
     let trees = signature.as_chunks_mut::<FORS_TREE_NODES>().0;
-    for (n, (roots, signatures)) in roots
+    for (n, (roots, trees)) in roots
         .chunks_mut(hashes.lanes)
         .zip(trees.chunks_mut(hashes.lanes))
         .enumerate()
     {
-        let build = match roots.len() {
-            4 => fors_subtrees::<4>,
-            3 => fors_subtrees::<3>,
-            2 => fors_subtrees::<2>,
-            _ => fors_subtrees::<1>,
-        };
-        build(
-            hashes,
-            &base,
-            n * hashes.lanes,
-            digest,
-            sk_seed,
-            signatures,
-            roots,
+        let first = n * hashes.lanes;
+        with_lanes!(
+            roots.len(),
+            [1 2 3 4 6 8],
+            fors_subtrees(hashes, subtree, leaf, first, digest, sk_seed, trees, roots)
         );
     }
     hashes.at(
@@ -586,39 +604,53 @@ fn fors_sign(
 fn fors_paths<const L: usize>(
     roots: &mut [Node],
     hashes: &Hashes<'_>,
-    base: &Address,
+    subtree: &Address,
+    leaf: u32,
     first: usize,
     digest: &Digest,
     trees: &[[Node; FORS_TREE_NODES]],
 ) {
-    let roots: &mut [Node; L] = roots.try_into().unwrap();
     let mut indices = Zeroizing::new(core::array::from_fn::<_, L, _>(|i| {
         let tree = first + i;
         ((tree as u32) << FORS_HEIGHT) + fors_index(digest, tree)
     }));
-    let mut blocks = WideZeroizing::new([[0; 5 * N]; L]);
-    for (i, (block, root)) in blocks.iter_mut().zip(&mut *roots).enumerate() {
-        block[..N].copy_from_slice(hashes.seed);
-        block[N..3 * N].copy_from_slice(&base.0[..]);
-        block[3 * N - 4..3 * N].copy_from_slice(&indices[i].to_be_bytes());
-        hash::<RATE_256>(root, DOMAIN_SHAKE, &[&block[..3 * N], &trees[i][0]]);
+    let prefix = hashes.prefix(subtree);
+    let kind = AddressType::ForsTree;
+    let mut leaves = [[0; 8]; L];
+    for ((block, tree), &index) in leaves.iter_mut().zip(trees).zip(&*indices) {
+        set_block(
+            block,
+            &prefix,
+            kind,
+            leaf,
+            [0, index],
+            &node_words(&tree[0]),
+        );
     }
-    for height in 1..=FORS_HEIGHT as u32 {
-        for (i, (block, node)) in blocks.iter_mut().zip(&*roots).enumerate() {
-            let odd = ct_mask((indices[i] & 1) as u8);
-            indices[i] >>= 1;
-            block[3 * N - 8..3 * N - 4].copy_from_slice(&height.to_be_bytes());
-            block[3 * N - 4..3 * N].copy_from_slice(&indices[i].to_be_bytes());
-            let [left, right] = block[3 * N..].as_chunks_mut::<N>().0 else {
-                unreachable!()
-            };
-            let sibling = &trees[i][height as usize];
-            left.copy_from_slice(node);
-            right.copy_from_slice(sibling);
-            assign_node(left, sibling, odd);
-            assign_node(right, node, odd);
+    shake256_words(&mut leaves, 1);
+    let mut nodes = leaves.map(|block| [block[6], block[7]]);
+    let mut parents = [[0; 10]; L];
+    for height in 1..=FORS_HEIGHT {
+        let lanes = parents.iter_mut().zip(&nodes).zip(trees);
+        for (((block, node), tree), index) in lanes.zip(&mut *indices) {
+            let odd = ct_mask((*index & 1) as u8);
+            *index >>= 1;
+            let sibling = node_words(&tree[height]);
+            let (mut left, mut right) = (*node, sibling);
+            for (left, right) in left.iter_mut().zip(&mut right) {
+                let swap = odd & (*left ^ *right);
+                *left ^= swap;
+                *right ^= swap;
+            }
+            let position = [height as u32, *index];
+            let kind = address_word(kind as u32, leaf);
+            set_parent(block, &prefix, kind, position, &left, &right);
         }
-        shake256_80(roots, &blocks);
+        shake256_words(&mut parents, 1);
+        nodes = parents.map(|block| [block[8], block[9]]);
+    }
+    for (root, node) in roots.iter_mut().zip(&nodes) {
+        *root = node_bytes(node);
     }
 }
 
@@ -632,23 +664,17 @@ fn fors_from_signature(
 ) {
     let mut roots = Zeroizing::new([[0; N]; FORS_TREES]);
     let trees = signature.as_chunks::<FORS_TREE_NODES>().0;
-    let base = subtree.with_type(AddressType::ForsTree, leaf);
-    for (batch, chunk) in roots.chunks_mut(hashes.lanes).enumerate() {
-        let first = batch * hashes.lanes;
-        let recover = match chunk.len() {
-            4 => fors_paths::<4>,
-            3 => fors_paths::<3>,
-            2 => fors_paths::<2>,
-            _ => {
-                let index = ((first as u32) << FORS_HEIGHT) + fors_index(digest, first);
-                let mut address = subtree.with_type(AddressType::ForsTree, leaf);
-                address.set_step_or_index(index);
-                hashes.at(&mut chunk[0], &address, &trees[first][0]);
-                root_from_path(&mut chunk[0], hashes, address, index, &trees[first][1..]);
-                continue;
-            }
-        };
-        recover(chunk, hashes, &base, first, digest, &trees[first..]);
+    for (n, (roots, trees)) in roots
+        .chunks_mut(hashes.lanes)
+        .zip(trees.chunks(hashes.lanes))
+        .enumerate()
+    {
+        let first = n * hashes.lanes;
+        with_lanes!(
+            roots.len(),
+            [1 2 3 4 6 8],
+            fors_paths(roots, hashes, subtree, leaf, first, digest, trees)
+        );
     }
     hashes.at(
         root,
@@ -660,13 +686,7 @@ fn fors_from_signature(
 pub(super) fn key_root(root: &mut Node, sk_seed: &Node, pk_seed: &Node) {
     let hashes = Hashes::new(pk_seed);
     let subtree = Address::subtree(LAYERS - 1, 0);
-    treehash::<XMSS_HEIGHT>(
-        root,
-        &hashes,
-        subtree.with_type(AddressType::Tree, 0),
-        |leaf, node| wots_leaf(node, &hashes, &subtree, leaf, sk_seed),
-        None,
-    );
+    xmss_root(root, &hashes, &subtree, sk_seed, None);
 }
 
 pub(super) fn sign(
@@ -692,15 +712,14 @@ pub(super) fn sign(
     for (layer, signature) in (0..LAYERS).zip(hypertree.as_chunks_mut::<XMSS_NODES>().0) {
         let subtree = Address::subtree(layer, tree);
         let (wots, path) = signature.split_first_chunk_mut::<WOTS_CHAINS>().unwrap();
-        wots_sign(wots, &hashes, &subtree, leaf, sk_seed, &root);
-        path.fill([0; N]);
-        treehash::<XMSS_HEIGHT>(
-            &mut root,
-            &hashes,
-            subtree.with_type(AddressType::Tree, 0),
-            |leaf, output| wots_leaf(output, &hashes, &subtree, leaf, sk_seed),
-            Some((leaf, path.try_into().unwrap())),
+        with_lanes!(
+            hashes.lanes,
+            [1 2 3 4 8],
+            wots_sign(wots, &hashes, &subtree, leaf, sk_seed, &root)
         );
+        path.fill([0; N]);
+        let path = path.try_into().unwrap();
+        xmss_root(&mut root, &hashes, &subtree, sk_seed, Some((leaf, path)));
         leaf = (tree as u32) & LEAF_MASK;
         tree >>= XMSS_HEIGHT;
     }
@@ -734,7 +753,11 @@ pub(super) fn verify(
     for (layer, signature) in (0..LAYERS).zip(hypertree.as_chunks::<XMSS_NODES>().0) {
         let subtree = Address::subtree(layer, tree);
         let (wots, path) = signature.split_first_chunk::<WOTS_CHAINS>().unwrap();
-        wots_from_signature(&mut next, &hashes, &subtree, leaf, wots, &root);
+        with_lanes!(
+            hashes.lanes,
+            [1 2 3 4 8],
+            wots_from_signature(&mut next, &hashes, &subtree, leaf, wots, &root)
+        );
         root_from_path(
             &mut next,
             &hashes,
@@ -756,28 +779,75 @@ mod tests {
 
     use super::*;
 
+    /// Every lane count's leaves, signatures and recovered leaves match one
+    /// hash at a time through the sponge.
     #[test]
     fn wots_batches_match_scalar() {
         let seed = [0x72; N];
         let sk_seed = [0x16; N];
         let message = [0xb4; N];
         let subtree = Address::subtree(2, 0x13b5);
-        let leaf = 41;
-        let scalar = Hashes {
-            seed: &seed,
-            lanes: 1,
-        };
-        let mut expected = [0; N];
-        wots_leaf(&mut expected, &scalar, &subtree, leaf, &sk_seed);
+        let first = 41;
+        let hashes = Hashes::new(&seed);
+        let mut digits = [0; WOTS_CHAINS];
+        wots_digits(&mut digits, &message);
+        let mut leaves = [[0; N]; MAX_LANES];
         let mut signature = [[0; N]; WOTS_CHAINS];
-        wots_sign(&mut signature, &scalar, &subtree, leaf, &sk_seed, &message);
-        for lanes in [1, 2, 3, 4] {
+        for (leaf, output) in (first..).zip(&mut leaves) {
+            let mut ends = [[0; N]; WOTS_CHAINS];
+            for (chain, end) in ends.iter_mut().enumerate() {
+                let mut address = subtree.with_type(AddressType::WotsPrf, leaf);
+                address.set_chain_or_height(chain as u32);
+                hashes.at(end, &address, &sk_seed);
+                let mut address = subtree.with_type(AddressType::WotsHash, leaf);
+                address.set_chain_or_height(chain as u32);
+                for step in 0..WOTS_STEPS {
+                    if leaf == first && step == digits[chain] {
+                        signature[chain] = *end;
+                    }
+                    address.set_step_or_index(u32::from(step));
+                    let input = *end;
+                    hashes.at(end, &address, &input);
+                }
+                if leaf == first && digits[chain] == WOTS_STEPS {
+                    signature[chain] = *end;
+                }
+            }
+            let address = subtree.with_type(AddressType::WotsPk, leaf);
+            hashes.at(output, &address, ends.as_flattened());
+        }
+
+        for lanes in [1, 2, 3, 4, 8] {
             let hashes = Hashes { seed: &seed, lanes };
-            let mut actual = [0; N];
-            wots_leaf(&mut actual, &hashes, &subtree, leaf, &sk_seed);
-            assert_eq!(actual, expected);
-            wots_from_signature(&mut actual, &hashes, &subtree, leaf, &signature, &message);
-            assert_eq!(actual, expected);
+            let mut actual = [[0; N]; MAX_LANES];
+            let batch = &mut actual[..lanes];
+            with_lanes!(
+                lanes,
+                [1 2 3 4 8],
+                wots_leaves(batch, &hashes, &subtree, first, &sk_seed)
+            );
+            assert_eq!(actual[..lanes], leaves[..lanes], "{lanes} lanes");
+            let mut signed = [[0; N]; WOTS_CHAINS];
+            with_lanes!(
+                lanes,
+                [1 2 3 4 8],
+                wots_sign(&mut signed, &hashes, &subtree, first, &sk_seed, &message)
+            );
+            assert_eq!(signed, signature, "{lanes} lanes");
+            let mut recovered = [0; N];
+            with_lanes!(
+                lanes,
+                [1 2 3 4 8],
+                wots_from_signature(
+                    &mut recovered,
+                    &hashes,
+                    &subtree,
+                    first,
+                    &signature,
+                    &message
+                )
+            );
+            assert_eq!(recovered, leaves[0], "{lanes} lanes");
         }
     }
 
@@ -849,7 +919,7 @@ mod tests {
             roots.as_flattened(),
         );
 
-        for lanes in [1, 2, 3, 4] {
+        for lanes in [1, 2, 3, 4, 8] {
             let hashes = Hashes {
                 seed: &pk_seed,
                 lanes,

@@ -1,6 +1,6 @@
-//! Scalar AArch64 Keccak-p[1600] with lazy rotations, the single-state
+//! Scalar AArch64 Keccak-p\[1600\] with lazy rotations, the single-state
 //! permutation there except on Apple CPUs with the SHA3 extension (see
-//! [`permute1_xor`](super::permute1_xor)).
+//! [`permute1`](super::permute1)).
 //!
 //! The `rho` rotation of every lane is not applied when the lane is
 //! computed but carried as a pending rotation into the next round, where it
@@ -109,7 +109,7 @@ pub(super) fn permute<const ROUNDS: usize>(state: &mut [u64; 25]) {
     permute_xor::<ROUNDS>(state, &[]);
 }
 
-/// [`permute`], then XORs the whole little-endian words of `block` (at most
+/// `permute`, then XORs the whole little-endian words of `block` (at most
 /// 200 bytes) into the first lanes, folded into the permutation's final
 /// stores: a sponge absorbing a full block after a full block saves a pass
 /// over the state.
@@ -286,7 +286,7 @@ pub(super) fn permute_xor<const ROUNDS: usize>(state: &mut [u64; 25], block: &[u
 mod tests {
     use super::*;
 
-    /// The lazy-rotation rounds equal the `keccak` crate's Keccak-p[1600]
+    /// The lazy-rotation rounds equal the `keccak` crate's Keccak-p\[1600\]
     /// with 24 and 12 rounds, and the table returns every lane to its place
     /// with a rotation below 64.
     #[test]
