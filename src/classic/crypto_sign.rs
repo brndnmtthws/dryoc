@@ -228,7 +228,7 @@ pub fn crypto_sign_final_verify(
 #[cfg(test)]
 mod consistency_tests {
     use super::*;
-    use crate::constants::CRYPTO_SIGN_BYTES;
+    use crate::constants::{CRYPTO_SIGN_BYTES, CRYPTO_SIGN_PUBLICKEYBYTES};
     use crate::test_prelude::*;
     use crate::utils::test_util::XorShift64;
 
@@ -314,13 +314,6 @@ mod consistency_tests {
             Err(Error::AuthenticationFailed)
         ));
     }
-}
-
-#[cfg(all(test, dryoc_native_tests))]
-mod tests {
-    use super::*;
-    use crate::constants::{CRYPTO_SIGN_BYTES, CRYPTO_SIGN_PUBLICKEYBYTES};
-    use crate::test_prelude::*;
 
     #[test]
     fn combined_signing_rejects_invalid_buffer_lengths() {
@@ -416,38 +409,16 @@ mod tests {
             })
         ));
     }
+}
 
-    #[test]
-    fn test_crypto_sign() {
-        use base64::Engine as _;
-        use base64::engine::general_purpose;
-
-        use crate::native_test_util::{sign_ed25519, sign_ed25519_open};
-
-        for _ in 0..10 {
-            let (public_key, secret_key) = crypto_sign_keypair();
-            let message = b"important message";
-            let mut signed_message = vec![0u8; message.len() + CRYPTO_SIGN_BYTES];
-            crypto_sign(&mut signed_message, message, &secret_key).expect("sign failed");
-
-            let so_signed_message = sign_ed25519(message, &secret_key);
-
-            assert_eq!(
-                general_purpose::STANDARD.encode(&signed_message),
-                general_purpose::STANDARD.encode(&so_signed_message)
-            );
-
-            let so_m = sign_ed25519_open(&signed_message, &public_key).expect("verify failed");
-
-            assert_eq!(so_m, message);
-        }
-    }
+#[cfg(all(test, dryoc_native_tests))]
+mod tests {
+    use super::*;
+    use crate::constants::CRYPTO_SIGN_BYTES;
+    use crate::test_prelude::*;
 
     #[test]
     fn test_crypto_sign_open() {
-        use base64::Engine as _;
-        use base64::engine::general_purpose;
-
         use crate::native_test_util::{sign_ed25519, sign_ed25519_open};
 
         for _ in 0..10 {
@@ -458,10 +429,7 @@ mod tests {
 
             let so_signed_message = sign_ed25519(message, &secret_key);
 
-            assert_eq!(
-                general_purpose::STANDARD.encode(&signed_message),
-                general_purpose::STANDARD.encode(&so_signed_message)
-            );
+            assert_eq!(signed_message, so_signed_message);
 
             let so_m = sign_ed25519_open(&signed_message, &public_key).expect("verify failed");
 

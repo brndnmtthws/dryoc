@@ -1140,14 +1140,36 @@ pub(crate) fn sign_ed25519_verify_detached(signature: &[u8], message: &[u8], pk:
     let (signature, pk) = (fixed::<64>(signature), fixed::<32>(pk));
     // SAFETY: `signature` is 64 bytes, `pk` is 32 bytes and `message` is live
     // for its length.
-    unsafe {
+    let rc = unsafe {
         ffi::crypto_sign_ed25519_verify_detached(
             signature.as_ptr(),
             message.as_ptr(),
             message.len() as c_ulonglong,
             pk.as_ptr(),
-        ) == 0
-    }
+        )
+    };
+    assert!(rc == 0 || rc == -1);
+    rc == 0
+}
+
+/// `crypto_sign_ed25519_pk_to_curve25519`; libsodium rejects keys outside the
+/// prime-order subgroup.
+pub(crate) fn sign_ed25519_pk_to_curve25519(pk: &[u8]) -> Result<[u8; 32], ()> {
+    init();
+    let pk = fixed::<32>(pk);
+    let mut converted = [0u8; 32];
+    // SAFETY: `converted` is a writable 32-byte array and `pk` is 32 bytes.
+    let rc =
+        unsafe { ffi::crypto_sign_ed25519_pk_to_curve25519(converted.as_mut_ptr(), pk.as_ptr()) };
+    checked(rc, converted)
+}
+
+/// `crypto_core_ed25519_is_valid_point`.
+pub(crate) fn ed25519_is_valid_point(point: &[u8]) -> bool {
+    init();
+    let point = fixed::<32>(point);
+    // SAFETY: `point` is 32 bytes.
+    unsafe { ffi::crypto_core_ed25519_is_valid_point(point.as_ptr()) == 1 }
 }
 
 /// A `crypto_sign_ed25519ph` state that has absorbed `parts` in order.

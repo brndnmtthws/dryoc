@@ -1135,9 +1135,6 @@ mod tests {
         #[test]
         fn test_crypto_box_easy() {
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
                 use crate::native_test_util::{box_easy, box_open_easy};
 
                 let (sender_pk, sender_sk) = crypto_box_keypair();
@@ -1157,10 +1154,7 @@ mod tests {
 
                 let so_ciphertext = box_easy(message.as_bytes(), &nonce, &recipient_pk, &sender_sk);
 
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&ciphertext),
-                    general_purpose::STANDARD_NO_PAD.encode(&so_ciphertext)
-                );
+                assert_eq!(ciphertext, so_ciphertext);
 
                 let mut m = vec![0u8; ciphertext.len() - CRYPTO_BOX_MACBYTES];
                 crypto_box_open_easy(
@@ -1182,9 +1176,6 @@ mod tests {
         #[test]
         fn test_crypto_box_easy_inplace() {
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
                 use crate::native_test_util::{box_easy, box_open_easy};
 
                 let (sender_pk, sender_sk) = crypto_box_keypair();
@@ -1201,10 +1192,7 @@ mod tests {
                 let so_ciphertext =
                     box_easy(message_copy.as_slice(), &nonce, &recipient_pk, &sender_sk);
 
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&ciphertext),
-                    general_purpose::STANDARD_NO_PAD.encode(&so_ciphertext)
-                );
+                assert_eq!(ciphertext, so_ciphertext);
 
                 let mut ciphertext_clone = ciphertext.clone();
                 crypto_box_open_easy_inplace(
@@ -1219,14 +1207,8 @@ mod tests {
                 let so_m = box_open_easy(ciphertext.as_slice(), &nonce, &recipient_pk, &sender_sk)
                     .expect("decrypt failed");
 
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&ciphertext_clone),
-                    general_purpose::STANDARD_NO_PAD.encode(&message_copy)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&so_m),
-                    general_purpose::STANDARD_NO_PAD.encode(&message_copy)
-                );
+                assert_eq!(ciphertext_clone, message_copy);
+                assert_eq!(so_m, message_copy);
             }
         }
 
