@@ -83,7 +83,7 @@ where
 /// 5. Anything `cast` rejects, i.e. a non-C-contiguous buffer of a non-byte
 ///    format (`memoryview(array.array('I'))[::2]`, a sliced numpy `int32`
 ///    array, ...) or an empty one with a zero in its shape, is copied through a
-///    `bytearray` temporary that is wiped afterwards. PyO3 0.29 offers no safe
+///    `bytearray` temporary that is wiped afterwards. PyO3 offers no safe
 ///    C-order copy of an untyped buffer (`PyBuffer<T>` only copies formats
 ///    matching `T`), so this is the one route that needs neither `unsafe` nor
 ///    refusing the input.
@@ -199,15 +199,21 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Password<'py> {
     }
 }
 
-/// Copies `data` into a fixed-size array, raising `InvalidInputError` with the
+/// Views `data` as a fixed-size array, raising `InvalidInputError` with the
 /// expected length otherwise.
-pub(crate) fn fixed<const N: usize>(data: &[u8], what: &str) -> PyResult<StackByteArray<N>> {
-    StackByteArray::<N>::try_from(data).map_err(|_| {
+pub(crate) fn exact_array<'a, const N: usize>(data: &'a [u8], what: &str) -> PyResult<&'a [u8; N]> {
+    data.try_into().map_err(|_| {
         InvalidInputError::new_err(format!(
             "{what} must be exactly {N} bytes long, got {}",
             data.len()
         ))
     })
+}
+
+/// Copies `data` into a fixed-size array, with the same check as
+/// [`exact_array`].
+pub(crate) fn fixed<const N: usize>(data: &[u8], what: &str) -> PyResult<StackByteArray<N>> {
+    exact_array(data, what).map(StackByteArray::from)
 }
 
 /// Borrows an optional bytes-like argument as a slice.
@@ -221,29 +227,40 @@ pub(crate) fn secret_bytes<'py>(py: Python<'py>, data: Zeroizing<Vec<u8>>) -> Bo
     PyBytes::new(py, &data)
 }
 
-/// Looks up (once) a class defined in the pure-Python part of the package.
-pub(crate) fn python_type<'py>(
+/// Allocates `length` bytes on the Python heap (raising `MemoryError` rather
+/// than aborting when that fails) and fills them with `fill`.
+pub(crate) fn new_filled<'py, F>(
     py: Python<'py>,
-    cell: &'static PyOnceLock<Py<PyType>>,
-    module: &str,
-    name: &str,
-) -> PyResult<&'py Bound<'py, PyType>> {
-    cell.import(py, module, name)
+    length: usize,
+    fill: F,
+) -> PyResult<Bound<'py, PyBytes>>
+where
+    F: FnOnce(&mut [u8]) + Send,
+{
+    PyBytes::new_with(py, length, |buffer| {
+        maybe_detach(py, length, || fill(buffer));
+        Ok(())
+    })
+}
+
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[usize::from(byte >> 4)] as char);
+        out.push(DIGITS[usize::from(byte & 0xf)] as char);
+    }
+    out
 }
 
 /// Formats up to 32 bytes of `data` as hex, eliding the rest.
 pub(crate) fn short_hex(data: &[u8]) -> String {
-    use core::fmt::Write;
-
     const SHOWN: usize = 32;
-    let mut out = String::with_capacity(2 * SHOWN.min(data.len()) + 3);
-    for byte in data.iter().take(SHOWN) {
-        let _ = write!(out, "{byte:02x}");
-    }
     if data.len() > SHOWN {
-        out.push_str("...");
+        to_hex(&data[..SHOWN]) + "..."
+    } else {
+        to_hex(data)
     }
-    out
 }
 
 /// Compares two pairs in constant time: `StackByteArray`'s `==` is, and `&`
@@ -265,8 +282,36 @@ pub(crate) fn key_pair_repr(public_key: &[u8]) -> String {
 
 /// Defines a frozen class holding one fixed-size secret, with constant-time
 /// equality, no hashing, a redacted repr, and explicit `bytes()` export.
+///
+/// The `no_generate` form leaves out `generate` and takes the constructors'
+/// docstring.
 macro_rules! secret_key_class {
     (
+        $(#[$meta:meta])*
+        $rust:ident, $name:literal, $module:literal, $size:ident = $len:expr, $what:literal
+        { $($body:tt)* }
+    ) => {
+        secret_key_class! {
+            no_generate: "Creates the key from its raw bytes.",
+            $(#[$meta])*
+            $rust, $name, $module, $size = $len, $what
+            {
+                /// Generates a new random key.
+                #[classmethod]
+                fn generate(_cls: &pyo3::Bound<'_, pyo3::types::PyType>) -> Self {
+                    use dryoc::types::NewByteArray;
+                    Self {
+                        key: dryoc::types::StackByteArray::generate(),
+                    }
+                }
+
+                $($body)*
+            }
+        }
+    };
+
+    (
+        no_generate: $new_doc:literal,
         $(#[$meta:meta])*
         $rust:ident, $name:literal, $module:literal, $size:ident = $len:expr, $what:literal
         { $($body:tt)* }
@@ -287,7 +332,7 @@ macro_rules! secret_key_class {
             #[classattr]
             const __hash__: Option<pyo3::Py<pyo3::PyAny>> = None;
 
-            /// Creates the key from its raw bytes.
+            #[doc = $new_doc]
             #[new]
             fn py_new(key: crate::util::Buf<'_>) -> pyo3::PyResult<Self> {
                 Ok(Self {
@@ -295,22 +340,13 @@ macro_rules! secret_key_class {
                 })
             }
 
-            /// Creates the key from its raw bytes.
+            #[doc = $new_doc]
             #[classmethod]
             fn from_bytes(
                 _cls: &pyo3::Bound<'_, pyo3::types::PyType>,
                 key: crate::util::Buf<'_>,
             ) -> pyo3::PyResult<Self> {
                 Self::py_new(key)
-            }
-
-            /// Generates a new random key.
-            #[classmethod]
-            fn generate(_cls: &pyo3::Bound<'_, pyo3::types::PyType>) -> Self {
-                use dryoc::types::NewByteArray;
-                Self {
-                    key: dryoc::types::StackByteArray::generate(),
-                }
             }
 
             /// Exports the raw key bytes. Handle the result as a secret.
@@ -327,8 +363,8 @@ macro_rules! secret_key_class {
                 self.key == other.get().key
             }
 
-            fn __repr__(&self) -> String {
-                concat!($name, "(<redacted>)").to_string()
+            fn __repr__(&self) -> &'static str {
+                concat!($name, "(<redacted>)")
             }
 
             $($body)*
@@ -416,7 +452,8 @@ pub(crate) fn encrypted_message<'py>(
     nonce: &[u8],
     ciphertext: &[u8],
 ) -> PyResult<Bound<'py, PyAny>> {
-    python_type(py, &ENCRYPTED_MESSAGE, "dryoc._types", "EncryptedMessage")?
+    ENCRYPTED_MESSAGE
+        .import(py, "dryoc._types", "EncryptedMessage")?
         .call1((PyBytes::new(py, ciphertext), PyBytes::new(py, nonce)))
 }
 

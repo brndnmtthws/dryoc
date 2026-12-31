@@ -1,6 +1,8 @@
 //! `dryoc.kem.xwing` and `dryoc.kem.mlkem768`: post-quantum key encapsulation,
 //! and `dryoc.sealedbox`: post-quantum sealed boxes built on X-Wing.
 
+// The class names are arguments because PyO3's `__eq__` glue trips
+// `unsafe_op_in_unsafe_fn` when they are tokens of this macro.
 macro_rules! kem_classes {
     (
         algorithm:
@@ -18,7 +20,7 @@ macro_rules! kem_classes {
         use pyo3::prelude::*;
         use pyo3::types::{PyBytes, PyType};
 
-        use crate::util::{Buf, OrRaise, fixed, public_key_class};
+        use crate::util::{Buf, OrRaise, fixed, public_key_class, secret_key_class};
 
         public_key_class! {
             #[doc = concat!("An ", $algo, " public key.")]
@@ -52,52 +54,13 @@ macro_rules! kem_classes {
             }
         }
 
-        #[doc = concat!("An ", $algo, " secret key. Most code uses a `KeyPair` instead.")]
-        ///
-        /// Generate keys with `KeyPair.generate()`; this class only wraps
-        /// existing key bytes.
-        #[pyclass(frozen, name = "SecretKey", module = $module)]
-        pub struct $secret_key {
-            pub(crate) key: dryoc::types::StackByteArray<{ $sk_bytes }>,
-        }
-
-        #[pymethods]
-        impl $secret_key {
-            /// Length of the key in bytes.
-            #[classattr]
-            const SIZE: usize = $sk_bytes;
-            /// Secrets are not hashable.
-            #[classattr]
-            const __hash__: Option<Py<PyAny>> = None;
-
-            /// Wraps existing secret key bytes.
-            #[new]
-            fn py_new(key: Buf<'_>) -> PyResult<Self> {
-                Ok(Self {
-                    key: fixed(key.as_slice(), "secret key")?,
-                })
-            }
-
-            /// Wraps existing secret key bytes.
-            #[classmethod]
-            fn from_bytes(_cls: &Bound<'_, PyType>, key: Buf<'_>) -> PyResult<Self> {
-                Self::py_new(key)
-            }
-
-            /// Exports the raw key bytes. Handle the result as a secret.
-            fn __bytes__<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-                PyBytes::new(py, self.key.as_ref())
-            }
-
-            /// Compares two keys in constant time.
-            fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
-                // `StackByteArray`'s `==` is constant time.
-                self.key == other.get().key
-            }
-
-            fn __repr__(&self) -> &'static str {
-                "SecretKey(<redacted>)"
-            }
+        secret_key_class! {
+            no_generate: "Wraps existing secret key bytes.",
+            #[doc = concat!("An ", $algo, " secret key. Most code uses a `KeyPair` instead.")]
+            ///
+            /// Generate keys with `KeyPair.generate()`; this class only wraps
+            /// existing key bytes.
+            $secret_key, "SecretKey", $module, SIZE = $sk_bytes, "secret key" {}
         }
 
         #[doc = concat!("An ", $algo, " key pair.")]

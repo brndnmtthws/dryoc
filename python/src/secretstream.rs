@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use crate::util::{
     Buf, CryptoError, DryocError, InvalidInputError, Locked, OrRaise, fixed, maybe_detach,
-    opt_slice, python_type, secret_bytes, secret_key_class,
+    opt_slice, secret_bytes, secret_key_class,
 };
 
 secret_key_class! {
@@ -33,7 +33,7 @@ fn to_tag(bits: u8) -> PyResult<Tag> {
 }
 
 fn tag_object<'py>(py: Python<'py>, tag: Tag) -> PyResult<Bound<'py, PyAny>> {
-    python_type(py, &TAG, "dryoc._types", "Tag")?.call1((tag.bits(),))
+    TAG.import(py, "dryoc._types", "Tag")?.call1((tag.bits(),))
 }
 
 fn closed() -> PyErr {

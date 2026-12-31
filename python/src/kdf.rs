@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 use zeroize::Zeroizing;
 
-use crate::util::{Buf, OrRaise, ct_eq_pair, fixed, secret_bytes, secret_key_class};
+use crate::util::{Buf, OrRaise, ct_eq_pair, fixed, opt_slice, secret_bytes, secret_key_class};
 
 /// Derives many independent subkeys from one master key (libsodium's
 /// `crypto_kdf`, BLAKE2b-based).
@@ -143,7 +143,7 @@ macro_rules! hkdf_class {
                     ikm: Buf<'_>,
                     salt: Option<Buf<'_>>,
                 ) -> Self {
-                    let salt = salt.as_ref().map(Buf::as_slice);
+                    let salt = opt_slice(&salt);
                     Self {
                         key: <$inner>::extract(salt, ikm.as_slice()).into_prk(),
                     }
@@ -157,7 +157,7 @@ macro_rules! hkdf_class {
                     info: Option<Buf<'py>>,
                     length: usize,
                 ) -> PyResult<Bound<'py, PyBytes>> {
-                    let info = info.as_ref().map(Buf::as_slice).unwrap_or_default();
+                    let info = opt_slice(&info).unwrap_or_default();
                     let output = <$inner>::from_prk(self.key.clone())
                         .expand_to_vec(info, length)
                         .map(Zeroizing::new)
@@ -180,8 +180,8 @@ macro_rules! hkdf_class {
             info: Option<Buf<'py>>,
             length: usize,
         ) -> PyResult<Bound<'py, PyBytes>> {
-            let salt = salt.as_ref().map(Buf::as_slice);
-            let info = info.as_ref().map(Buf::as_slice).unwrap_or_default();
+            let salt = opt_slice(&salt);
+            let info = opt_slice(&info).unwrap_or_default();
             let output = <$inner>::extract_and_expand_to_vec(salt, ikm.as_slice(), info, length)
                 .map(Zeroizing::new)
                 .or_raise()?;
