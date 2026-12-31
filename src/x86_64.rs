@@ -25,6 +25,8 @@ use core::arch::x86_64::{
     _mm512_add_epi32, _mm512_cmplt_epu32_mask, _mm512_loadu_si512, _mm512_mask_add_epi32,
     _mm512_set1_epi32, _mm512_setr_epi32, _mm512_storeu_si512,
 };
+#[cfg(feature = "alloc")]
+use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
 
 // The 64-bit lane rotations serve the Argon2 kernels, which need `alloc`, and
 // the BLAKE2b kernels, which are compiled out (except in tests) when the
@@ -261,6 +263,21 @@ impl LaneSet {
     #[inline]
     pub(crate) fn fits_ymm(output_len: usize, has_partial: bool) -> bool {
         output_len / 64 + usize::from(has_partial) <= LANES
+    }
+}
+
+/// Starts loading every cache line of the `T` at `value`, which need not be
+/// valid for reads. A hint without architectural effect; Miri skips it.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+pub(crate) fn prefetch_lines<T>(value: *const T) {
+    if cfg!(miri) {
+        return;
+    }
+    for offset in (0..size_of::<T>()).step_by(64) {
+        // SAFETY: a prefetch accesses no memory as far as the program can
+        // tell and never faults, whatever the address.
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(value.cast::<i8>().wrapping_add(offset)) };
     }
 }
 
