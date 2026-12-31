@@ -177,10 +177,11 @@ fn fill_block(
     ref_block: &Block,
     xor_old: bool,
     scratch: &mut Block,
+    prefetch: Option<Prefetch>,
 ) {
     #[cfg(target_arch = "x86_64")]
     if let Some(kernel) = argon2_x86_64::detect() {
-        kernel.fill_block(dst, prev_block, ref_block, xor_old, scratch);
+        kernel.fill_block(dst, prev_block, ref_block, xor_old, scratch, prefetch);
         return;
     }
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -188,7 +189,40 @@ fn fill_block(
         kernel.fill_block(dst, prev_block, ref_block, xor_old, scratch);
         return;
     }
+    let _ = prefetch;
     fill_block_portable(dst, prev_block, ref_block, xor_old, scratch);
+}
+
+/// The reference block to load into the cache while the block before it is
+/// still being computed. Reference blocks are spread over the whole region at
+/// pseudo-random, so past the cache sizes each one is a miss the hardware
+/// cannot predict. Only the x86-64 kernels act on it.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+struct Prefetch<'a> {
+    memory: *const Block,
+    segment: &'a Segment,
+    /// The block that will be computed from the reference block, as an index
+    /// into `segment`.
+    index: u32,
+    /// The pseudo-random word that selects the reference block, or `None` for
+    /// the first word of the block being computed.
+    pseudo_rand: Option<u64>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Prefetch<'_> {
+    /// Starts loading the block, given the first word of the block being
+    /// computed. Always inlined because the kernels call it with a block's
+    /// worth of vector registers live.
+    #[inline(always)]
+    fn start(self, first_word: u64) {
+        #[cfg(test)]
+        tests::PREFETCH_FIRST_WORD.set(Some(first_word));
+        let pseudo_rand = self.pseudo_rand.unwrap_or(first_word);
+        let offset = self.segment.reference_offset(self.index, pseudo_rand);
+        crate::x86_64::prefetch_lines(self.memory.wrapping_add(offset));
+    }
 }
 
 /// The password-derived memory. Each [`Block`] wipes itself on drop, so the
@@ -196,10 +230,26 @@ fn fill_block(
 /// it. [`Argon2Instance::initialize`] reserves the exact size before the
 /// blocks are created, so the vector never reallocates and leaves no copy
 /// behind; `Vec` helpers that stay out of line only move pointers and
-/// lengths.
+/// lengths. The first pass creates the blocks as it reaches them
+/// ([`BlockRegion::grow_to`]).
 #[derive(Default)]
 struct BlockRegion {
     memory: Vec<Block>,
+}
+
+impl BlockRegion {
+    /// Extends the region with zero blocks to at least `len` blocks. Doing so
+    /// right before a block is computed writes to new memory once, while it is
+    /// in the cache, rather than once for the zeros and again, after they were
+    /// evicted, for the block.
+    #[inline]
+    fn grow_to(&mut self, len: usize) {
+        if self.memory.len() < len {
+            // Each block written in place as zeros, rather than cloned from a
+            // zero block (a load for every store).
+            self.memory.resize_with(len, Block::default);
+        }
+    }
 }
 
 struct Argon2Instance {
@@ -216,21 +266,6 @@ struct Argon2Instance {
 impl Drop for Argon2Instance {
     fn drop(&mut self) {
         self.pseudo_rands.zeroize();
-    }
-}
-
-impl Default for Argon2Instance {
-    fn default() -> Self {
-        Self {
-            region: Default::default(),
-            pseudo_rands: vec![],
-            passes: 0,
-            memory_blocks: 0,
-            segment_length: 0,
-            lane_length: 0,
-            lanes: 0,
-            type_: Argon2Type::Argon2id,
-        }
     }
 }
 
@@ -260,11 +295,7 @@ impl Argon2Instance {
         // 1. Memory allocation
         try_reserve_argon2(&mut self.region.memory, self.memory_blocks as usize)?;
         try_reserve_argon2(&mut self.pseudo_rands, self.segment_length as usize)?;
-        // Each block written in place as zeros, rather than cloned from a
-        // zero block (a load for every store).
-        self.region
-            .memory
-            .resize_with(self.memory_blocks as usize, Block::default);
+        advise_huge_pages(&mut self.region.memory);
         self.pseudo_rands.resize(self.segment_length as usize, 0);
         Ok(())
     }
@@ -274,6 +305,36 @@ fn try_reserve_argon2<T>(values: &mut Vec<T>, additional: usize) -> Result<(), E
     values
         .try_reserve_exact(additional)
         .map_err(|_| Error::allocation_failed(crate::ErrorContext::MemoryCost))
+}
+
+/// Asks Linux to back the still empty `memory` with transparent huge pages.
+/// Reference blocks are spread over the whole region, so with 4 KiB pages most
+/// of them miss the TLB too, and every page costs a fault; with huge pages
+/// hashing with 64 MiB took over a third less time on a Xeon 6975P-C. Where the
+/// system-wide setting is `madvise`, only regions that ask get them.
+///
+/// Covers only the 2 MiB pages (the size on `x86_64`, and on `aarch64` with 4
+/// KiB base pages) that lie entirely in the region, so that neither smaller
+/// regions nor neighboring allocations are affected.
+fn advise_huge_pages(memory: &mut Vec<Block>) {
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        const HUGE_PAGE: usize = 2 << 20;
+        let spare = memory.spare_capacity_mut();
+        let skipped = spare.as_ptr().addr().wrapping_neg() % HUGE_PAGE;
+        let length = size_of_val(spare).saturating_sub(skipped) / HUGE_PAGE * HUGE_PAGE;
+        if length > 0 {
+            let start = spare.as_mut_ptr().cast::<u8>().wrapping_add(skipped);
+            // SAFETY: `start .. start + length` lies in the vector's unused
+            // capacity, which is exclusively borrowed. The advice neither
+            // reads nor changes memory contents, and on failure (kernels
+            // built without huge page support) it has no effect, so the
+            // result is ignored.
+            unsafe { libc::madvise(start.cast(), length, libc::MADV_HUGEPAGE) };
+        }
+    }
+    #[cfg(not(all(target_os = "linux", not(miri))))]
+    let _ = memory;
 }
 
 impl<'a> Argon2Context<'a> {
@@ -497,79 +558,108 @@ fn argon2_initial_hash(
     blake2b.finalize_in_place(&mut blockhash[..ARGON2_PREHASH_DIGEST_LENGTH])
 }
 
-#[derive(Default)]
-struct Argon2Position {
+/// One lane's share of a slice: the blocks one [`fill_segment`] call computes,
+/// and all that selecting their reference blocks depends on besides the
+/// pseudo-random words.
+#[derive(Clone, Copy)]
+struct Segment {
     pass: u32,
+    slice: u32,
     lane: u32,
-    slice: u8,
-    index: u32,
+    lanes: u32,
+    lane_length: u32,
+    length: u32,
+}
+
+impl Segment {
+    /// The offset in the region of the reference block that `pseudo_rand`
+    /// selects for the segment's block `index`.
+    #[inline(always)]
+    fn reference_offset(&self, index: u32, pseudo_rand: u64) -> usize {
+        // With one lane the remainder is always 0; skipping the division
+        // brings the address forward.
+        let ref_lane = if self.lanes <= 1 || (self.pass == 0 && self.slice == 0) {
+            self.lane
+        } else {
+            ((pseudo_rand >> 32) % self.lanes as u64) as u32
+        };
+        let ref_index = index_alpha(self, index, pseudo_rand as u32, ref_lane == self.lane);
+        ref_lane as usize * self.lane_length as usize + ref_index as usize
+    }
 }
 
 fn argon2_fill_memory_blocks(instance: &mut Argon2Instance, pass: u32) {
-    let mut position = Argon2Position {
-        pass,
-        ..Default::default()
-    };
-    for s in 0..ARGON2_SYNC_POINTS {
-        position.slice = s as u8;
-        for l in 0..instance.lanes {
-            position.lane = l;
-            position.index = 0;
-            fill_segment(instance, &mut position);
+    for slice in 0..ARGON2_SYNC_POINTS {
+        for lane in 0..instance.lanes {
+            let segment = Segment {
+                pass,
+                slice,
+                lane,
+                lanes: instance.lanes,
+                lane_length: instance.lane_length,
+                length: instance.segment_length,
+            };
+            fill_segment(instance, &segment);
         }
     }
 }
 
-fn fill_segment(instance: &mut Argon2Instance, position: &mut Argon2Position) {
+/// How many blocks ahead [`fill_segment`] prefetches where the reference
+/// blocks are known in advance. On a Xeon 6975P-C, 2 was equally fast up to 8
+/// MiB and 1 to 2% slower at 64 MiB.
+const PREFETCH_DISTANCE: u32 = 4;
+
+fn fill_segment(instance: &mut Argon2Instance, segment: &Segment) {
     let data_independent_addressing = !(instance.type_ == Argon2Type::Argon2id
-        && (position.pass != 0 || position.slice as u32 >= (ARGON2_SYNC_POINTS / 2)));
+        && (segment.pass != 0 || segment.slice >= (ARGON2_SYNC_POINTS / 2)));
 
     if data_independent_addressing {
-        generate_addresses(instance, position);
+        generate_addresses(instance, segment);
     }
 
-    let starting_index = if position.pass == 0 && position.slice == 0 {
+    let starting_index = if segment.pass == 0 && segment.slice == 0 {
         2
     } else {
         0
     };
 
-    let curr_offset = position.lane * instance.lane_length
-        + position.slice as u32 * instance.segment_length
-        + starting_index;
+    let curr_offset =
+        segment.lane * segment.lane_length + segment.slice * segment.length + starting_index;
 
     // Only the first block of a lane wraps to its last block. From then on
     // the previous block is the one just written, even across segments.
-    let mut prev_offset = if position.slice == 0 && starting_index == 0 {
-        curr_offset + instance.lane_length - 1
+    let mut prev_offset = if segment.slice == 0 && starting_index == 0 {
+        curr_offset + segment.lane_length - 1
     } else {
         curr_offset - 1
     };
 
     let mut scratch = Block::default();
 
-    for (curr_offset, i) in (curr_offset..).zip(starting_index..instance.segment_length) {
+    for (curr_offset, i) in (curr_offset..).zip(starting_index..segment.length) {
         let pseudo_rand = if data_independent_addressing {
             instance.pseudo_rands[i as usize]
         } else {
             instance.region.memory[prev_offset as usize].v[0]
         };
+        let ref_offset = segment.reference_offset(i, pseudo_rand);
 
-        let ref_lane = if position.pass == 0 && position.slice == 0 {
-            position.lane as u64
+        instance.region.grow_to(curr_offset as usize + 1);
+
+        // Data-dependent addresses are only known once the block before is.
+        let (index, pseudo_rand) = if data_independent_addressing {
+            let index = i.saturating_add(PREFETCH_DISTANCE);
+            (index, instance.pseudo_rands.get(index as usize).copied())
         } else {
-            (pseudo_rand >> 32) % instance.lanes as u64
+            (i + 1, None)
         };
+        let prefetch = (index < segment.length).then_some(Prefetch {
+            memory: instance.region.memory.as_ptr(),
+            segment,
+            index,
+            pseudo_rand,
+        });
 
-        position.index = i;
-        let ref_index = index_alpha(
-            instance,
-            position,
-            (pseudo_rand & 0xFFFFFFFF) as u32,
-            ref_lane == position.lane as u64,
-        );
-
-        let ref_offset = (instance.lane_length as u64 * ref_lane + ref_index as u64) as usize;
         // The reference block is never the current or the previous one
         // (`index_alpha` excludes them), and the previous block is a
         // different slot by construction, so the three are disjoint.
@@ -582,19 +672,16 @@ fn fill_segment(instance: &mut Argon2Instance, position: &mut Argon2Position) {
             curr_block,
             prev_block,
             ref_block,
-            position.pass != 0,
+            segment.pass != 0,
             &mut scratch,
+            prefetch,
         );
         prev_offset = curr_offset;
     }
 }
 
-fn index_alpha(
-    instance: &Argon2Instance,
-    position: &Argon2Position,
-    pseudo_rand: u32,
-    same_lane: bool,
-) -> u32 {
+#[inline(always)]
+fn index_alpha(segment: &Segment, index: u32, pseudo_rand: u32, same_lane: bool) -> u32 {
     /*
      * Pass 0:
      *      This lane : all already finished segments plus already
@@ -605,26 +692,26 @@ fn index_alpha(
      * constructed blocks in this segment
      *      Other lanes : (SYNC_POINTS - 1) last segments
      */
-    let reference_area_size = if position.pass == 0 {
+    let reference_area_size = if segment.pass == 0 {
         /* First pass */
-        if position.slice == 0 {
+        if segment.slice == 0 {
             /* First slice */
-            position.index - 1 /* all but the previous */
+            index - 1 /* all but the previous */
         } else if same_lane {
             /* The same lane => add current segment */
-            position.slice as u32 * instance.segment_length + position.index - 1
-        } else if position.index == 0 {
-            position.slice as u32 * instance.segment_length - 1
+            segment.slice * segment.length + index - 1
+        } else if index == 0 {
+            segment.slice * segment.length - 1
         } else {
-            position.slice as u32 * instance.segment_length
+            segment.slice * segment.length
         }
         /* Second pass */
     } else if same_lane {
-        instance.lane_length - instance.segment_length + position.index - 1
-    } else if position.index == 0 {
-        instance.lane_length - instance.segment_length - 1
+        segment.lane_length - segment.length + index - 1
+    } else if index == 0 {
+        segment.lane_length - segment.length - 1
     } else {
-        instance.lane_length - instance.segment_length
+        segment.lane_length - segment.length
     };
 
     /* 1.2.4. Mapping pseudo_rand to 0..<reference_area_size-1> and produce
@@ -637,30 +724,38 @@ fn index_alpha(
         - ((reference_area_size as u64).wrapping_mul(relative_position as u64) >> 32) as u32;
 
     /* 1.2.5 Computing starting position */
-    let start_position = if position.pass != 0 {
-        if position.slice as u32 == ARGON2_SYNC_POINTS - 1 {
+    let start_position = if segment.pass != 0 {
+        if segment.slice == ARGON2_SYNC_POINTS - 1 {
             0
         } else {
-            (position.slice as u32 + 1) * instance.segment_length
+            (segment.slice + 1) * segment.length
         }
     } else {
         0
     };
 
     /* 1.2.6. Computing absolute position */
-    ((start_position as u64 + relative_position as u64) % instance.lane_length as u64) as u32
+    // Both terms are below `lane_length`, so this is their sum modulo it.
+    let position = start_position as u64 + relative_position as u64;
+    let lane_length = segment.lane_length as u64;
+    let wrap = if position >= lane_length {
+        lane_length
+    } else {
+        0
+    };
+    (position - wrap) as u32
 }
 
-fn generate_addresses(instance: &mut Argon2Instance, position: &Argon2Position) {
+fn generate_addresses(instance: &mut Argon2Instance, segment: &Segment) {
     let mut input_block = Block::default();
     let zero_block = Block::default();
     let mut tmp_block = Block::default();
     let mut address_block = Block::default();
     let mut scratch = Block::default();
 
-    input_block.v[0] = position.pass as u64;
-    input_block.v[1] = position.lane as u64;
-    input_block.v[2] = position.slice as u64;
+    input_block.v[0] = segment.pass as u64;
+    input_block.v[1] = segment.lane as u64;
+    input_block.v[2] = segment.slice as u64;
     input_block.v[3] = instance.memory_blocks as u64;
     input_block.v[4] = instance.passes as u64;
     input_block.v[5] = instance.type_ as u64;
@@ -673,6 +768,7 @@ fn generate_addresses(instance: &mut Argon2Instance, position: &Argon2Position) 
             &input_block,
             false,
             &mut scratch,
+            None,
         );
         fill_block(
             &mut address_block,
@@ -680,6 +776,7 @@ fn generate_addresses(instance: &mut Argon2Instance, position: &Argon2Position) 
             &tmp_block,
             false,
             &mut scratch,
+            None,
         );
         addresses.copy_from_slice(&address_block.v[..addresses.len()]);
     }
@@ -748,6 +845,11 @@ fn argon2_fill_first_blocks(
 ) -> Result<(), Error> {
     let mut blockhash_bytes = Zeroizing::new([0u8; ARGON2_BLOCK_SIZE]);
 
+    // Every lane before the last one becomes zeros now, and the last (or only)
+    // one as the first pass reaches its blocks.
+    let last_lane = (instance.lanes - 1) * instance.lane_length;
+    instance.region.grow_to(last_lane as usize + 2);
+
     for l in 0..instance.lanes {
         blockhash[ARGON2_PREHASH_DIGEST_LENGTH..(ARGON2_PREHASH_DIGEST_LENGTH + 4)]
             .copy_from_slice(&[0, 0, 0, 0]);
@@ -805,16 +907,15 @@ mod tests {
     #[test]
     fn index_alpha_computes_absolute_position_without_u32_overflow() {
         let lane_length = 4 * 0x3FFF_FFFF;
-        let mut instance = Argon2Instance::default();
-        instance.lane_length = lane_length;
-        instance.segment_length = lane_length / ARGON2_SYNC_POINTS;
-        let position = Argon2Position {
+        let segment = Segment {
             pass: 1,
-            lane: 0,
             slice: 2,
-            index: 1,
+            lane: 0,
+            lanes: 1,
+            lane_length,
+            length: lane_length / ARGON2_SYNC_POINTS,
         };
-        assert_eq!(index_alpha(&instance, &position, 0, true), 2_147_483_645);
+        assert_eq!(index_alpha(&segment, 1, 0, true), 2_147_483_645);
     }
 
     #[test]
@@ -1101,6 +1202,51 @@ mod tests {
         check_fill_block_matches_soft("portable simd", argon2_simd::fill_block);
     }
 
+    #[cfg(target_arch = "x86_64")]
+    std::thread_local! {
+        /// What the kernel last passed to [`Prefetch::start`].
+        pub(super) static PREFETCH_FIRST_WORD: core::cell::Cell<Option<u64>> =
+            const { core::cell::Cell::new(None) };
+    }
+
+    /// Every x86-64 kernel starts the prefetch with the first word of the block
+    /// it computes. A wrong word would not change any hash, only lose the
+    /// prefetch.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_prefetch_x86_64_gets_first_word() {
+        let memory = vec![Block::default(); 8];
+        let segment = Segment {
+            pass: 1,
+            slice: 2,
+            lane: 0,
+            lanes: 1,
+            lane_length: 8,
+            length: 2,
+        };
+        let prefetch = Prefetch {
+            memory: memory.as_ptr(),
+            segment: &segment,
+            index: 1,
+            pseudo_rand: None,
+        };
+        for kernel in argon2_x86_64::Kernel::all() {
+            for (prev_block, ref_block, next_block) in fill_block_cases() {
+                let mut actual = next_block.clone().unwrap_or_default();
+                PREFETCH_FIRST_WORD.set(None);
+                kernel.fill_block(
+                    &mut actual,
+                    &prev_block,
+                    &ref_block,
+                    next_block.is_some(),
+                    &mut Block::default(),
+                    Some(prefetch),
+                );
+                assert_eq!(PREFETCH_FIRST_WORD.get(), Some(actual.v[0]), "{kernel:?}");
+            }
+        }
+    }
+
     /// Every x86-64 kernel the CPU supports matches the scalar block
     /// compression, and the production dispatch agrees with the scalar one.
     #[cfg(target_arch = "x86_64")]
@@ -1108,10 +1254,10 @@ mod tests {
     fn test_fill_block_x86_64_matches_soft() {
         for kernel in argon2_x86_64::Kernel::all() {
             check_fill_block_matches_soft(&format!("{kernel:?}"), |d, p, r, x, s| {
-                kernel.fill_block(d, p, r, x, s)
+                kernel.fill_block(d, p, r, x, s, None)
             });
         }
-        check_fill_block_matches_soft("dispatch", fill_block);
+        check_fill_block_matches_soft("dispatch", |d, p, r, x, s| fill_block(d, p, r, x, s, None));
     }
 
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -1122,7 +1268,7 @@ mod tests {
                 kernel.fill_block(d, p, r, x, s)
             });
         }
-        check_fill_block_matches_soft("dispatch", fill_block);
+        check_fill_block_matches_soft("dispatch", |d, p, r, x, s| fill_block(d, p, r, x, s, None));
     }
 
     #[test]
@@ -1201,6 +1347,18 @@ mod tests {
         bench_argon2id(b, 2, 1024);
     }
 
+    #[cfg(feature = "nightly")]
+    #[bench]
+    fn argon2id_8mib_bench(b: &mut test::Bencher) {
+        bench_argon2id(b, 2, 8 * 1024);
+    }
+
+    #[cfg(feature = "nightly")]
+    #[bench]
+    fn argon2id_64mib_bench(b: &mut test::Bencher) {
+        bench_argon2id(b, 2, 64 * 1024);
+    }
+
     #[cfg(dryoc_native_tests)]
     mod native_tests {
         use super::*;
@@ -1276,14 +1434,26 @@ mod tests {
         /// including the p=1,t=1 path and p=4 lane initialization, for both
         /// RFC 9106 variants. This uses libargon2 directly because libsodium's
         /// high-level Argon2i API imposes a larger minimum operation count.
+        /// The larger memory costs, with and without a remainder to drop, make
+        /// segments longer than one address block and than the prefetch
+        /// distance, and the 5000 KiB ones hold a whole huge page.
         #[test]
         fn test_low_cost_parameter_matrix_matches_libargon2() {
             crate::native_test_util::init();
             let password = b"deterministic password";
             let salt = b"saltsalt";
             for type_ in [Argon2Type::Argon2i, Argon2Type::Argon2id] {
-                for (t_cost, m_cost, parallelism) in [(1, 8, 1), (1, 9, 1), (1, 32, 4), (2, 64, 4)]
-                {
+                for (t_cost, m_cost, parallelism) in [
+                    (1, 8, 1),
+                    (1, 9, 1),
+                    (1, 32, 4),
+                    (2, 64, 4),
+                    (1, 1024, 1),
+                    (3, 1027, 1),
+                    (2, 1000, 3),
+                    (2, 5000, 1),
+                    (3, 5000, 2),
+                ] {
                     let mut ours = [0u8; 32];
                     let mut native = [0u8; 32];
                     super::argon2_hash(
@@ -1369,6 +1539,18 @@ mod tests {
         #[bench]
         fn libsodium_argon2id_1mib_bench(b: &mut test::Bencher) {
             bench_libsodium_argon2id(b, 2, 1024);
+        }
+
+        #[cfg(feature = "nightly")]
+        #[bench]
+        fn libsodium_argon2id_8mib_bench(b: &mut test::Bencher) {
+            bench_libsodium_argon2id(b, 2, 8 * 1024);
+        }
+
+        #[cfg(feature = "nightly")]
+        #[bench]
+        fn libsodium_argon2id_64mib_bench(b: &mut test::Bencher) {
+            bench_libsodium_argon2id(b, 2, 64 * 1024);
         }
     }
 }
