@@ -83,8 +83,7 @@ pub(crate) fn crypto_scalarmult_curve25519_and_base(
     }
 }
 
-/// On x86-64 the ladder uses AVX-512IFMA when available, otherwise a
-/// scalar copy compiled for `mulx` if the CPU has BMI2.
+/// On x86-64 the ladder uses AVX-512IFMA when available, otherwise AVX2.
 pub(crate) fn crypto_scalarmult_curve25519(
     q: &mut [u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
@@ -103,31 +102,6 @@ pub(crate) fn crypto_scalarmult_curve25519(
     shared.zeroize();
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "bmi2")]
-fn ladder_xz_bmi2_unchecked(
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    out: &mut (Fe, Fe),
-) {
-    ladder_xz_scalar(n, p, out)
-}
-
-/// [`ladder_xz_bmi2_unchecked`], safe to call with a
-/// [`crate::x86_64::Bmi2`] token.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn ladder_xz_bmi2(
-    _: crate::x86_64::Bmi2,
-    n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
-    p: &[u8; CRYPTO_SCALARMULT_CURVE25519_BYTES],
-    out: &mut (Fe, Fe),
-) {
-    // SAFETY: a `Bmi2` token exists only after detection of `bmi2`,
-    // the feature the ladder copy is compiled for.
-    unsafe { ladder_xz_bmi2_unchecked(n, p, out) }
-}
-
 /// Write the projective result directly into the caller's wipeable storage.
 /// An out-of-line ladder returning `(X, Z)` by value can leave a separate
 /// return slot behind after the caller wipes its local coordinates.
@@ -137,9 +111,9 @@ fn ladder_xz(n: &[u8; 32], p: &[u8; 32], out: &mut (Fe, Fe)) {
     if let Some(ifma) = crate::x86_64::Avx512Ifma::new() {
         return crate::fe25519::ladder_x86_64::ladder_xz(ifma, n, p, out);
     }
-    #[cfg(target_arch = "x86_64")]
-    if let Some(bmi2) = crate::x86_64::Bmi2::new() {
-        return ladder_xz_bmi2(bmi2, n, p, out);
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let Some(avx2) = crate::x86_64::Avx2::new() {
+        return crate::fe25519::ladder_avx2::ladder_xz(avx2, n, p, out);
     }
     #[cfg(all(
         target_arch = "aarch64",
@@ -661,6 +635,30 @@ mod tests {
         };
         check_projective_ladder(|n, p, out| {
             crate::fe25519::ladder_x86_64::ladder_xz(ifma, n, p, out)
+        });
+    }
+
+    /// The AVX2 ladder returns a multiple of the portable ladder's `(X, Z)`:
+    /// the same quotient, and zeros in the same places.
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[test]
+    fn test_avx2_ladder_matches_generic_projective() {
+        let Some(avx2) = crate::x86_64::Avx2::new() else {
+            return;
+        };
+        check_projective_ladder(|n, p, out| {
+            crate::fe25519::ladder_avx2::ladder_xz(avx2, n, p, out);
+            let mut scalar = (Fe::ZERO, Fe::ZERO);
+            ladder_xz_scalar(n, p, &mut scalar);
+            // Rescale to the portable coordinates, unless both are zero, as
+            // they are for `u = 0`.
+            let scale = match (out.0.to_bytes(), out.1.to_bytes()) {
+                (x, z) if x == [0; 32] && z == [0; 32] => return,
+                (_, z) if z == [0; 32] => scalar.0.mul(&out.0.invert()),
+                _ => scalar.1.mul(&out.1.invert()),
+            };
+            assert_ne!(scale.to_bytes(), [0; 32]);
+            *out = (out.0.mul(&scale), out.1.mul(&scale));
         });
     }
 

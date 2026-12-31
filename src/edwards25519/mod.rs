@@ -34,6 +34,8 @@ mod edwards25519_neon;
 #[cfg(target_arch = "x86_64")]
 mod edwards25519_x86_64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
+mod fixed_base_avx2;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
 mod fixed_base_ifma;
 mod half_size;
 pub(crate) mod scalar;
@@ -75,7 +77,7 @@ const SQRT_M32D: Fe = Fe([
 ]);
 
 /// The field arithmetic of the point formulas: [`Fe`], or on AArch64 the
-/// four-limb [`Fe64`], whose products take about a quarter fewer multiplies
+/// four-limb `Fe64`, whose products take about a quarter fewer multiplies
 /// (the basepoint and verification multiplications are bound by the
 /// multipliers there). Radix 2^51 needs its documented limb bounds on
 /// multiply inputs and reduced subtrahends, which the formulas keep; four
@@ -402,7 +404,7 @@ impl<F: Field> Niels<F> {
     /// The canonical table entry `n` in the field `F`, negated when `mask`
     /// is all ones: the sums swapped and `2 d x y` negated.
     ///
-    /// `#[inline(always)]`: [`select`] applies it to the secret-selected
+    /// `#[inline(always)]`: `select` applies it to the secret-selected
     /// entry, and at opt-level `z` and `s` LLVM kept the negation out of
     /// line, taking the entry (which stays in registers with NEON) and the
     /// negated copy through memory.
@@ -925,7 +927,7 @@ fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     select_row_scalar(row, magnitude, out)
 }
 
-/// [`select_row`] with scalar masking, one limb at a time.
+/// `select_row` with scalar masking, one limb at a time.
 #[cfg_attr(dryoc_edwards_neon, allow(dead_code))]
 fn select_row_scalar(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     let mut acc = Niels::IDENTITY;
@@ -1033,34 +1035,18 @@ impl Naf {
 /// `[scalar] B` for a little-endian `scalar` below 2^255: either a value
 /// reduced modulo the group order or a clamped X25519/Ed25519 secret scalar.
 ///
-/// On x86-64, AVX-512IFMA evaluates the odd and even accumulators together.
-/// The BMI2 fallback compiles the scalar loop for `mulx`.
+/// On x86-64, AVX-512IFMA evaluates the odd and even accumulators together,
+/// and AVX2 the four coordinates of each.
 pub(crate) fn mul_base(scalar: &[u8; 32]) -> Point {
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     if let Some(ifma) = crate::x86_64::Avx512Ifma::new() {
         return fixed_base_ifma::mul_base(ifma, scalar);
     }
-    #[cfg(target_arch = "x86_64")]
-    if let Some(bmi2) = crate::x86_64::Bmi2::new() {
-        return mul_base_bmi2(bmi2, scalar);
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let Some(avx2) = crate::x86_64::Avx2::new() {
+        return fixed_base_avx2::mul_base(avx2, scalar);
     }
     mul_base_impl(scalar)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "bmi2")]
-fn mul_base_bmi2_unchecked(scalar: &[u8; 32]) -> Point {
-    mul_base_impl(scalar)
-}
-
-/// [`mul_base_bmi2_unchecked`], safe to call with a [`crate::x86_64::Bmi2`]
-/// token.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-fn mul_base_bmi2(_: crate::x86_64::Bmi2, scalar: &[u8; 32]) -> Point {
-    // SAFETY: a `Bmi2` token exists only after detection of `bmi2`,
-    // the feature the loop copy is compiled for.
-    unsafe { mul_base_bmi2_unchecked(scalar) }
 }
 
 #[inline(always)]
@@ -1393,6 +1379,30 @@ mod tests {
         }
     }
 
+    /// `[k] B` agrees with dalek in both encodings, from [`mul_base`] and
+    /// from the kernels it did not choose.
+    fn check_mul_base(k: &[u8; 32]) {
+        let expected = ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(*k);
+        let check = |p: Point, kernel: &str| {
+            assert_eq!(
+                (p.compress(), p.to_montgomery()),
+                (
+                    expected.compress().to_bytes(),
+                    expected.to_montgomery().to_bytes()
+                ),
+                "{kernel}, {k:02x?}"
+            );
+        };
+        check(mul_base(k), "dispatched");
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        {
+            check(mul_base_impl(k), "portable");
+            if let Some(avx2) = crate::x86_64::Avx2::new() {
+                check(fixed_base_avx2::mul_base(avx2, k), "avx2");
+            }
+        }
+    }
+
     /// `[s]B` agrees with dalek for random reduced scalars, clamped-style
     /// scalars and the edges of the scalar range, in both encodings.
     #[test]
@@ -1422,14 +1432,7 @@ mod tests {
             }
         }
         for k in scalars {
-            let expected = ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(k);
-            let p = mul_base(&k);
-            assert_eq!(p.compress(), expected.compress().to_bytes(), "{k:02x?}");
-            assert_eq!(
-                p.to_montgomery(),
-                expected.to_montgomery().to_bytes(),
-                "{k:02x?}"
-            );
+            check_mul_base(&k);
         }
     }
 
@@ -1483,14 +1486,7 @@ mod tests {
         }
         for k in scalars {
             assert!(k[31] < 0x80);
-            let expected = ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(k);
-            let p = mul_base(&k);
-            assert_eq!(p.compress(), expected.compress().to_bytes(), "{k:02x?}");
-            assert_eq!(
-                p.to_montgomery(),
-                expected.to_montgomery().to_bytes(),
-                "{k:02x?}"
-            );
+            check_mul_base(&k);
         }
     }
 
@@ -1531,12 +1527,7 @@ mod tests {
             let mut actual = [0; 64];
             radix16(&k, &mut actual);
             assert_eq!(actual, digits, "{k:02x?}");
-            let expected = ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(k);
-            assert_eq!(
-                mul_base(&k).compress(),
-                expected.compress().to_bytes(),
-                "{k:02x?}"
-            );
+            check_mul_base(&k);
         }
     }
 
