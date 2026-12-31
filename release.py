@@ -141,11 +141,11 @@ def cargo_requirement(version: str) -> str:
     return major if major != "0" else f"0.{minor}"
 
 
-def check_tools() -> str:
-    missing = [tool for tool in ("git", "cargo", "uv", "gh") if shutil.which(tool) is None]
+def require_tools(*tools: str) -> str:
+    missing = [tool for tool in tools if shutil.which(tool) is None]
     if missing:
         raise CheckError(f"not on PATH: {', '.join(missing)}")
-    return "git, cargo, uv, gh"
+    return ", ".join(tools)
 
 
 def check_git() -> str:
@@ -229,24 +229,16 @@ def check_unpublished(version: str) -> str:
     return f"dryoc {version} is on neither crates.io nor PyPI ({wheel})"
 
 
+def latest_run(workflow: str, branch: str, fields: str) -> list[str]:
+    """The `gh` command listing the newest run of `workflow` on `branch`."""
+    flags = f"--workflow {workflow} --branch {branch} --limit 1 --json {fields}"
+    return ["gh", "run", "list", *flags.split()]
+
+
 def check_ci() -> str:
     sha = run("git", "rev-parse", "HEAD")
-    out = run(
-        "gh",
-        "run",
-        "list",
-        "--commit",
-        sha,
-        "--workflow",
-        "build-and-test.yml",
-        "--branch",
-        "main",
-        "--limit",
-        "1",
-        "--json",
-        "conclusion,status,url",
-    )
-    runs: list[dict[str, str]] = json.loads(out)
+    cmd = latest_run("build-and-test.yml", "main", "conclusion,status,url")
+    runs: list[dict[str, str]] = json.loads(run(*cmd, "--commit", sha))
     if not runs:
         raise CheckError(f"no Build & test run for {sha[:12]} on main")
     ci = runs[0]
@@ -260,19 +252,7 @@ def check_ci() -> str:
 def publish_run_url(tag: str) -> str:
     for _ in range(10):
         time.sleep(3)
-        proc = execute(
-            "gh",
-            "run",
-            "list",
-            "--workflow",
-            "publish.yml",
-            "--branch",
-            tag,
-            "--limit",
-            "1",
-            "--json",
-            "url",
-        )
+        proc = execute(*latest_run("publish.yml", tag, "url"))
         if proc.returncode == 0 and (runs := json.loads(proc.stdout)):
             return str(runs[0]["url"])
     return f"https://github.com/{REPO}/actions/workflows/publish.yml"
@@ -314,9 +294,7 @@ def with_readme_requirement(text: str, version: str) -> str:
 
 
 def bump(level: str, dry_run: bool) -> int:
-    missing = [tool for tool in ("cargo", "uv") if shutil.which(tool) is None]
-    if missing:
-        raise CheckError(f"not on PATH: {', '.join(missing)}")
+    require_tools("cargo", "uv")
     root, python = (package_version(manifest) for manifest in MANIFESTS)
     if root != python:
         raise CheckError(
@@ -391,7 +369,7 @@ def main() -> int:
     tag = f"v{version}"
 
     checks: list[tuple[str, Callable[[], str]]] = [
-        ("tools", check_tools),
+        ("tools", lambda: require_tools("git", "cargo", "uv", "gh")),
         ("git state", check_git),
         ("manifest versions", lambda: check_manifests(version)),
         ("version", lambda: check_newer(version)),
