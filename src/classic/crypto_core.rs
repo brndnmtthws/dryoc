@@ -164,15 +164,9 @@ pub(crate) fn decompress_prime_order_ed25519_point(p: &Ed25519Point) -> Option<P
 }
 
 /// Whether `point` lies in the prime-order subgroup, i.e. `[L]P` is the
-/// identity for the basepoint order `L`.
-///
-/// The multiplication runs in variable time with respect to the scalar: `L`
-/// is a public constant and the points checked here are public keys and
-/// encodings, so nothing secret is involved, and the NAF form of `L` needs a
-/// third fewer point additions than a constant-time fixed-window
-/// multiplication.
+/// identity for the basepoint order `L`. See [`Point::is_torsion_free`].
 pub(crate) fn ed25519_is_torsion_free(point: &Point) -> bool {
-    point.is_torsion_free_vartime()
+    point.is_torsion_free()
 }
 
 /// Decompresses an Ed25519 point only if its encoding is canonical.
@@ -889,6 +883,54 @@ mod benches {
     fn libsodium_x25519_exchange_bench(b: &mut test::Bencher) {
         bench_exchange(b, |scalar, peer| {
             sodium::scalarmult_curve25519(scalar, peer).unwrap()
+        });
+    }
+
+    fn bench_public_key(b: &mut test::Bencher, check: impl Fn(&Ed25519Point) -> bool) {
+        let (public_key, _) = crate::classic::crypto_sign::crypto_sign_seed_keypair(&[7; 32]);
+        assert!(check(&public_key));
+        b.iter(|| check(black_box(&public_key)));
+    }
+
+    #[bench]
+    fn ed25519_is_valid_point_bench(b: &mut test::Bencher) {
+        bench_public_key(b, crypto_core_ed25519_is_valid_point);
+    }
+
+    #[bench]
+    fn libsodium_ed25519_is_valid_point_bench(b: &mut test::Bencher) {
+        sodium::init();
+        bench_public_key(b, |point| {
+            // SAFETY: the point is a live 32-byte array.
+            unsafe { libsodium_sys::crypto_core_ed25519_is_valid_point(point.as_ptr()) == 1 }
+        });
+    }
+
+    #[bench]
+    fn ed25519_pk_to_curve25519_bench(b: &mut test::Bencher) {
+        use crate::classic::crypto_sign_ed25519::crypto_sign_ed25519_pk_to_curve25519;
+
+        bench_public_key(b, |point| {
+            let mut converted = [0; 32];
+            crypto_sign_ed25519_pk_to_curve25519(&mut converted, point).unwrap();
+            black_box(converted) != [0; 32]
+        });
+    }
+
+    #[bench]
+    fn libsodium_ed25519_pk_to_curve25519_bench(b: &mut test::Bencher) {
+        sodium::init();
+        bench_public_key(b, |point| {
+            let mut converted = [0; 32];
+            // SAFETY: both pointers are to live 32-byte arrays.
+            let rc = unsafe {
+                libsodium_sys::crypto_sign_ed25519_pk_to_curve25519(
+                    converted.as_mut_ptr(),
+                    point.as_ptr(),
+                )
+            };
+            assert_eq!(rc, 0);
+            black_box(converted) != [0; 32]
         });
     }
 }

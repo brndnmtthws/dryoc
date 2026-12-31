@@ -12,8 +12,10 @@
 //!   table entry with constant-time compares and conditional moves, so the
 //!   sequence of operations and memory accesses does not depend on the scalar.
 //! - [`Point::double_scalar_mul_basepoint_vartime`]: `[a]A + [b]B` for *public*
-//!   scalars (signature verification, subgroup checks) by Straus's method over
-//!   width-5 / width-8 non-adjacent forms, with branches on the digits.
+//!   scalars (signature verification) by Straus's method over width-5 / width-8
+//!   non-adjacent forms, with branches on the digits.
+//!
+//! [`Point::is_torsion_free`] checks subgroup membership without one.
 //!
 //! Both tables are precomputed constants in [`tables`].
 
@@ -22,7 +24,7 @@ use zeroize::Zeroize;
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 use crate::fe25519::Fe64;
-use crate::fe25519::{EDWARDS_D, Fe};
+use crate::fe25519::{EDWARDS_D, Fe, SQRT_M1};
 
 #[cfg(dryoc_edwards_neon)]
 mod edwards25519_neon;
@@ -43,11 +45,27 @@ const EDWARDS_D2: Fe = Fe([
     0x0002_406d_9dc5_6dff,
 ]);
 
-/// The basepoint order `L = 2^252 + 27742317777372353535851937790883648493`.
-const GROUP_ORDER: [u8; 32] = [
-    0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
-];
+/// `a - d = -(d + 1)`, for the curve's `a = -1`; see
+/// [`Point::is_torsion_free`].
+const EDWARDS_A_MINUS_D: Fe = {
+    let [d0, d1, d2, d3, d4] = EDWARDS_D.0;
+    Fe([d0 + 1, d1, d2, d3, d4]).canonical_neg()
+};
+
+/// `2 (a + d) = 2 d - 2`; see [`Point::is_torsion_free`].
+const EDWARDS_2A_PLUS_2D: Fe = {
+    let [d0, d1, d2, d3, d4] = EDWARDS_D2.0;
+    Fe([d0 - 2, d1, d2, d3, d4])
+};
+
+/// `sqrt(-32 d)`; see [`Point::is_torsion_free`].
+const SQRT_M32D: Fe = Fe([
+    0x0007_3ec8_97eb_404c,
+    0x0005_dfcb_1c81_2353,
+    0x0002_192e_3772_f923,
+    0x0003_6ff6_67d3_f230,
+    0x0001_84e3_75b9_80a7,
+]);
 
 /// The field arithmetic of the point formulas: [`Fe`], or on AArch64 the
 /// four-limb [`Fe64`], whose products take about a quarter fewer multiplies
@@ -573,11 +591,101 @@ impl Point {
         self.double().double().double().is_identity()
     }
 
-    /// Whether the point lies in the prime-order subgroup: `[L]P` is the
-    /// identity for the basepoint order `L`. Variable time: `L` is public.
-    pub(crate) fn is_torsion_free_vartime(&self) -> bool {
-        self.double_scalar_mul_basepoint_vartime(&GROUP_ORDER, &[0u8; 32])
-            .is_identity()
+    /// Whether the point `P` lies in the prime-order subgroup, that is whether
+    /// `[L]P` is the identity for the basepoint order `L`. Constant time.
+    ///
+    /// This is "Divide-and-Pair" (<https://eprint.iacr.org/2026/749>), like
+    /// libsodium's `ge25519_is_on_main_subgroup`: a point halving and a
+    /// quartic residue test, for three exponentiations in the field instead
+    /// of a scalar multiplication by `L`.
+    ///
+    /// The group is cyclic of order `8 L`, so `P` has order dividing `L` iff
+    /// it is a multiple of 8. That is the case iff `P = [2]Q` for some
+    /// rational `Q` which is a multiple of 4 (both halves `Q` are or neither
+    /// is: they differ by the point of order 2, itself a multiple of 4).
+    /// 4 divides `p - 1`, so the degree-4 Tate pairing decides the latter: `Q`
+    /// is a multiple of 4 iff its pairing with a point of order 4 is trivial.
+    ///
+    /// The formulas use the model `u w^2 = u^2 + A u + B`, `A = 2 (a + d)`,
+    /// `B = (a - d)^2`, with `u = (a - d) (1 + y) / (1 - y)` and `w = 2 / x`.
+    /// There the pairing is trivial iff `u (w +- 2i)^2` is a fourth power, for
+    /// either sign.
+    ///
+    /// On x86-64 with BMI2 it runs in a copy compiled for `mulx`.
+    pub(crate) fn is_torsion_free(&self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(bmi2) = crate::x86_64::Bmi2::new() {
+            return self.is_torsion_free_bmi2(bmi2);
+        }
+        self.is_torsion_free_impl()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "bmi2")]
+    fn is_torsion_free_bmi2_unchecked(&self) -> bool {
+        self.is_torsion_free_impl()
+    }
+
+    /// [`Point::is_torsion_free_bmi2_unchecked`], safe to call with a
+    /// [`crate::x86_64::Bmi2`] token.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn is_torsion_free_bmi2(&self, _: crate::x86_64::Bmi2) -> bool {
+        // SAFETY: a `Bmi2` token exists only after detection of
+        // `bmi2`, the feature the copy is compiled for.
+        unsafe { self.is_torsion_free_bmi2_unchecked() }
+    }
+
+    #[inline(always)]
+    fn is_torsion_free_impl(&self) -> bool {
+        // `u = u_num / e^2` and `w = w_num / e`.
+        let z_minus_y = self.z.sub(&self.y);
+        let z_plus_y = self.z.add(&self.y);
+        let mut e = self.x.mul(&z_minus_y);
+        let e2 = e.square();
+        let u_num = EDWARDS_A_MINUS_D.mul(&z_plus_y).mul(&self.x).mul(&e);
+        let w_num = self.z.add(&self.z).mul(&z_minus_y);
+
+        // Halving inverts two 2-isogenies in turn, each at the cost of a
+        // square root. The first goes to the curve with `A' = -2 A` and `B' =
+        // A^2 - 4 B = -16 d`: `w' = sqrt(4 u)`, which exists iff `P` has a
+        // rational half, and `u' = 2 u + A - w w'`.
+        let u_num2 = u_num.add(&u_num);
+        let (has_half, mut w1_num) = u_num2.add(&u_num2).sqrt_or_sqrt_double();
+        let u1_num = u_num2
+            .add(&EDWARDS_2A_PLUS_2D.mul(&e2))
+            .sub(&w_num.mul(&w1_num));
+
+        // The second: `w'' = sqrt(u')`. If `u'` is a nonsquare, the other
+        // preimage under the first isogeny has the square `B' / u'` instead,
+        // whose root is `sqrt(-32 d) / sqrt(2 u')`; the denominator moves into
+        // `e`.
+        let (is_square, root) = u1_num.sqrt_or_sqrt_double();
+        let mut w2_num = root;
+        w2_num.conditional_assign(&SQRT_M32D.mul(&e2), !is_square);
+        w1_num.conditional_assign(&w1_num.mul(&root), !is_square);
+        e.conditional_assign(&e.mul(&root), !is_square);
+
+        // `Q = (u'', +-w'')` with `2 u'' = w''^2 - A - w'' w'`. Any signs of
+        // the roots `w'` and `w''` lead to a half of `P`.
+        let u2_num_twice = w2_num
+            .square()
+            .sub(&EDWARDS_2A_PLUS_2D.mul(&e.square()))
+            .sub(&w2_num.mul(&w1_num))
+            .reduce();
+
+        // `8 (2 u'' e^2) ((w'' + 2i) e)^2` is `u'' (w'' + 2i)^2` times `16
+        // e^4`, a fourth power. The 8 is split as 2 and 4 to keep the limbs
+        // small.
+        let line = SQRT_M1.mul(&e.add(&e)).add(&w2_num).square();
+        let line2 = line.add(&line);
+        let pairing = u2_num_twice.add(&u2_num_twice).mul(&line2.add(&line2));
+
+        // `e` is zero only for the identity and the point of order 2. Both
+        // reach this with a pairing value of zero, which counts as no fourth
+        // power: right for the latter, so only the identity is special.
+        let is_identity = self.x.equal(&Fe::ZERO) & self.y.equal(&self.z);
+        ((has_half & pairing.is_nonzero_fourth_power()) | is_identity) != 0
     }
 
     /// Decodes an Ed25519 point encoding (RFC 8032 section 5.1.3): `y` from
@@ -1013,6 +1121,35 @@ mod tests {
     use super::*;
     use crate::test_prelude::*;
     use crate::utils::test_util::{XorShift64, hex_array as hex};
+
+    /// The basepoint order `L`, `2^252` plus
+    /// `27742317777372353535851937790883648493`.
+    const GROUP_ORDER: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
+    ];
+
+    /// The constants of the subgroup check match their definitions.
+    #[test]
+    fn test_subgroup_check_constants() {
+        let small = |n: u64| Fe([n, 0, 0, 0, 0]);
+        assert_eq!(
+            EDWARDS_A_MINUS_D.add(&EDWARDS_D).to_bytes(),
+            Fe::ONE.neg().to_bytes()
+        );
+        assert_eq!(
+            EDWARDS_2A_PLUS_2D.add(&small(2)).to_bytes(),
+            EDWARDS_D.add(&EDWARDS_D).to_bytes()
+        );
+        assert_eq!(
+            SQRT_M32D.square().to_bytes(),
+            EDWARDS_D.mul(&small(32)).neg().to_bytes()
+        );
+        for constant in [EDWARDS_A_MINUS_D, EDWARDS_2A_PLUS_2D, SQRT_M32D] {
+            assert_eq!(constant.0, Fe::from_bytes(&constant.to_bytes()).0);
+        }
+    }
 
     /// `2d` really is twice `-121665 / 121666`.
     #[test]
@@ -1540,7 +1677,7 @@ mod tests {
                 "{encoded:02x?}"
             );
             assert_eq!(
-                point.is_torsion_free_vartime(),
+                point.is_torsion_free(),
                 dalek_point.is_torsion_free(),
                 "{encoded:02x?}"
             );
@@ -1554,6 +1691,12 @@ mod tests {
             assert_eq!(ours.is_some(), theirs.is_some(), "{bytes:02x?}");
             if let (Some(p), Some(d)) = (ours, theirs) {
                 assert_eq!(p.compress(), d.compress().to_bytes());
+                assert_eq!(p.is_torsion_free(), d.is_torsion_free(), "{bytes:02x?}");
+                // The same point with `Z != 1`.
+                let p = p
+                    .double()
+                    .add_projective_niels(&p.neg().to_projective_niels());
+                assert_eq!(p.is_torsion_free(), d.is_torsion_free(), "{bytes:02x?}");
             }
         }
     }
