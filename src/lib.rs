@@ -114,11 +114,11 @@ extern crate alloc;
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
-/// Whether an x86-64 CPU feature is available: detected at runtime with the
+/// Whether an x86 CPU feature is available: detected at runtime with the
 /// `std` feature, and taken from the compile-time target features (for
 /// example `-C target-feature=+avx2`) without it. A `true` result therefore
 /// always means the running CPU supports the feature.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 macro_rules! has_x86_feature {
     ($feature:tt) => {{
         #[cfg(feature = "std")]
@@ -187,11 +187,13 @@ mod neon;
 mod poly1305;
 mod salsa20;
 mod scalarmult_curve25519;
-mod sha2_impl;
+mod sha2;
 mod siphash24;
 mod stream;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod wasm32;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod x86;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 

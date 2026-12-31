@@ -6,23 +6,7 @@
 //! module instantiates them once through [`sha2_hasher!`]; everything is
 //! monomorphized per invocation and there is no runtime dispatch.
 
-// Match the target dependency in Cargo.toml. AArch64 checks its own hardware
-// kernels before calling the portable compression functions.
-#[cfg(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "loongarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
-pub(crate) use sha2::block_api as compression;
-#[cfg(not(any(
-    target_arch = "x86",
-    target_arch = "x86_64",
-    target_arch = "loongarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-)))]
-#[path = "sha2_soft.rs"]
-pub(crate) mod compression;
+pub(crate) mod sha2_soft;
 
 /// Defines a SHA-2 hasher type and its `impl`s.
 ///

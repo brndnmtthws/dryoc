@@ -103,7 +103,7 @@ dryoc = { version = "2", default-features = false }
 
 Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
 
-Without `std`, `dryoc` selects its hardware kernels at compile time, so enable the extensions your CPUs support. On 64-bit Arm Linux, for example, `RUSTFLAGS=-Ctarget-feature=+sha2,+sha3` turns on hardware SHA-2 and the faster ML-KEM and X-Wing hashing.
+Without `std`, `dryoc` selects its hardware kernels at compile time, so enable the extensions your CPUs support. On 64-bit Arm Linux, for example, `RUSTFLAGS=-Ctarget-feature=+sha2,+sha3` turns on hardware SHA-2 and the faster ML-KEM and X-Wing hashing. On x86-64, `+avx2,+bmi1,+bmi2,+sha` covers most of the kernels, including hardware SHA-256.
 
 ---
 

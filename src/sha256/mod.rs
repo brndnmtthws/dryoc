@@ -16,11 +16,13 @@
 //! let digest: Digest = hasher.finalize();
 //! ```
 use crate::constants::CRYPTO_HASH_SHA256_BYTES;
-use crate::sha2_impl::sha2_hasher;
+use crate::sha2::sha2_hasher;
 use crate::types::*;
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod sha256_aarch64;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+mod sha256_x86;
 
 /// Type alias for SHA256 digest, provided for convenience.
 pub type Digest = StackByteArray<CRYPTO_HASH_SHA256_BYTES>;
@@ -44,7 +46,12 @@ fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK_BYTES]]) {
         sha256_aarch64::compress(sha2, state, blocks);
         return;
     }
-    crate::sha2_impl::compression::compress256(state, blocks);
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if let Some(sha) = crate::x86::Sha::new() {
+        sha256_x86::compress(sha, state, blocks);
+        return;
+    }
+    crate::sha2::sha2_soft::compress256(state, blocks);
 }
 
 sha2_hasher! {
@@ -149,13 +156,26 @@ mod tests {
 
     /// The hardware loop agrees with the portable compression for every block
     /// count around its loop boundaries, including the empty run.
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    #[cfg(any(
+        all(target_arch = "aarch64", target_endian = "little"),
+        target_arch = "x86",
+        target_arch = "x86_64"
+    ))]
     #[test]
     fn test_hw_compress_matches_portable() {
-        let Some(sha2) = crate::aarch64::Sha2::new() else {
+        #[cfg(target_arch = "aarch64")]
+        use sha256_aarch64::compress;
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        use sha256_x86::compress;
+
+        #[cfg(target_arch = "aarch64")]
+        let token = crate::aarch64::Sha2::new();
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        let token = crate::x86::Sha::new();
+        let Some(token) = token else {
             return;
         };
-        let blocks: Vec<[u8; 64]> = (0..40u32)
+        let blocks: Vec<[u8; 64]> = (0..if cfg!(miri) { 5 } else { 40u32 })
             .map(|b| {
                 core::array::from_fn(|i| (b * 64 + i as u32).wrapping_mul(2654435761) as u8 >> 1)
             })
@@ -164,7 +184,7 @@ mod tests {
             let mut expected = IV;
             let mut actual = IV;
             sha2::block_api::compress256(&mut expected, &blocks[..n]);
-            sha256_aarch64::compress(sha2, &mut actual, &blocks[..n]);
+            compress(token, &mut actual, &blocks[..n]);
             assert_eq!(actual, expected, "{n} blocks");
         }
     }

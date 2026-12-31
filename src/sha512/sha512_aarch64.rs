@@ -12,7 +12,7 @@
 //! scheduling of the intrinsic form on Neoverse V-class cores.
 
 use crate::aarch64::Sha3;
-use crate::sha2_impl::compression::K64;
+use crate::sha2::sha2_soft::K64;
 
 /// Two rounds: `$t` receives the new fourth state word, `$nb` the new
 /// second word; `$w` is the scheduled message word for these rounds, `$k`

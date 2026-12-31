@@ -1,5 +1,9 @@
 //! Portable SHA-256 and SHA-512 compression (FIPS 180-4, §§6.2 and 6.4).
-//! The AArch64 hardware kernels use the same round constants.
+//! The hardware kernels use the same round constants.
+//!
+//! WebAssembly and LoongArch64 have no kernels of their own: vectorizing the
+//! message schedule with `simd128` gained nothing in V8, and a hand-written
+//! LoongArch64 loop runs more instructions per block than this code does.
 
 /// Fractional parts of the cube roots of the first 80 primes (§4.2.3).
 pub(crate) const K64: [u64; 80] = [
@@ -117,6 +121,7 @@ macro_rules! unroll16 {
 macro_rules! compression {
     (
         $name:ident,
+        $inline_name:ident,
         $word:ty,
         $k:ident,
         $wipe:ident,
@@ -125,7 +130,17 @@ macro_rules! compression {
         $small0:expr,
         $small1:expr
     ) => {
+        /// Compresses `blocks` into `state`.
         pub(crate) fn $name(state: &mut [$word; 8], blocks: &[[u8; 16 * size_of::<$word>()]]) {
+            $inline_name(state, blocks);
+        }
+
+        /// The body, for callers that enable target features.
+        #[inline(always)]
+        pub(crate) fn $inline_name(
+            state: &mut [$word; 8],
+            blocks: &[[u8; 16 * size_of::<$word>()]],
+        ) {
             if blocks.is_empty() {
                 return;
             }
@@ -179,6 +194,7 @@ macro_rules! compression {
 
 compression!(
     compress256,
+    compress256_inline,
     u32,
     K32,
     zeroize_u32s,
@@ -189,6 +205,7 @@ compression!(
 );
 compression!(
     compress512,
+    compress512_inline,
     u64,
     K64,
     zeroize_u64s,

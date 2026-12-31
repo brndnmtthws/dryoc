@@ -1,10 +1,11 @@
 //! AArch64 Keccak-p[1600] on the SHA3 extension (`EOR3`, `RAX1`, `XAR`,
 //! `BCAX`), two states per call. A single state goes through
 //! [`permute1`](super::permute1), which picks this kernel with its second
-//! half idle on Apple CPUs and the scalar permutation in `keccak_soft.rs`
-//! elsewhere. With 24 rounds, [`Kernel::permute_selected`] runs three states
-//! per call through `keccak3_aarch64.rs` (this kernel's round beside a scalar
-//! state on the integer registers).
+//! half idle on Apple CPUs and the scalar permutation in
+//! `keccak_scalar_aarch64.rs` elsewhere. With 24 rounds,
+//! [`Kernel::permute_selected`] runs three states per call through
+//! `keccak3_aarch64.rs` (this kernel's round beside a scalar state on the
+//! integer registers).
 //!
 //! Vector `i` holds lane `i` (`x + 5 * y`) of both states, one state per
 //! 64-bit half. The round is the `keccak` crate's AArch64 backend's (after
@@ -54,7 +55,7 @@ impl Kernel {
 
     /// Keccak-p[1600, `ROUNDS`] on one state, in place, then XORs the whole
     /// little-endian words of `block` into the first lanes, like
-    /// `keccak_soft::permute_xor`.
+    /// `keccak_scalar_aarch64::permute_xor`.
     #[cfg(any(target_vendor = "apple", test))]
     #[inline]
     pub(super) fn permute1_xor<const ROUNDS: usize>(self, state: &mut [u64; 25], block: &[u8]) {

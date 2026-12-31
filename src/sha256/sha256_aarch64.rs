@@ -8,7 +8,7 @@
 //! dependency chain that runs ~15% slower on Neoverse V-class cores.
 
 use crate::aarch64::Sha2;
-use crate::sha2_impl::compression::K32;
+use crate::sha2::sha2_soft::K32;
 
 /// Compresses `blocks` into `state` using the `sha2` instructions.
 #[target_feature(enable = "sha2")]
