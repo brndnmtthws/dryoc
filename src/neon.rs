@@ -1,7 +1,7 @@
-//! NEON helpers shared by the AArch64 stream-cipher kernels (`chacha20`,
-//! `salsa20`): 16-byte loads and stores, word-vector construction, the
-//! per-lane counter input, the lane-set transpose and the keystream XOR into
-//! a [`Dest`].
+//! NEON helpers of the AArch64 stream-cipher kernels (`chacha20`,
+//! `salsa20`): 16-byte loads, which ML-DSA's matrix sampler also uses, and
+//! stores, word-vector construction, the per-lane counter input, the lane-set
+//! transpose and the keystream XOR into a [`Dest`].
 
 use core::arch::aarch64::{
     uint8x16_t, uint32x4_t, vcombine_u64, vcreate_u64, vgetq_lane_u64, vreinterpretq_u8_u64,

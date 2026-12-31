@@ -59,13 +59,13 @@ pub(super) fn add(x: i32, y: i32) -> i32 {
 }
 
 #[inline(always)]
-pub(super) fn sub(x: i32, y: i32) -> i32 {
+fn sub(x: i32, y: i32) -> i32 {
     nonnegative(x - y)
 }
 
 /// Center a canonical coefficient in [-(q-1)/2, (q-1)/2].
 #[inline(always)]
-pub(super) fn centered(x: i32) -> i32 {
+fn centered(x: i32) -> i32 {
     x - ((((Q - 1) / 2 - x) >> 31) & Q)
 }
 
@@ -76,12 +76,12 @@ fn reduce_product(product: i64) -> i32 {
 }
 
 #[inline(always)]
-pub(super) fn mul(x: i32, y: i32) -> i32 {
+fn mul(x: i32, y: i32) -> i32 {
     reduce_product(i64::from(x) * i64::from(y))
 }
 
 #[inline(always)]
-pub(super) fn forward_stage(poly: &mut Poly, len: usize) {
+fn forward_stage(poly: &mut Poly, len: usize) {
     let groups = N / (2 * len);
     let roots = &ZETAS[groups..2 * groups];
     for (group, &root) in poly.0.chunks_exact_mut(2 * len).zip(roots) {
@@ -95,7 +95,7 @@ pub(super) fn forward_stage(poly: &mut Poly, len: usize) {
 }
 
 #[inline(always)]
-pub(super) fn inverse_stage(poly: &mut Poly, len: usize) {
+fn inverse_stage(poly: &mut Poly, len: usize) {
     let groups = N / (2 * len);
     let roots = &ZETAS[groups..2 * groups];
     for (group, &root) in poly.0.chunks_exact_mut(2 * len).zip(roots.iter().rev()) {
