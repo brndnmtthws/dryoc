@@ -15,6 +15,8 @@ use zeroize::Zeroize;
 
 use crate::classic::crypto_core::hsalsa20_words;
 use crate::stream::{BufferToBuffer, InPlace, Sink};
+#[cfg(target_arch = "x86_64")]
+use crate::utils::load_key_words;
 use crate::utils::{SIGMA, load_u32_le, zeroize_bytes};
 
 mod salsa20_soft;
@@ -183,17 +185,7 @@ impl XSalsa20 {
         if let Some(token) = detect_hsalsa20() {
             let mut bytes = [0u8; 32];
             hsalsa20_avx512vl(token, SIGMA, key, nonce, &mut bytes);
-            let words = bytes.as_chunks::<4>().0;
-            let words = [
-                u32::from_le_bytes(words[0]),
-                u32::from_le_bytes(words[1]),
-                u32::from_le_bytes(words[2]),
-                u32::from_le_bytes(words[3]),
-                u32::from_le_bytes(words[4]),
-                u32::from_le_bytes(words[5]),
-                u32::from_le_bytes(words[6]),
-                u32::from_le_bytes(words[7]),
-            ];
+            let words = load_key_words(&bytes);
             zeroize_bytes(&mut bytes);
             return words;
         }

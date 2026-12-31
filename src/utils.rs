@@ -100,6 +100,26 @@ pub(crate) fn load_u32_le(bytes: &[u8]) -> u32 {
         | ((bytes[3] as u32) << 24)
 }
 
+/// `bytes` as eight little-endian words. Spelled out and inlined so that the
+/// stream ciphers' constructors build the keyed state in place: a separate
+/// state array (filled through a `zip` and `copy_from_slice`) was a stack
+/// copy of the key words, copied again into the result at opt-level `z` and
+/// `s` and never wiped.
+#[inline(always)]
+pub(crate) fn load_key_words(bytes: &[u8; 32]) -> [u32; 8] {
+    let words = bytes.as_chunks::<4>().0;
+    [
+        u32::from_le_bytes(words[0]),
+        u32::from_le_bytes(words[1]),
+        u32::from_le_bytes(words[2]),
+        u32::from_le_bytes(words[3]),
+        u32::from_le_bytes(words[4]),
+        u32::from_le_bytes(words[5]),
+        u32::from_le_bytes(words[6]),
+        u32::from_le_bytes(words[7]),
+    ]
+}
+
 /// Full 64x64-bit product from four 32x32-bit products. On wasm32 a plain
 /// `u128` multiply calls `__multi3`, which writes its result to linear
 /// memory. Keep the intermediate products in WebAssembly locals instead.

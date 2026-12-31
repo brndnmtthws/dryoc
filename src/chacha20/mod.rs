@@ -12,7 +12,7 @@
 //! integer pipes the vector rounds leave idle.
 
 use crate::stream::{BufferToBuffer, InPlace, Sink};
-use crate::utils::{SIGMA, load_u32_le, zeroize_bytes};
+use crate::utils::{SIGMA, load_key_words, load_u32_le, zeroize_bytes};
 
 mod chacha20_soft;
 
@@ -222,11 +222,11 @@ trait Kernel: Copy + core::fmt::Debug {
 /// discarded, matching libsodium's `_xor_ic` functions when chained. All
 /// callers work in whole blocks, so no partial-block continuity is kept.
 ///
-/// The driver helpers (`apply_head`, `apply_using`, `kernel`, the scalar
-/// block, the slice and `zip` helpers) may be out of line at opt-level `z`
-/// and `s`, which adds no copy: they only get `&` or `&mut` to `state`,
-/// which is wiped on drop, the caller's buffers, and keystream scratch
-/// (`partial`, `staged`, `block`) that is wiped once per call.
+/// The driver helpers (`apply_head`, `apply_using`, the scalar block, the
+/// slice and `zip` helpers) may be out of line at opt-level `z` and `s`,
+/// which adds no copy: they only get `&` or `&mut` to `state`, which is wiped
+/// on drop, the caller's buffers, and keystream scratch (`partial`, `staged`,
+/// `block`) that is wiped once per call.
 pub(crate) struct ChaCha20 {
     /// ChaCha20 input words; words 12 and 13 hold the current 64-bit block
     /// counter (low word first) in both layouts. In the IETF layout word 13
@@ -250,74 +250,49 @@ impl ChaCha20 {
     /// RFC 8439 / libsodium `_ietf` layout: word 12 is the block counter and
     /// words 13..16 hold the 96-bit nonce.
     pub(crate) fn ietf(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> Self {
-        let [k0, k1, k2, k3, k4, k5, k6, k7] = Self::key_words(key);
-        Self {
-            state: [
-                SIGMA[0],
-                SIGMA[1],
-                SIGMA[2],
-                SIGMA[3],
-                k0,
-                k1,
-                k2,
-                k3,
-                k4,
-                k5,
-                k6,
-                k7,
+        Self::new(
+            key,
+            [
                 counter,
                 load_u32_le(&nonce[0..4]),
                 load_u32_le(&nonce[4..8]),
                 load_u32_le(&nonce[8..12]),
             ],
-        }
+        )
     }
 
     /// Original 64-bit counter layout (libsodium `crypto_stream_chacha20` and
     /// the XChaCha20 inner cipher): words 12 and 13 hold the block counter
     /// and words 14..16 the 64-bit nonce.
     pub(crate) fn legacy(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self {
-        let [k0, k1, k2, k3, k4, k5, k6, k7] = Self::key_words(key);
-        Self {
-            state: [
-                SIGMA[0],
-                SIGMA[1],
-                SIGMA[2],
-                SIGMA[3],
-                k0,
-                k1,
-                k2,
-                k3,
-                k4,
-                k5,
-                k6,
-                k7,
+        Self::new(
+            key,
+            [
                 counter as u32,
                 (counter >> 32) as u32,
                 load_u32_le(&nonce[0..4]),
                 load_u32_le(&nonce[4..8]),
             ],
-        }
+        )
     }
 
-    /// The key as eight little-endian words. Spelled out and inlined so the
-    /// constructors build the state in place: a separate keyed state array
-    /// (filled through a `zip` and `copy_from_slice`) was a stack copy of the
-    /// key words, copied again into the result at opt-level `z` and `s` and
-    /// never wiped.
+    /// The state with the counter and nonce words `x12..x16`. Inlined for the
+    /// same reason as [`load_key_words`], and given those words as values:
+    /// `load_u32_le` is out of line at opt-level `z`, and called with the key
+    /// already loaded it had the key words spilled around it.
     #[inline(always)]
-    fn key_words(key: &[u8; 32]) -> [u32; 8] {
-        let k = key.as_chunks::<4>().0;
-        [
-            u32::from_le_bytes(k[0]),
-            u32::from_le_bytes(k[1]),
-            u32::from_le_bytes(k[2]),
-            u32::from_le_bytes(k[3]),
-            u32::from_le_bytes(k[4]),
-            u32::from_le_bytes(k[5]),
-            u32::from_le_bytes(k[6]),
-            u32::from_le_bytes(k[7]),
-        ]
+    fn new(key: &[u8; 32], [x12, x13, x14, x15]: [u32; 4]) -> Self {
+        let [c0, c1, c2, c3] = SIGMA;
+        let [k0, k1, k2, k3, k4, k5, k6, k7] = load_key_words(key);
+        Self {
+            #[rustfmt::skip]
+            state: [
+                c0, c1, c2, c3,
+                k0, k1, k2, k3,
+                k4, k5, k6, k7,
+                x12, x13, x14, x15,
+            ],
+        }
     }
 
     /// XORs the keystream from the current block into `data`.
@@ -441,20 +416,13 @@ impl ChaCha20 {
         chacha20_soft::hchacha20(constants, key, input, output);
     }
 
-    /// Vector kernel for this run: the best one the CPU supports.
-    #[cfg(dryoc_stream_kernel)]
-    #[inline]
-    fn kernel() -> Option<vector::Kernel> {
-        vector::detect()
-    }
-
     /// How many of the next `blocks` blocks of keystream to produce together
     /// when only the first ones are needed at once, as the MAC key is before a
     /// message is decrypted: those that a vector run adds to them for less
     /// than they cost later. Zero if there are none.
     pub(crate) fn prefix_blocks(blocks: usize) -> usize {
         #[cfg(dryoc_stream_kernel)]
-        if let Some(kernel) = Self::kernel() {
+        if let Some(kernel) = vector::detect() {
             let max = Self::PREFIX_BLOCKS
                 .min(vector::SMALL_BLOCKS)
                 .min(kernel.blocks());
@@ -475,7 +443,7 @@ impl ChaCha20 {
     #[inline]
     pub(crate) fn write_prefix(&mut self, prefix: &mut [[u8; 64]]) {
         #[cfg(dryoc_stream_kernel)]
-        if let Some(kernel) = Self::kernel()
+        if let Some(kernel) = vector::detect()
             && (kernel.small_min_blocks()..=vector::SMALL_BLOCKS.min(kernel.blocks()))
                 .contains(&prefix.len())
         {
@@ -540,9 +508,7 @@ impl ChaCha20 {
 
     fn apply_with_head<S: Sink>(&mut self, head: &mut [u8; 64], sink: S) {
         #[cfg(dryoc_stream_kernel)]
-        {
-            self.apply_with_head_using(Self::kernel(), head, sink);
-        }
+        self.apply_with_head_using(vector::detect(), head, sink);
         #[cfg(not(dryoc_stream_kernel))]
         {
             self.apply_head(head);
@@ -676,7 +642,7 @@ impl ChaCha20 {
 
     fn apply<S: Sink>(&mut self, sink: S) {
         #[cfg(dryoc_stream_kernel)]
-        self.apply_using(Self::kernel(), sink);
+        self.apply_using(vector::detect(), sink);
         #[cfg(not(dryoc_stream_kernel))]
         self.apply_scalar(sink);
     }
@@ -1314,7 +1280,7 @@ mod tests {
         /// without a head block, in place and buffer to buffer.
         #[test]
         fn test_default_dispatch_uses_detected_kernel() {
-            let kernel = ChaCha20::kernel();
+            let kernel = vector::detect();
             #[cfg(target_arch = "aarch64")]
             assert!(kernel.is_some(), "NEON path must run on this machine");
             let key = [0x99u8; 32];
