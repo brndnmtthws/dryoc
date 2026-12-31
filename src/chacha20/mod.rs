@@ -1309,104 +1309,6 @@ mod tests {
             lens
         }
 
-        /// The driver must XOR exactly the scalar keystream for blocks
-        /// `counter..` and advance the counter by `ceil(len / 64)` whichever
-        /// kernel it runs (or none), in place and buffer to buffer.
-        #[test]
-        fn test_driver_matches_scalar_keystream_for_every_kernel() {
-            let key = [0x33u8; 32];
-            let nonce = [0x44u8; 8];
-            let lens = threshold_lens();
-            for kernel in drivers() {
-                for &len in &lens {
-                    let plaintext = pattern(len);
-                    let cipher = ChaCha20::legacy(&key, &nonce, 5);
-                    let mut expected = plaintext.clone();
-                    scalar_xor(&cipher.state, cipher.counter(), &mut expected);
-                    let expected_counter = 5 + len.div_ceil(64) as u64;
-
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 5);
-                    let mut actual = plaintext.clone();
-                    cipher.apply_using(kernel, InPlace(&mut actual));
-                    assert_eq!(actual, expected, "{kernel:?} in place, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 5);
-                    let mut actual = vec![0u8; len];
-                    cipher.apply_using(
-                        kernel,
-                        BufferToBuffer {
-                            input: &plaintext,
-                            output: &mut actual,
-                        },
-                    );
-                    assert_eq!(actual, expected, "{kernel:?} b2b, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-                }
-            }
-        }
-
-        /// The head-block driver must equal the scalar keystream for block
-        /// `counter` (the head) followed by the data, for every kernel and
-        /// every data length around the fused-run and kernel thresholds
-        /// (including no data at all).
-        #[test]
-        fn test_head_driver_matches_scalar_keystream_for_every_kernel() {
-            let key = [0x77u8; 32];
-            let nonce = [0x88u8; 8];
-            let lens = threshold_lens();
-            for kernel in drivers() {
-                for &len in &lens {
-                    let plaintext = pattern(len);
-                    let cipher = ChaCha20::legacy(&key, &nonce, 3);
-                    let mut expected_head = [0u8; 64];
-                    chacha20_soft::block(&cipher.state, 3, &mut expected_head);
-                    let mut expected = plaintext.clone();
-                    scalar_xor(&cipher.state, 4, &mut expected);
-                    let expected_counter = 4 + len.div_ceil(64) as u64;
-
-                    let mut head = [0u8; 64];
-                    let mut in_place = plaintext.clone();
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 3);
-                    cipher.apply_with_head_using(kernel, &mut head, InPlace(&mut in_place));
-                    assert_eq!(head, expected_head, "{kernel:?} in place head, len {len}");
-                    assert_eq!(in_place, expected, "{kernel:?} in place, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-
-                    let mut head = [0u8; 64];
-                    let mut b2b = vec![0u8; len];
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 3);
-                    cipher.apply_with_head_using(
-                        kernel,
-                        &mut head,
-                        BufferToBuffer {
-                            input: &plaintext,
-                            output: &mut b2b,
-                        },
-                    );
-                    assert_eq!(head, expected_head, "{kernel:?} b2b head, len {len}");
-                    assert_eq!(b2b, expected, "{kernel:?} b2b, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-                }
-            }
-        }
-
         /// The public entry points pick a kernel on this machine and equal
         /// the driver forced to that kernel, output and counter, with and
         /// without a head block, in place and buffer to buffer.
@@ -1512,7 +1414,7 @@ mod tests {
         /// shot in place and buffer to buffer, split at block boundaries so
         /// the wrap falls in either call, and with a head block at `start`
         /// followed by the data from `start + 1`.
-        fn check_driver_across_wrap(
+        fn check_driver_from(
             kernel: Option<vector::Kernel>,
             layout: Layout,
             start: u64,
@@ -1587,6 +1489,20 @@ mod tests {
             assert_eq!(cipher.counter(), head_end, "{ctx}, b2b head counter");
         }
 
+        /// Every kernel (and the scalar path) from counters far from any wrap,
+        /// over the lengths around every kernel threshold.
+        #[test]
+        fn test_driver_matches_scalar_keystream_for_every_kernel() {
+            let lens = threshold_lens();
+            for kernel in drivers() {
+                for start in [3, 5] {
+                    for &len in &lens {
+                        check_driver_from(kernel, Layout::Legacy, start, len);
+                    }
+                }
+            }
+        }
+
         /// Every kernel (and the scalar path) on both layouts, from every
         /// start in [`wrap_starts`], over the lengths around the kernel
         /// thresholds up to two chunks and a block.
@@ -1619,7 +1535,7 @@ mod tests {
                 for start in wrap_starts(blocks) {
                     for layout in [Layout::Legacy, Layout::Ietf] {
                         for &len in &lens {
-                            check_driver_across_wrap(kernel, layout, start, len);
+                            check_driver_from(kernel, layout, start, len);
                         }
                     }
                 }
@@ -1639,7 +1555,7 @@ mod tests {
                         for len in (1..=kernel.chunk() + 64)
                             .filter(|len| !cfg!(miri) || matches!(len % 64, 0 | 1 | 63))
                         {
-                            check_driver_across_wrap(Some(kernel), layout, start, len);
+                            check_driver_from(Some(kernel), layout, start, len);
                         }
                     }
                 }

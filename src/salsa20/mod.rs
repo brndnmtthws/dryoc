@@ -808,8 +808,10 @@ mod tests {
                 127,
                 128,
                 129,
+                64 * 15 + 32,
                 1024,
                 1024 + 32,
+                64 * 17,
                 4096 + 200,
             ];
             if let Some(kernel) = kernel {
@@ -835,173 +837,6 @@ mod tests {
             lens.sort_unstable();
             lens.dedup();
             lens
-        }
-
-        /// The driver with `kernel` (or scalar blocks only) against the
-        /// scalar keystream: one shot, and split so that a partial block is
-        /// left buffered by one call and continued by the next, in place and
-        /// buffer to buffer, checking the block counter and buffer position
-        /// afterwards.
-        fn check_driver<K: Kernel>(kernel: Option<K>) {
-            let key = [0x33u8; 32];
-            let nonce = [0x44u8; 24];
-            for len in threshold_lens(kernel) {
-                let total = len + 7;
-                let plaintext: Vec<u8> = (0..total as u32).map(|i| (i * 13 % 253) as u8).collect();
-                let reference = XSalsa20::new(&key, &nonce);
-                let mut expected = plaintext.clone();
-                for (byte, ks) in expected
-                    .iter_mut()
-                    .zip(scalar_keystream(&reference.state, total))
-                {
-                    *byte ^= ks;
-                }
-                let cuts = [
-                    vec![0, total],
-                    vec![0, 32, len, total],
-                    vec![0, 1, 63, total],
-                ]
-                .map(|mut cuts| {
-                    cuts.iter_mut().for_each(|cut| *cut = (*cut).min(total));
-                    cuts.sort_unstable();
-                    cuts.dedup();
-                    cuts
-                });
-                for cuts in &cuts {
-                    let mut cipher = XSalsa20::new(&key, &nonce);
-                    let mut in_place = plaintext.clone();
-                    for window in cuts.windows(2) {
-                        cipher.apply_using(kernel, InPlace(&mut in_place[window[0]..window[1]]));
-                    }
-                    assert_eq!(
-                        in_place, expected,
-                        "{kernel:?} in place, len {len}, cuts {cuts:?}"
-                    );
-                    assert_eq!(
-                        cipher.counter,
-                        total.div_ceil(64) as u64,
-                        "{kernel:?} counter, len {len}"
-                    );
-                    assert_eq!(
-                        cipher.pos,
-                        if total % 64 == 0 { 64 } else { total % 64 },
-                        "{kernel:?} pos, len {len}"
-                    );
-
-                    let mut cipher = XSalsa20::new(&key, &nonce);
-                    let mut b2b = vec![0u8; total];
-                    for window in cuts.windows(2) {
-                        cipher.apply_using(
-                            kernel,
-                            BufferToBuffer {
-                                input: &plaintext[window[0]..window[1]],
-                                output: &mut b2b[window[0]..window[1]],
-                            },
-                        );
-                    }
-                    assert_eq!(b2b, expected, "{kernel:?} b2b, len {len}, cuts {cuts:?}");
-                    assert_eq!(
-                        cipher.counter,
-                        total.div_ceil(64) as u64,
-                        "{kernel:?} counter, len {len}"
-                    );
-                }
-            }
-        }
-
-        #[test]
-        fn test_driver_matches_scalar_keystream_for_every_kernel() {
-            check_driver(None::<vector::Kernel>);
-            for_each_kernel!(|kernel| {
-                check_driver(Some(kernel));
-            });
-        }
-
-        /// The head-block driver with `kernel` (or scalar blocks only) must
-        /// produce the scalar keystream of block 0 as the head and XOR the
-        /// keystream from block 1 on into the data, leave the counter and
-        /// buffer position where the plain driver would, and continue
-        /// correctly through a following call, for lengths around every
-        /// kernel threshold (including no data at all), in place and buffer
-        /// to buffer.
-        fn check_head_driver<K: Kernel>(kernel: Option<K>) {
-            let key = [0x55u8; 32];
-            let nonce = [0x66u8; 24];
-            let mut lens = threshold_lens(kernel);
-            lens.extend([
-                0,
-                1,
-                31,
-                32,
-                33,
-                63,
-                64,
-                65,
-                64 * 15 + 32,
-                64 * 16,
-                64 * 16 + 32,
-                64 * 17,
-            ]);
-            lens.sort_unstable();
-            lens.dedup();
-            for len in lens {
-                let tail = 45;
-                let plaintext: Vec<u8> = (0..(len + tail) as u32)
-                    .map(|i| (i * 11 % 251) as u8)
-                    .collect();
-                let reference = XSalsa20::new(&key, &nonce);
-                let keystream = scalar_keystream(&reference.state, 64 + len + tail);
-                let expected_head: [u8; 64] = keystream[..64].try_into().unwrap();
-                let mut expected = plaintext.clone();
-                for (byte, ks) in expected.iter_mut().zip(&keystream[64..]) {
-                    *byte ^= ks;
-                }
-
-                let mut cipher = XSalsa20::new(&key, &nonce);
-                let mut head = [0u8; 64];
-                let mut in_place = plaintext.clone();
-                cipher.apply_with_head_using(kernel, &mut head, InPlace(&mut in_place[..len]));
-                assert_eq!(head, expected_head, "{kernel:?} in place head, len {len}");
-                assert_eq!(
-                    (cipher.counter, cipher.pos),
-                    (
-                        (64 + len).div_ceil(64) as u64,
-                        if len % 64 == 0 { 64 } else { len % 64 }
-                    ),
-                    "{kernel:?} in place state, len {len}"
-                );
-                cipher.apply_using(kernel, InPlace(&mut in_place[len..]));
-                assert_eq!(in_place, expected, "{kernel:?} in place, len {len}");
-
-                let mut cipher = XSalsa20::new(&key, &nonce);
-                let mut head = [0u8; 64];
-                let mut b2b = vec![0u8; len + tail];
-                cipher.apply_with_head_using(
-                    kernel,
-                    &mut head,
-                    BufferToBuffer {
-                        input: &plaintext[..len],
-                        output: &mut b2b[..len],
-                    },
-                );
-                assert_eq!(head, expected_head, "{kernel:?} b2b head, len {len}");
-                cipher.apply_using(
-                    kernel,
-                    BufferToBuffer {
-                        input: &plaintext[len..],
-                        output: &mut b2b[len..],
-                    },
-                );
-                assert_eq!(b2b, expected, "{kernel:?} b2b, len {len}");
-            }
-        }
-
-        #[test]
-        fn test_head_driver_matches_scalar_keystream_for_every_kernel() {
-            check_head_driver(None::<vector::Kernel>);
-            for_each_kernel!(|kernel| {
-                check_head_driver(Some(kernel));
-            });
         }
 
         /// The public entry points pick a kernel on this machine and equal
@@ -1072,10 +907,10 @@ mod tests {
 
         /// The driver with `kernel` (or scalar blocks only) from block `start`
         /// against the scalar keystream of blocks `start..`: one shot, and
-        /// split so a partial block is buffered by one call and continued
-        /// across the wrap by the next, in place and buffer to buffer,
-        /// checking the counter and buffer position afterwards.
-        fn check_driver_across_wrap<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
+        /// split so a partial block is buffered by one call and continued by
+        /// the next, in place and buffer to buffer, checking the counter and
+        /// buffer position afterwards.
+        fn check_driver_from<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
             let key = [0x5au8; 32];
             let nonce = [0x66u8; 24];
             let total = len + 7;
@@ -1139,9 +974,9 @@ mod tests {
 
         /// The head-block driver with `kernel` (or scalar blocks only) from
         /// block `start`: the head is block `start`, the data follows from
-        /// `start + 1` across the wrap, and a following call continues from
-        /// the buffered position, in place and buffer to buffer.
-        fn check_head_driver_across_wrap<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
+        /// `start + 1`, and a following call continues from the buffered
+        /// position, in place and buffer to buffer.
+        fn check_head_driver_from<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
             let key = [0x5au8; 32];
             let nonce = [0x66u8; 24];
             let tail = 45;
@@ -1198,6 +1033,23 @@ mod tests {
             assert_eq!(b2b, expected, "{ctx}, b2b");
         }
 
+        /// Every kernel (and the scalar path) from the first block, with and
+        /// without a head block, over the lengths around the kernel
+        /// thresholds.
+        #[test]
+        fn test_driver_matches_scalar_keystream_for_every_kernel() {
+            fn run<K: Kernel>(kernel: Option<K>) {
+                for len in threshold_lens(kernel) {
+                    check_driver_from(kernel, 0, len);
+                    check_head_driver_from(kernel, 0, len);
+                }
+            }
+            run(None::<vector::Kernel>);
+            for_each_kernel!(|kernel| {
+                run(Some(kernel));
+            });
+        }
+
         /// Every kernel (and the scalar path) from every start in
         /// [`wrap_starts`], with and without a head block, over the lengths
         /// around the kernel thresholds up to two chunks and a block.
@@ -1211,10 +1063,10 @@ mod tests {
                     .filter(|&len| len <= 2 * chunk + 65)
                 {
                     for start in wrap_starts(blocks, (len + 7).div_ceil(64) as u64) {
-                        check_driver_across_wrap(kernel, start, len);
+                        check_driver_from(kernel, start, len);
                     }
                     for start in wrap_starts(blocks, (64 + len + 45).div_ceil(64) as u64) {
-                        check_head_driver_across_wrap(kernel, start, len);
+                        check_head_driver_from(kernel, start, len);
                     }
                 }
             }
@@ -1240,13 +1092,13 @@ mod tests {
                         u64::from(u32::MAX) - 1,
                         u64::MAX - (len + 7).div_ceil(64) as u64,
                     ] {
-                        check_driver_across_wrap(Some(kernel), start, len);
+                        check_driver_from(Some(kernel), start, len);
                     }
                     for start in [
                         u64::from(u32::MAX) - 1,
                         u64::MAX - (64 + len + 45).div_ceil(64) as u64,
                     ] {
-                        check_head_driver_across_wrap(Some(kernel), start, len);
+                        check_head_driver_from(Some(kernel), start, len);
                     }
                 }
             }
