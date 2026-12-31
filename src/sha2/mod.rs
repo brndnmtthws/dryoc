@@ -6,7 +6,39 @@
 //! module instantiates them once through [`sha2_hasher!`]; everything is
 //! monomorphized per invocation and there is no runtime dispatch.
 
+use crate::utils::{load_padded_u128, store_u128};
+
 pub(crate) mod sha2_soft;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod sha2_x86_64;
+
+/// Fills `chunks` with the end of a message: `rest`, a one bit, zeros, and
+/// `bits`, the message's length, big-endian in the last bytes. (SHA-256's
+/// length field is half as wide as SHA-512's, but its lengths fit it.)
+///
+/// Every chunk is written once, by one store of its own. The kernels load whole
+/// chunks, and a load waits for the store buffer to drain if its bytes come
+/// from two stores, or, on AMD CPUs, from the overlapping or unaligned wide
+/// stores of `memcpy` and `memset`. Fewer stores also let more short messages
+/// overlap in the CPU.
+#[inline(always)]
+pub(crate) fn pad<const N: usize>(chunks: &mut [[u8; 16]; N], rest: &[u8], bits: u128) {
+    let (whole, partial) = rest.as_chunks::<16>();
+    let partial = load_padded_u128(partial, 0x80);
+    let bits = bits.swap_bytes();
+    for (chunk, whole) in chunks.iter_mut().zip(whole) {
+        store_u128(chunk, u128::from_le_bytes(*whole));
+    }
+    if whole.len() == N - 1 {
+        store_u128(&mut chunks[N - 1], partial | bits);
+        return;
+    }
+    store_u128(&mut chunks[whole.len()], partial);
+    for chunk in &mut chunks[whole.len() + 1..N - 1] {
+        store_u128(chunk, 0);
+    }
+    store_u128(&mut chunks[N - 1], bits);
+}
 
 /// Defines a SHA-2 hasher type and its `impl`s.
 ///
@@ -15,13 +47,13 @@ pub(crate) mod sha2_soft;
 /// - `$word` / `$word_bytes`: the state word type and its width in bytes; the
 ///   digest is the state in big-endian words.
 /// - `$len` / `$length_bytes`: the message length counter type and its width in
-///   bytes, which is also the width of the big-endian bit-length field in the
-///   final block.
+///   bytes, which is also the width of the bit-length field in the final block.
 /// - `$block_bytes`: the block size in bytes.
 /// - `$digest_bytes`: the digest size constant.
 /// - `$iv`: the initial state, `[$word; 8]`.
 /// - `$compress`: `fn(&mut [$word; 8], &[[u8; $block_bytes]])`, compressing
 ///   whole blocks into the state.
+/// - `$wipe_words`: the function of `crate::utils` that zeroizes `$word`s.
 macro_rules! sha2_hasher {
     (
         $(#[$meta:meta])*
@@ -35,6 +67,7 @@ macro_rules! sha2_hasher {
         digest_bytes: $digest_bytes:expr,
         iv: $iv:expr,
         compress: $compress:path,
+        wipe_words: $wipe_words:ident,
     ) => {
         $(#[$meta])*
         #[derive(Clone)]
@@ -99,30 +132,41 @@ macro_rules! sha2_hasher {
                 // Resolve the output first: it may panic on a short buffer, and no
                 // secret-derived state exists yet at that point.
                 let output = output.as_mut_array();
-                if input.len() < $block_bytes - $length_bytes {
-                    // The whole message and its padding fit one block: compress it
-                    // directly instead of going through the buffering hasher.
-                    let mut block = [0u8; $block_bytes];
-                    block[..input.len()].copy_from_slice(input);
-                    block[input.len()] = 0x80;
-                    block[$block_bytes - $length_bytes..]
-                        .copy_from_slice(&((input.len() as $len) * 8).to_be_bytes());
-                    let mut state = $iv;
-                    $compress(&mut state, core::slice::from_ref(&block));
-                    for (chunk, word) in output.as_chunks_mut::<$word_bytes>().0.iter_mut().zip(&state)
-                    {
-                        *chunk = word.to_be_bytes();
-                    }
-                    $crate::utils::zeroize_bytes(&mut block);
-                    ::zeroize::Zeroize::zeroize(&mut state);
-                    return;
+                let mut state = $iv;
+                Self::finish_state(&mut state, input, input.len() as $len, output);
+                $crate::utils::$wipe_words(&mut state);
+            }
+
+            /// Compresses `input`, which ends a message of `len` bytes, and the
+            /// padding into `state`, and writes the digest. No hasher or
+            /// buffering: the whole blocks come straight from `input`, and the
+            /// padded rest makes one or two more.
+            #[inline]
+            fn finish_state(
+                state: &mut [$word; 8],
+                input: &[u8],
+                len: $len,
+                output: &mut [u8; $digest_bytes],
+            ) {
+                let (blocks, rest) = input.as_chunks::<$block_bytes>();
+                if !blocks.is_empty() {
+                    $compress(state, blocks);
                 }
-                // Finish in place: moving the hasher into `finalize_into_bytes`
-                // copies it (at every opt-level) and leaves the moved-from
-                // chaining state, key-derived for a long HMAC key, unwiped.
-                let mut hasher = Self::new();
-                hasher.update(input);
-                hasher.finalize_in_place(output);
+                let bits = len.wrapping_mul(8) as u128;
+                if rest.len() < $block_bytes - $length_bytes {
+                    let mut tail = [[0u8; 16]; $block_bytes / 16];
+                    $crate::sha2::pad(&mut tail, rest, bits);
+                    $compress(state, tail.as_flattened().as_chunks().0);
+                    $crate::utils::zeroize_bytes(tail.as_flattened_mut());
+                } else {
+                    let mut tail = [[0u8; 16]; 2 * $block_bytes / 16];
+                    $crate::sha2::pad(&mut tail, rest, bits);
+                    $compress(state, tail.as_flattened().as_chunks().0);
+                    $crate::utils::zeroize_bytes(tail.as_flattened_mut());
+                }
+                for (chunk, word) in output.as_chunks_mut::<$word_bytes>().0.iter_mut().zip(state) {
+                    *chunk = word.to_be_bytes();
+                }
             }
 
             #[doc = concat!("One-time interface to compute ", $algo, " digest for `input`.")]
@@ -162,8 +206,9 @@ macro_rules! sha2_hasher {
                         return;
                     }
                     $compress(&mut self.state, core::slice::from_ref(&self.buffer));
-                    // Keep the invariant that bytes at and beyond `buflen` are zero.
-                    self.buffer = [0u8; $block_bytes];
+                    // The buffer outlives this call and `Clone` copies it, so
+                    // processed input must not stay in it.
+                    $crate::utils::zeroize_bytes(&mut self.buffer);
                     self.buflen = 0;
                 }
 
@@ -196,21 +241,22 @@ macro_rules! sha2_hasher {
             /// afterwards and must only be dropped, which wipes it.
             #[inline]
             pub(crate) fn finalize_in_place(&mut self, output: &mut [u8; $digest_bytes]) {
-                let bit_len = self.len.wrapping_mul(8).to_be_bytes();
-                // Bytes beyond `buflen` are already zero (`new` and `update` keep
-                // it so), which avoids a variable-length fill here.
+                // `update` wipes what it has processed.
                 debug_assert!(self.buffer[self.buflen..].iter().all(|&b| b == 0));
-                self.buffer[self.buflen] = 0x80;
-                if self.buflen + 1 > $block_bytes - $length_bytes {
-                    $compress(&mut self.state, core::slice::from_ref(&self.buffer));
-                    self.buffer.fill(0);
-                }
-                self.buffer[$block_bytes - $length_bytes..].copy_from_slice(&bit_len);
-                $compress(&mut self.state, core::slice::from_ref(&self.buffer));
+                Self::finish_state(&mut self.state, &self.buffer[..self.buflen], self.len, output);
+            }
 
-                for (chunk, word) in output.as_chunks_mut::<$word_bytes>().0.iter_mut().zip(&self.state)
-                {
-                    *chunk = word.to_be_bytes();
+            /// [`Self::update`] and [`Self::finalize_in_place`] in one, which
+            /// needs no buffering after a whole number of blocks (such as the
+            /// HMAC key pad).
+            #[inline]
+            pub(crate) fn finish_in_place(&mut self, input: &[u8], output: &mut [u8; $digest_bytes]) {
+                if self.buflen == 0 {
+                    self.len = self.len.wrapping_add(input.len() as $len);
+                    Self::finish_state(&mut self.state, input, self.len, output);
+                } else {
+                    self.update(input);
+                    self.finalize_in_place(output);
                 }
             }
 
@@ -233,7 +279,7 @@ macro_rules! sha2_hasher {
 
         impl Drop for $name {
             fn drop(&mut self) {
-                ::zeroize::Zeroize::zeroize(&mut self.state);
+                $crate::utils::$wipe_words(&mut self.state);
                 $crate::utils::zeroize_bytes(&mut self.buffer);
                 ::zeroize::Zeroize::zeroize(&mut self.buflen);
                 ::zeroize::Zeroize::zeroize(&mut self.len);

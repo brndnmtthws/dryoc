@@ -52,5 +52,4 @@ test(=poly1305::poly1305_soft::tests::avx2_blocks_match_scalar)
 | test(=keccak::tests::test_permute1_matches_crate)
 | test(=keccak::tests::test_shake256_words_matches_sponge)
 | test(=sha256::tests::test_hw_compress_matches_portable)
-| test(=sha512::tests::test_hw_compress_matches_portable)
 '''

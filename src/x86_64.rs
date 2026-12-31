@@ -1,22 +1,23 @@
 //! AVX2 and AVX-512 helpers shared by the x86-64 kernels (`chacha20`,
 //! `salsa20`, `blake2b`, `argon2`, `mlkem`, `mldsa`, `keccak`, `poly1305`,
-//! `edwards25519`): the CPU feature tokens, the stream ciphers' kernel
-//! variants, vector loads and stores, the lane-set input, counter and
-//! transposes, the keystream XOR into a [`Dest`], the feed-forward XOR of a
-//! scalar block, and the 64-bit lane rotations.
+//! `sha2`, `fe25519`, `edwards25519`): the CPU feature tokens, the stream
+//! ciphers' kernel variants, vector loads and stores, the lane-set input,
+//! counter and transposes, the keystream XOR into a [`Dest`], the feed-forward
+//! XOR of a scalar block, and the 64-bit lane rotations.
 //!
 //! # Feature tokens
 //!
 //! [`Avx2`], [`Avx512`], [`Avx512Vl`], [`Avx512Ifma`], [`Avx512IfmaVl`],
-//! [`Avx512Vbmi2`] and [`Bmi2`] are zero-sized proofs of CPU feature detection:
-//! their field is private to this module and their only constructors are the
-//! `new` functions, which return a token only when `has_x86_feature!` reports
-//! every feature it names (detected at runtime with `std`, taken from the
-//! compile-time target features without it), and the `avx512vl` refinements,
-//! which detect the features an [`Avx512Vl`] adds to the token they are called
-//! on. A kernel compiled with `#[target_feature(enable = ...)]` for a token's
-//! features is reached through a safe wrapper that takes the token by value, so
-//! holding one is what makes that wrapper's single `unsafe` call sound.
+//! [`Avx512Vbmi2`], [`Bmi`] and [`Bmi2`] are zero-sized proofs of CPU feature
+//! detection: their field is private to this module and their only constructors
+//! are the `new` functions, which return a token only when `has_x86_feature!`
+//! reports every feature it names (detected at runtime with `std`, taken from
+//! the compile-time target features without it), and the `avx512vl`
+//! refinements, which detect the features an [`Avx512Vl`] adds to the token
+//! they are called on. A kernel compiled with `#[target_feature(enable = ...)]`
+//! for a token's features is reached through a safe wrapper that takes the
+//! token by value, so holding one is what makes that wrapper's single `unsafe`
+//! call sound.
 
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi32,
@@ -211,6 +212,19 @@ impl Avx512Vbmi2 {
             && has_x86_feature!("avx512vbmi")
             && has_x86_feature!("avx512vbmi2"))
         .then_some(Self(()))
+    }
+}
+
+/// Proof that the running CPU supports BMI1 and BMI2, which give scalar code
+/// `andn` and `rorx`, a rotation into another register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Bmi(());
+
+impl Bmi {
+    /// The token, if the CPU has `bmi1` and `bmi2`.
+    #[inline]
+    pub(crate) fn new() -> Option<Self> {
+        (has_x86_feature!("bmi1") && has_x86_feature!("bmi2")).then_some(Self(()))
     }
 }
 

@@ -37,6 +37,61 @@ pub(crate) fn load_u64_le(bytes: &[u8]) -> u64 {
         | ((bytes[7] as u64) << 56)
 }
 
+/// `bytes`, fewer than sixteen, then `end` and zeros, in little-endian order.
+/// Overlapping loads cover `bytes` without a copy byte by byte.
+#[inline]
+pub(crate) fn load_padded_u128(bytes: &[u8], end: u8) -> u128 {
+    let len = bytes.len();
+    debug_assert!(len < 16);
+    let end = u64::from(end);
+    if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        let bits = 8 * (len - 8);
+        // The shift by `64 - bits`, in two steps as that may be 64.
+        let high = (u64::from_le_bytes(*last) >> 8) >> (56 - bits);
+        u128::from(u64::from_le_bytes(*first)) | (u128::from(high | (end << bits)) << 64)
+    } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+        let last = u64::from(u32::from_le_bytes(*last)) << (8 * (len - 4));
+        u128::from(u64::from(u32::from_le_bytes(*first)) | last | (end << (8 * len)))
+    } else {
+        let mut value = end << (8 * len);
+        if let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) {
+            value |= u64::from(first)
+                | (u64::from(bytes[len / 2]) << (8 * (len / 2)))
+                | (u64::from(last) << (8 * (len - 1)));
+        }
+        u128::from(value)
+    }
+}
+
+/// Stores `value` in little-endian order, with one instruction on x86-64: a
+/// sixteen-byte load soon afterwards has to wait for the store buffer to drain
+/// if the value comes from two stores.
+#[inline]
+pub(crate) fn store_u128(bytes: &mut [u8; 16], value: u128) {
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    {
+        use core::arch::x86_64::{_mm_set_epi64x, _mm_storeu_si128};
+
+        // SAFETY: SSE2 is part of the x86-64 baseline. The `asm!` is empty; it
+        // hides where the vector comes from, as LLVM would store the halves
+        // separately. `bytes` is an exclusive reference to the sixteen bytes
+        // that `_mm_storeu_si128`, which needs no alignment, writes.
+        unsafe {
+            let mut value = _mm_set_epi64x((value >> 64) as i64, value as i64);
+            core::arch::asm!(
+                "/* {} */",
+                inout(xmm_reg) value,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+            _mm_storeu_si128(bytes.as_mut_ptr().cast(), value);
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(miri))))]
+    {
+        *bytes = value.to_le_bytes();
+    }
+}
+
 #[inline]
 pub(crate) fn load_u32_le(bytes: &[u8]) -> u32 {
     (bytes[0] as u32)
@@ -102,51 +157,97 @@ pub(crate) fn split_suffix(
     }
 }
 
-/// Zeroizes `bytes` with volatile stores like [`zeroize::Zeroize`], but
-/// sixteen bytes at a time. The `zeroize` crate issues one volatile store per
-/// byte, which dominates the cost of small-message operations whose state
-/// buffers are wiped on every call.
+/// Zeroizes `bytes` with whole-vector stores. The `zeroize` crate issues one
+/// volatile store per byte, which dominates the cost of small-message
+/// operations whose state buffers are wiped on every call.
+#[inline]
 pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
-    // SAFETY: `u128` has no bit-validity or padding requirements, so viewing
-    // the 16-byte-aligned middle of a `u8` slice as `u128`s is sound;
-    // `align_to_mut` returns disjoint views of `bytes`, with the unaligned
-    // ends left as bytes.
-    let (head, words, tail) = unsafe { bytes.align_to_mut::<u128>() };
-    zeroize_wide(head, words, tail);
-    zeroize::optimization_barrier(bytes);
+    zeroize_wide(bytes);
 }
 
-/// Zeroizes `words` with volatile stores, sixteen bytes at a time where the
-/// alignment allows. Used for large secret working buffers (Argon2 memory),
-/// where the `zeroize` crate's one store per word is measurable.
+/// [`zeroize_bytes`] for `u64` words, such as Argon2's memory.
+#[inline]
 pub(crate) fn zeroize_u64s(words: &mut [u64]) {
-    // SAFETY: as in `zeroize_bytes`; `u128` has no validity requirements and
-    // the three views are disjoint.
-    let (head, wide, tail) = unsafe { words.align_to_mut::<u128>() };
-    zeroize_wide(head, wide, tail);
-    zeroize::optimization_barrier(words);
+    zeroize_wide(words);
 }
 
-/// Zeroizes `words` like [`zeroize_u64s`]. Used for the ChaCha20 state
-/// wiped on every drop, where one store per word is a measurable part of a
-/// short message.
+/// [`zeroize_bytes`] for `u32` words, such as the ChaCha20 state wiped on every
+/// drop.
+#[inline]
 pub(crate) fn zeroize_u32s(words: &mut [u32]) {
-    // SAFETY: as in `zeroize_bytes`; neither `u128` nor `u32` has validity
-    // requirements and the three views are disjoint.
-    let (head, wide, tail) = unsafe { words.align_to_mut::<u128>() };
-    zeroize_wide(head, wide, tail);
-    zeroize::optimization_barrier(words);
+    zeroize_wide(words);
 }
 
-/// Zeroizes `words` like [`zeroize_u64s`]. Used for ML-KEM's secret
-/// coefficient buffers, where one store per coefficient cost more than a
-/// tenth of an encapsulation.
+/// [`zeroize_bytes`] for ML-KEM's secret coefficients.
+#[inline]
 pub(crate) fn zeroize_i16s(words: &mut [i16]) {
-    // SAFETY: as in `zeroize_bytes`; neither `u128` nor `i16` has validity
-    // requirements and the three views are disjoint.
-    let (head, wide, tail) = unsafe { words.align_to_mut::<u128>() };
-    zeroize_wide(head, wide, tail);
-    zeroize::optimization_barrier(words);
+    zeroize_wide(words);
+}
+
+/// Fills `values` with zeros, which [`zeroize::optimization_barrier`] then
+/// observes. On these targets the barrier is an `asm!` that is given the
+/// buffer's address and may read it, so the compiler cannot drop the stores
+/// before it and is free to pick their width.
+#[cfg(all(
+    not(miri),
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "loongarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "x86",
+        target_arch = "x86_64",
+    )
+))]
+#[inline]
+fn zeroize_wide<T: zeroize::DefaultIsZeroes>(values: &mut [T]) {
+    values.fill(T::default());
+    zeroize::optimization_barrier(values);
+}
+
+/// Clears `values` with volatile stores, sixteen bytes at a time where the
+/// alignment allows: elsewhere [`zeroize::optimization_barrier`] is only
+/// [`core::hint::black_box`], which guarantees nothing.
+#[cfg(not(all(
+    not(miri),
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "loongarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "s390x",
+        target_arch = "x86",
+        target_arch = "x86_64",
+    )
+)))]
+#[inline]
+fn zeroize_wide<T: zeroize::DefaultIsZeroes>(values: &mut [T]) {
+    use zeroize::Zeroize;
+
+    // SAFETY: `u128` has no bit-validity or padding requirements, and `T` is an
+    // integer here, so viewing the 16-byte-aligned middle of the slice as
+    // `u128`s is sound; `align_to_mut` returns disjoint views of `values`,
+    // with the unaligned ends left as `T`s.
+    let (head, words, tail) = unsafe { values.align_to_mut::<u128>() };
+    head.zeroize();
+    // Four stores per iteration: one per iteration spent most of a large
+    // wipe (Argon2's memory) on the loop's own two instructions.
+    let (groups, rest) = words.as_chunks_mut::<4>();
+    for group in groups {
+        for word in group {
+            // SAFETY: `word` is a valid, aligned, exclusively borrowed `u128`.
+            unsafe { core::ptr::write_volatile(word, 0) };
+        }
+    }
+    for word in rest {
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(word, 0) };
+    }
+    tail.zeroize();
+    zeroize::optimization_barrier(values);
 }
 
 /// Fixed-size secret buffers that [`WideZeroizing`] wipes with
@@ -185,8 +286,8 @@ impl<const L: usize, const M: usize> WideZeroize for [[i16; L]; M] {
     }
 }
 
-/// [`zeroize::Zeroizing`] for [`WideZeroize`] buffers: wiped on drop sixteen
-/// bytes per volatile store instead of one element per store.
+/// [`zeroize::Zeroizing`] for [`WideZeroize`] buffers: wiped on drop with
+/// whole-vector stores instead of one volatile store per element.
 pub(crate) struct WideZeroizing<T: WideZeroize>(T);
 
 impl<T: WideZeroize> WideZeroizing<T> {
@@ -213,30 +314,6 @@ impl<T: WideZeroize> Drop for WideZeroizing<T> {
     fn drop(&mut self) {
         self.0.wide_zeroize();
     }
-}
-
-/// Clears the three views of one buffer with volatile stores. Callers follow
-/// this with [`zeroize::optimization_barrier`] over the whole buffer, matching
-/// what the `zeroize` crate does after its own volatile writes.
-#[inline]
-fn zeroize_wide<T: zeroize::DefaultIsZeroes>(head: &mut [T], words: &mut [u128], tail: &mut [T]) {
-    use zeroize::Zeroize;
-
-    head.zeroize();
-    // Four stores per iteration: one per iteration spent most of a large
-    // wipe (Argon2's memory) on the loop's own two instructions.
-    let (groups, rest) = words.as_chunks_mut::<4>();
-    for group in groups {
-        for word in group {
-            // SAFETY: `word` is a valid, aligned, exclusively borrowed `u128`.
-            unsafe { core::ptr::write_volatile(word, 0) };
-        }
-    }
-    for word in rest {
-        // SAFETY: as above.
-        unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    tail.zeroize();
 }
 
 #[cfg(test)]
@@ -274,6 +351,23 @@ mod tests {
                     u128::from(x) * u128::from(y),
                     "{x:#x} * {y:#x}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn test_padded_u128_round_trip() {
+        let input: [u8; 16] = core::array::from_fn(|i| 0x81 + i as u8 * 7);
+        for start in 0..16 {
+            for end in start..=start.max(15) {
+                let mut expected = [0u8; 16];
+                expected[..end - start].copy_from_slice(&input[start..end]);
+                expected[end - start] = 0x80;
+                let value = load_padded_u128(&input[start..end], 0x80);
+                assert_eq!(value, u128::from_le_bytes(expected), "{start}..{end}");
+                let mut stored = [0xff; 16];
+                store_u128(&mut stored, value);
+                assert_eq!(stored, expected, "{start}..{end}");
             }
         }
     }

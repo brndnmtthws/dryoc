@@ -276,11 +276,11 @@ annotated tag, which starts `publish.yml`.
 - `src/neon.rs`: AArch64 NEON load/store/transpose/XOR helpers shared by the
   `*_neon.rs` kernels.
 - `src/x86_64.rs`: the x86-64 CPU feature tokens (`Avx2`, `Avx512`,
-  `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Avx512Vbmi2`, `Bmi2`) and the
-  AVX2/AVX-512 load/store/transpose/XOR helpers shared by the `*_x86_64.rs`
-  kernels.
-- `src/x86.rs`: the CPU feature tokens (`Sha`, `Bmi`) of the kernels that
-  32-bit x86 also has.
+  `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Avx512Vbmi2`, `Bmi`, `Bmi2`) and
+  the AVX2/AVX-512 load/store/transpose/XOR helpers shared by the
+  `*_x86_64.rs` kernels.
+- `src/x86.rs`: the CPU feature token (`Sha`) of the kernel that 32-bit x86
+  also has.
 - `src/wasm32.rs`: WebAssembly `simd128` load/store/transpose/XOR helpers
   shared by the `*_wasm32.rs` kernels. WebAssembly has no runtime feature
   detection, so these kernels are selected at compile time with
@@ -325,8 +325,9 @@ annotated tag, which starts `publish.yml`.
 - `src/sha2/`: what SHA-256 and SHA-512 share. `mod.rs` holds the
   `sha2_hasher!` macro that generates both hasher types, and `sha2_soft.rs`
   the portable compression functions and the round constants, which the
-  hardware kernels also use. `src/sha256/` and `src/sha512/` supply the IV,
-  the kernels and `compress`, which selects one.
+  hardware kernels also use. `sha2_x86_64.rs` has the AVX2 and BMI kernels of
+  both hashes. `src/sha256/` and `src/sha512/` supply the IV, their other
+  kernels and `compress`, which selects one.
 - `src/classic/crypto_*_impl.rs`: shared bodies behind pairs of classic
   modules (HMAC, secretbox/box, ChaCha20-Poly1305 and XChaCha20-Poly1305).
 - `src/classic/`: libsodium-compatible API modules.

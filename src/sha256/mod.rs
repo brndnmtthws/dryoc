@@ -33,8 +33,8 @@ const IV: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/// Compresses whole blocks into `state`, using the hardware `sha2` extension
-/// when the running CPU has it.
+/// Compresses whole blocks into `state`, using the hardware SHA-256
+/// instructions, or AVX and BMI on x86-64, when the running CPU has them.
 ///
 /// Out of line at opt-level `z` (with the kernels it calls at `z`, `s` and
 /// `2`), which adds no copy: they only get `&mut` to the hasher's own state
@@ -49,6 +49,11 @@ fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK_BYTES]]) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if let Some(sha) = crate::x86::Sha::new() {
         sha256_x86::compress(sha, state, blocks);
+        return;
+    }
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let (Some(avx2), Some(bmi)) = (crate::x86_64::Avx2::new(), crate::x86_64::Bmi::new()) {
+        crate::sha2::sha2_x86_64::compress256(avx2, bmi, state, blocks);
         return;
     }
     crate::sha2::sha2_soft::compress256(state, blocks);
@@ -70,6 +75,34 @@ sha2_hasher! {
     digest_bytes: CRYPTO_HASH_SHA256_BYTES,
     iv: IV,
     compress: compress,
+    wipe_words: zeroize_u32s,
+}
+
+impl Sha256 {
+    /// [`Self::absorb_key_block`] of `a` into the fresh hasher `self` and of
+    /// `b` into the fresh hasher `other` (the HMAC inner and outer key
+    /// blocks), compressed together where the hardware path can interleave
+    /// them (see `sha256_x86::compress2`). Both chaining states are compressed
+    /// in place.
+    #[inline]
+    pub(crate) fn absorb_key_blocks(
+        &mut self,
+        a: &[u8; BLOCK_BYTES],
+        other: &mut Self,
+        b: &[u8; BLOCK_BYTES],
+    ) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if let Some(sha) = crate::x86::Sha::new() {
+            debug_assert!(self.len == 0 && self.buflen == 0);
+            debug_assert!(other.len == 0 && other.buflen == 0);
+            sha256_x86::compress2(sha, &mut self.state, a, &mut other.state, b);
+            self.len = BLOCK_BYTES as u64;
+            other.len = BLOCK_BYTES as u64;
+            return;
+        }
+        self.absorb_key_block(a);
+        other.absorb_key_block(b);
+    }
 }
 
 #[cfg(all(test, feature = "alloc"))]
@@ -152,6 +185,38 @@ mod tests {
                 "len {len}"
             );
         }
+    }
+
+    /// The interleaved two-state compression gives the same states as two
+    /// single compressions, from the IV and from the states so far.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn test_compress2_matches_compress() {
+        let Some(sha) = crate::x86::Sha::new() else {
+            return;
+        };
+        let mut rng = crate::utils::test_util::XorShift64::new(0x1234_5678_9abc_def0);
+        let (mut a, mut b) = (IV, IV);
+        for i in 0..if cfg!(miri) { 4 } else { 200 } {
+            let mut block = || match i {
+                0 => [0xff; BLOCK_BYTES],
+                _ => core::array::from_fn(|_| rng.next_u64() as u8),
+            };
+            let (x, y) = (block(), block());
+            let (mut expected_a, mut expected_b) = (a, b);
+            sha2::block_api::compress256(&mut expected_a, &[x]);
+            sha2::block_api::compress256(&mut expected_b, &[y]);
+            sha256_x86::compress2(sha, &mut a, &x, &mut b, &y);
+            assert_eq!(a, expected_a, "state a {i}");
+            assert_eq!(b, expected_b, "state b {i}");
+        }
+        let (mut x, mut y) = (Sha256::new(), Sha256::new());
+        x.absorb_key_blocks(&[0x36; BLOCK_BYTES], &mut y, &[0x5c; BLOCK_BYTES]);
+        let (mut ex, mut ey) = (Sha256::new(), Sha256::new());
+        ex.absorb_key_block(&[0x36; BLOCK_BYTES]);
+        ey.absorb_key_block(&[0x5c; BLOCK_BYTES]);
+        assert_eq!((x.state, x.len), (ex.state, ex.len));
+        assert_eq!((y.state, y.len), (ey.state, ey.len));
     }
 
     /// The hardware loop agrees with the portable compression for every block

@@ -12,8 +12,6 @@ use crate::utils::zeroize_bytes;
 /// of them on the stack.
 pub(crate) trait HmacHash<const OUT_BYTES: usize>: Sized + Clone {
     fn new() -> Self;
-    /// Absorbs exactly one block (the HMAC key pad) into a fresh hasher.
-    fn absorb_key_block(&mut self, block: &[u8]);
     /// Absorbs `a` into the fresh hasher `self` and `b` into the fresh
     /// hasher `other` (the inner and outer key pads), compressed together
     /// where the hash can interleave them.
@@ -22,6 +20,8 @@ pub(crate) trait HmacHash<const OUT_BYTES: usize>: Sized + Clone {
     fn update(&mut self, input: &[u8]);
     /// Writes the digest; the hasher is spent afterwards and only dropped.
     fn finalize_in_place(&mut self, output: &mut [u8; OUT_BYTES]);
+    /// `update` and `finalize_in_place` in one.
+    fn finish_in_place(&mut self, input: &[u8], output: &mut [u8; OUT_BYTES]);
 }
 
 macro_rules! impl_hmac_hash {
@@ -33,14 +33,13 @@ macro_rules! impl_hmac_hash {
             }
 
             #[inline]
-            fn absorb_key_block(&mut self, block: &[u8]) {
-                <$hash>::absorb_key_block(self, block.try_into().expect("one hash block"));
-            }
-
-            #[inline]
             fn absorb_key_blocks(&mut self, a: &[u8], other: &mut Self, b: &[u8]) {
-                <Self as HmacHash<$out_bytes>>::absorb_key_block(self, a);
-                <Self as HmacHash<$out_bytes>>::absorb_key_block(other, b);
+                <$hash>::absorb_key_blocks(
+                    self,
+                    a.try_into().expect("one hash block"),
+                    other,
+                    b.try_into().expect("one hash block"),
+                );
             }
 
             fn compute_into_bytes(output: &mut [u8; $out_bytes], input: &[u8]) {
@@ -54,45 +53,16 @@ macro_rules! impl_hmac_hash {
             fn finalize_in_place(&mut self, output: &mut [u8; $out_bytes]) {
                 <$hash>::finalize_in_place(self, output);
             }
+
+            fn finish_in_place(&mut self, input: &[u8], output: &mut [u8; $out_bytes]) {
+                <$hash>::finish_in_place(self, input, output);
+            }
         }
     };
 }
 
 impl_hmac_hash!(Sha256, CRYPTO_AUTH_HMACSHA256_BYTES);
-
-impl HmacHash<CRYPTO_AUTH_HMACSHA512_BYTES> for Sha512 {
-    #[inline]
-    fn new() -> Self {
-        Sha512::new()
-    }
-
-    #[inline]
-    fn absorb_key_block(&mut self, block: &[u8]) {
-        Sha512::absorb_key_block(self, block.try_into().expect("one hash block"));
-    }
-
-    #[inline]
-    fn absorb_key_blocks(&mut self, a: &[u8], other: &mut Self, b: &[u8]) {
-        Sha512::absorb_key_blocks(
-            self,
-            a.try_into().expect("one hash block"),
-            other,
-            b.try_into().expect("one hash block"),
-        );
-    }
-
-    fn compute_into_bytes(output: &mut [u8; CRYPTO_AUTH_HMACSHA512_BYTES], input: &[u8]) {
-        Sha512::compute_into_bytes(output, input);
-    }
-
-    fn update(&mut self, input: &[u8]) {
-        Sha512::update(self, input);
-    }
-
-    fn finalize_in_place(&mut self, output: &mut [u8; CRYPTO_AUTH_HMACSHA512_BYTES]) {
-        Sha512::finalize_in_place(self, output);
-    }
-}
+impl_hmac_hash!(Sha512, CRYPTO_AUTH_HMACSHA512_BYTES);
 
 #[derive(Clone)]
 pub(crate) struct HmacState<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize> {
@@ -186,7 +156,7 @@ pub(crate) fn hmac_final<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
 /// Out of line at opt-level `z` and `s` (as are the hashers' `update` and
 /// `finalize_in_place`), which adds no copy: they only get `&mut` to that
 /// state and to the wiped `ihash`.
-fn hmac_final_in_place<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
+pub(crate) fn hmac_final_in_place<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
     state: &mut HmacState<H, BLOCK_BYTES, OUT_BYTES>,
     output: &mut [u8; OUT_BYTES],
 ) where
@@ -194,9 +164,8 @@ fn hmac_final_in_place<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
 {
     let mut ihash = [0u8; OUT_BYTES];
     state.ictx.finalize_in_place(&mut ihash);
-    state.octx.update(&ihash);
+    state.octx.finish_in_place(&ihash, output);
     zeroize_bytes(&mut ihash);
-    state.octx.finalize_in_place(output);
 }
 
 pub(crate) fn hmac<H, const KEY_BYTES: usize, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
@@ -208,8 +177,10 @@ pub(crate) fn hmac<H, const KEY_BYTES: usize, const BLOCK_BYTES: usize, const OU
 {
     let mut state = HmacState::<H, BLOCK_BYTES, OUT_BYTES>::new();
     hmac_init_in_place(&mut state, key);
-    hmac_update(&mut state, message);
-    hmac_final_in_place(&mut state, mac);
+    let mut ihash = [0u8; OUT_BYTES];
+    state.ictx.finish_in_place(message, &mut ihash);
+    state.octx.finish_in_place(&ihash, mac);
+    zeroize_bytes(&mut ihash);
 }
 
 /// Multi-part [`hmac`].

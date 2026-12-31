@@ -37,8 +37,7 @@ use super::keccak_avx512_x86_64::{
 };
 use super::keccak_bmi_x86_64::permute1_bmi;
 use super::{Companion, permute1};
-use crate::x86::Bmi;
-use crate::x86_64::{Avx2, Avx512Vl};
+use crate::x86_64::{Avx2, Avx512Vl, Bmi};
 
 /// A kernel for one state that the running CPU has been verified to support.
 /// Where both are available the AVX-512VL one is preferred: it takes as long

@@ -2,7 +2,7 @@
 //! `andn` serves chi and `rorx` rotates into another register.
 
 use super::keccak_soft;
-use crate::x86::Bmi;
+use crate::x86_64::Bmi;
 
 /// [`keccak_soft::permute`] compiled with BMI1 and BMI2.
 #[target_feature(enable = "bmi1,bmi2")]
