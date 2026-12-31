@@ -206,9 +206,8 @@ impl<
 
         let mut new = Self {
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.len()),
         };
-        new.data.resize(message.len(), 0);
 
         crypto_secretbox_detached(
             new.data.as_mut_slice(),
@@ -308,8 +307,7 @@ impl<Mac: ByteArray<CRYPTO_SECRETBOX_MACBYTES> + Zeroize, Data: Bytes + Zeroize>
     ) -> Result<Output, Error> {
         use crate::classic::crypto_secretbox::crypto_secretbox_open_detached;
 
-        let mut message = Output::new_bytes();
-        message.resize(self.data.as_slice().len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.as_slice().len());
 
         crypto_secretbox_open_detached(
             message.as_mut_slice(),
@@ -325,7 +323,7 @@ impl<Mac: ByteArray<CRYPTO_SECRETBOX_MACBYTES> + Zeroize, Data: Bytes + Zeroize>
     /// Copies `self` into the target. Can be used with protected memory.
     #[must_use]
     pub fn to_bytes<Bytes: NewBytes + ResizableBytes>(&self) -> Bytes {
-        concat_bytes(self.tag.as_array(), self.data.as_slice())
+        concat_bytes([self.tag.as_array(), self.data.as_slice()])
     }
 }
 

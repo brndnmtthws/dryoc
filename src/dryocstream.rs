@@ -336,8 +336,7 @@ impl DryocStream<Pull> {
     ) -> Result<(Output, Tag), Error> {
         let message_len = message_len_from_ciphertext_len(ciphertext.as_slice().len())?;
 
-        let mut message = Output::new_bytes();
-        message.resize(message_len, 0);
+        let mut message: Output = zeroed_bytes(message_len);
         let mut tag = 0u8;
         let mut next_state = self.state.clone();
         crypto_secretstream_xchacha20poly1305_pull(

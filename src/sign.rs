@@ -762,7 +762,7 @@ impl<Signature: ByteArray<CRYPTO_SIGN_BYTES> + Zeroize, Message: Bytes + Zeroize
     /// Copies `self` into the target. Can be used with protected memory.
     #[must_use]
     pub fn to_bytes<Bytes: NewBytes + ResizableBytes>(&self) -> Bytes {
-        concat_bytes(self.signature.as_array(), self.message.as_slice())
+        concat_bytes([self.signature.as_array(), self.message.as_slice()])
     }
 }
 

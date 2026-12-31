@@ -137,16 +137,31 @@ pub(crate) fn gen_bytes<B: NewBytes + MutBytes>() -> B {
     res
 }
 
-/// Returns a new `Output` holding `prefix || data`.
-pub(crate) fn concat_bytes<Output: NewBytes + ResizableBytes>(
-    prefix: &[u8],
-    data: &[u8],
-) -> Output {
+/// Returns a new `Output` resized to `len` zeros. The length is not checked: a
+/// caller-defined `Output` may not resize as asked, which the operation that
+/// fills it reports as an error.
+pub(crate) fn zeroed_bytes<Output: NewBytes + ResizableBytes>(len: usize) -> Output {
     let mut out = Output::new_bytes();
-    out.resize(prefix.len() + data.len(), 0);
-    let s = out.as_mut_slice();
-    s[..prefix.len()].copy_from_slice(prefix);
-    s[prefix.len()..].copy_from_slice(data);
+    out.resize(len, 0);
+    out
+}
+
+/// Returns a new `Output` holding `parts`, concatenated in order.
+///
+/// # Panics
+///
+/// Panics if `Output` does not resize to the total length of `parts`.
+pub(crate) fn concat_bytes<Output: NewBytes + ResizableBytes, const N: usize>(
+    parts: [&[u8]; N],
+) -> Output {
+    let mut out: Output = zeroed_bytes(parts.iter().map(|part| part.len()).sum());
+    let mut rest = out.as_mut_slice();
+    for part in parts {
+        let (head, tail) = rest.split_at_mut(part.len());
+        head.copy_from_slice(part);
+        rest = tail;
+    }
+    assert!(rest.is_empty(), "output is longer than its parts");
     out
 }
 
@@ -587,13 +602,13 @@ mod tests {
     #[test]
     #[cfg(feature = "alloc")]
     fn resizable_vec_concat_preserves_prefix_then_data() {
-        let out: Vec<u8> = concat_bytes(b"ab", b"cde");
+        let out: Vec<u8> = concat_bytes([b"ab", b"cde"]);
         assert_eq!(out, b"abcde");
 
-        let out: Vec<u8> = concat_bytes(b"", b"xyz");
+        let out: Vec<u8> = concat_bytes([b"", b"xyz"]);
         assert_eq!(out, b"xyz");
 
-        let out: Vec<u8> = concat_bytes(b"xyz", b"");
+        let out: Vec<u8> = concat_bytes([b"xyz", b""]);
         assert_eq!(out, b"xyz");
 
         let mut vec = vec![1u8, 2, 3];

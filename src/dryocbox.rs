@@ -278,10 +278,8 @@ impl<
         let mut dryocbox = Self {
             ephemeral_pk: None,
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.as_slice().len()),
         };
-
-        dryocbox.data.resize(message.as_slice().len(), 0);
 
         crypto_box_detached(
             dryocbox.data.as_mut_slice(),
@@ -316,10 +314,8 @@ impl<
         let mut dryocbox = Self {
             ephemeral_pk: None,
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.as_slice().len()),
         };
-
-        dryocbox.data.resize(message.as_slice().len(), 0);
 
         crypto_box_detached_afternm(
             dryocbox.data.as_mut_slice(),
@@ -360,9 +356,7 @@ impl<
         message: &Message,
         recipient_public_key: &RecipientPublicKey,
     ) -> Result<Self, Error> {
-        use crate::classic::crypto_box::{
-            crypto_box_detached, crypto_box_keypair, crypto_box_seal_nonce,
-        };
+        use crate::classic::crypto_box::{crypto_box_keypair, crypto_box_seal_nonce};
 
         let mut nonce = Nonce::new_byte_array();
         let (epk, esk) = crypto_box_keypair();
@@ -372,22 +366,8 @@ impl<
         let mut pk = EphemeralPublicKey::new_byte_array();
         pk.copy_from_slice(&epk);
 
-        let mut dryocbox = Self {
-            ephemeral_pk: Some(pk),
-            tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
-        };
-
-        dryocbox.data.resize(message.as_slice().len(), 0);
-
-        crypto_box_detached(
-            dryocbox.data.as_mut_slice(),
-            dryocbox.tag.as_mut_array(),
-            message.as_slice(),
-            nonce.as_array(),
-            recipient_public_key.as_array(),
-            &esk,
-        )?;
+        let mut dryocbox = Self::encrypt(message, &nonce, recipient_public_key, &*esk)?;
+        dryocbox.ephemeral_pk = Some(pk);
 
         Ok(dryocbox)
     }
@@ -522,8 +502,7 @@ impl<
     ) -> Result<Output, Error> {
         use crate::classic::crypto_box::*;
 
-        let mut message = Output::new_bytes();
-        message.resize(self.data.as_slice().len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.as_slice().len());
 
         crypto_box_open_detached(
             message.as_mut_slice(),
@@ -563,8 +542,7 @@ impl<
     ) -> Result<Output, Error> {
         use crate::classic::crypto_box::crypto_box_open_detached_afternm;
 
-        let mut message = Output::new_bytes();
-        message.resize(self.data.as_slice().len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.as_slice().len());
 
         crypto_box_open_detached_afternm(
             message.as_mut_slice(),
@@ -612,19 +590,7 @@ impl<
                     recipient_keypair.public_key.as_array(),
                 );
 
-                let mut message = Output::new_bytes();
-                message.resize(self.data.as_slice().len(), 0);
-
-                crypto_box_open_detached(
-                    message.as_mut_slice(),
-                    self.data.as_slice(),
-                    self.tag.as_array(),
-                    nonce.as_array(),
-                    epk.as_array(),
-                    recipient_keypair.secret_key.as_array(),
-                )?;
-
-                Ok(message)
+                self.decrypt(&nonce, epk, &recipient_keypair.secret_key)
             }
             None => Err(Error::missing_data(crate::ErrorContext::EphemeralPublicKey)),
         }
@@ -633,18 +599,10 @@ impl<
     /// Copies `self` into the target. Can be used with protected memory.
     #[must_use]
     pub fn to_bytes<Bytes: NewBytes + ResizableBytes>(&self) -> Bytes {
+        let (tag, data) = (self.tag.as_array(), self.data.as_slice());
         match &self.ephemeral_pk {
-            Some(epk) => {
-                let mut data = Bytes::new_bytes();
-                data.resize(CRYPTO_BOX_SEALBYTES + self.data.len(), 0);
-                let s = data.as_mut_slice();
-                s[..CRYPTO_BOX_PUBLICKEYBYTES].copy_from_slice(epk.as_array());
-                s[CRYPTO_BOX_PUBLICKEYBYTES..CRYPTO_BOX_SEALBYTES]
-                    .copy_from_slice(self.tag.as_array());
-                s[CRYPTO_BOX_SEALBYTES..].copy_from_slice(self.data.as_slice());
-                data
-            }
-            None => concat_bytes(self.tag.as_array(), self.data.as_slice()),
+            Some(epk) => concat_bytes([epk.as_array(), tag, data]),
+            None => concat_bytes([tag, data]),
         }
     }
 }
@@ -780,20 +738,13 @@ impl<
 > PartialEq<DryocBox<EphemeralPublicKey, Mac, Data>> for DryocBox<EphemeralPublicKey, Mac, Data>
 {
     fn eq(&self, other: &Self) -> bool {
-        if let Some(our_epk) = &self.ephemeral_pk {
-            if let Some(their_epk) = &other.ephemeral_pk {
-                ct_eq_bytes(self.tag.as_slice(), other.tag.as_slice())
-                    && ct_eq_bytes(self.data.as_slice(), other.data.as_slice())
-                    && ct_eq_bytes(our_epk.as_slice(), their_epk.as_slice())
-            } else {
-                false
+        self.ephemeral_pk.is_some() == other.ephemeral_pk.is_some()
+            && ct_eq_bytes(self.tag.as_slice(), other.tag.as_slice())
+            && ct_eq_bytes(self.data.as_slice(), other.data.as_slice())
+            && match (&self.ephemeral_pk, &other.ephemeral_pk) {
+                (Some(ours), Some(theirs)) => ct_eq_bytes(ours.as_slice(), theirs.as_slice()),
+                _ => true,
             }
-        } else if other.ephemeral_pk.is_none() {
-            ct_eq_bytes(self.tag.as_slice(), other.tag.as_slice())
-                && ct_eq_bytes(self.data.as_slice(), other.data.as_slice())
-        } else {
-            false
-        }
     }
 }
 
