@@ -16,8 +16,10 @@
 //! which LLVM vectorizes over the blocks.
 //!
 //! Zeroization: the callers wipe the arrays they pass in, and [`compact`] its
-//! array of masks. The other working values are locals of inlined functions
-//! and stay in registers and spill slots.
+//! arrays of masks and offsets. The other working values are words, not
+//! arrays, in inlined functions, and stay in registers and spill slots.
+//! (`array::from_fn` and `map` are out of line at opt-level `z` and would
+//! return them in memory.)
 
 use zeroize::Zeroizing;
 
@@ -126,17 +128,19 @@ fn field<const P: usize>(x: u64, from: usize, to: usize) -> u64 {
 }
 
 /// The bit planes of `64 * B` candidates of `P` bits (4 or 8), stored in
-/// order from the low bits of each block's first word on.
+/// order from the low bits of each block's first word on. `words` is used up.
 #[inline(always)]
 pub(super) fn to_planes<const P: usize, const B: usize>(
     planes: &mut [[u64; B]; P],
-    words: &[[u64; P]; B],
+    words: &mut [[u64; P]; B],
 ) {
     const { assert!(P == 4 || P == 8) };
-    for (b, words) in words.iter().enumerate() {
-        let split: [u64; P] = core::array::from_fn(|k| split_fields::<P>(words[k]));
+    for (b, words) in words.iter_mut().enumerate() {
+        for word in &mut *words {
+            *word = split_fields::<P>(*word);
+        }
         for (p, plane) in planes.iter_mut().enumerate() {
-            plane[b] = (0..P).fold(0, |word, k| word | field::<P>(split[k], p, k));
+            plane[b] = (0..P).fold(0, |word, k| word | field::<P>(words[k], p, k));
         }
     }
 }
@@ -171,11 +175,12 @@ pub(super) fn compact<const P: usize, const B: usize, const W: usize>(
     // number is set. `zeros` marks the rejected candidates still to be
     // counted, and a parity over the marks at or below each position is the
     // next bit of their number.
-    let counts: [u32; B] = core::array::from_fn(|b| accepted[b].count_ones());
     for b in 0..B {
         let mut mask = accepted[b];
         let mut zeros = !mask << 1;
-        let mut block: [u64; P] = core::array::from_fn(|p| planes[p][b] & mask);
+        for plane in &mut *planes {
+            plane[b] &= mask;
+        }
         for round in 0..6 {
             let mut parity = zeros;
             for distance in 0..6 {
@@ -183,32 +188,30 @@ pub(super) fn compact<const P: usize, const B: usize, const W: usize>(
             }
             let moving = parity & mask;
             mask = (mask ^ moving) | (moving >> (1 << round));
-            for plane in &mut block {
-                let t = *plane & moving;
-                *plane = (*plane ^ t) | (t >> (1 << round));
+            for plane in &mut *planes {
+                let t = plane[b] & moving;
+                plane[b] = (plane[b] ^ t) | (t >> (1 << round));
             }
             zeros &= !parity;
-        }
-        for (plane, word) in planes.iter_mut().zip(block) {
-            plane[b] = word;
         }
     }
 
     // `hits[b][w]` is all ones if block `b` starts in output word `w`.
     let mut hits = Zeroizing::new([[0u64; W]; B]);
-    let mut offsets = [0; B];
+    let mut offsets = Zeroizing::new([0u32; B]);
     let mut start = 0;
-    for ((hits, offset), count) in hits.iter_mut().zip(&mut offsets).zip(counts) {
+    for ((hits, accepted), offset) in hits.iter_mut().zip(&*accepted).zip(offsets.iter_mut()) {
         for (w, hit) in (0u64..).zip(hits) {
             *hit = (u64::from(start >> 6) ^ w).wrapping_sub(1) >> 63;
         }
         *offset = start & 63;
-        start += count;
+        start += accepted.count_ones();
     }
+    let count = start as usize;
     ct_masks(hits.as_flattened_mut());
 
     *out = [[0; W]; P];
-    for (b, (hits, offset)) in hits.iter().zip(offsets).enumerate() {
+    for (b, (hits, &offset)) in hits.iter().zip(offsets.iter()).enumerate() {
         for (out, plane) in out.iter_mut().zip(&*planes) {
             // The part of the block in the word it starts in and the rest.
             let low = shl(plane[b], offset);
@@ -221,7 +224,7 @@ pub(super) fn compact<const P: usize, const B: usize, const W: usize>(
             }
         }
     }
-    start as usize
+    count
 }
 
 #[cfg(test)]
@@ -260,7 +263,7 @@ mod tests {
                     let mut out = [[0; W]; P];
                     let mut selected = [[0; P]; W];
                     let used = arith.vectorize(|| {
-                        to_planes(&mut planes, &words);
+                        to_planes(&mut planes, &mut words.clone());
                         let used = compact(&mut out, &mut planes, &mut accepted.clone());
                         from_planes(&mut selected, &out);
                         used
@@ -306,8 +309,8 @@ mod tests {
         let bytes: [[u64; 8]; 2] =
             core::array::from_fn(|_| core::array::from_fn(|_| rng.next_u64()));
         let (mut nibble_planes, mut byte_planes) = ([[0; 2]; 4], [[0; 2]; 8]);
-        to_planes(&mut nibble_planes, &words);
-        to_planes(&mut byte_planes, &bytes);
+        to_planes(&mut nibble_planes, &mut words.clone());
+        to_planes(&mut byte_planes, &mut bytes.clone());
         for i in 0..128 {
             for (p, plane) in nibble_planes.iter().enumerate() {
                 let bit = 4 * (i % 64) + p;

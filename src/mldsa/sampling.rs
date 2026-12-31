@@ -134,10 +134,10 @@ fn select_secrets<const B: usize>(poly: &mut Poly, bytes: &[[u8; 32]; B], eta: i
         *word = u64::from_le_bytes(*bytes);
     }
     let mut planes = Zeroizing::new([[0; B]; 4]);
-    to_planes(&mut planes, &words);
+    to_planes(&mut planes, &mut words);
     let mut accepted = Zeroizing::new([0; B]);
     for (b, accepted) in accepted.iter_mut().enumerate() {
-        let [p0, p1, p2, p3] = planes.each_ref().map(|plane| plane[b]);
+        let (p0, p1, p2, p3) = (planes[0][b], planes[1][b], planes[2][b], planes[3][b]);
         *accepted = if eta == 2 {
             !(p0 & p1 & p2 & p3)
         } else {
@@ -344,7 +344,7 @@ fn select_bytes<const B: usize>(
         *word = u64::from_le_bytes(*bytes);
     }
     let mut planes = Zeroizing::new([[0; B]; 8]);
-    to_planes(&mut planes, &words);
+    to_planes(&mut planes, &mut words);
     let mut selected = Zeroizing::new([[0; 1]; 8]);
     compact(&mut selected, &mut planes, accepted);
     let mut words = Zeroizing::new([[0; 8]; 1]);
@@ -368,11 +368,12 @@ fn insert_challenge(poly: &mut Poly, chosen: &[u8], mut signs: u64) {
         let shift = u32::from(b & 63);
         // Masks for the two bits of b that choose its word.
         let [low, high] = [ct_mask((b >> 6) & 1), ct_mask(b >> 7)];
-        let hits = [!high & !low, !high & low, high & !low, high & low];
         let (bit, sign) = (shl(1, shift), shl(signs & 1, shift));
         signs >>= 1;
         let (mut old_present, mut old_negative) = (0, 0);
-        for ((p, n), hit) in present.iter_mut().zip(&mut *negative).zip(hits) {
+        for (w, (p, n)) in present.iter_mut().zip(&mut *negative).enumerate() {
+            // All ones for the word of b.
+            let hit = if w & 1 == 1 { low } else { !low } & if w & 2 == 2 { high } else { !high };
             let (bit, sign) = (hit & bit, hit & sign);
             old_present |= *p & bit;
             old_negative |= *n & bit;
