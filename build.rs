@@ -43,8 +43,9 @@ fn main() {
     // shift-insert intrinsics used on AArch64. WebAssembly has no runtime
     // feature detection, so its kernels need `simd128` at compile time.
     let target_features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
-    // The Edwards basepoint lookup indexes bytes within native 64-bit limbs.
-    // Keep big-endian targets on the scalar lookup regardless of NEON support.
+    // The NEON Edwards basepoint lookup, which indexes bytes within native
+    // 64-bit limbs, and the X25519 ladder with a NEON half. Big-endian targets
+    // use the scalar code for both regardless of NEON support.
     if target_arch == "aarch64"
         && target_endian == "little"
         && target_features.split(',').any(|feature| feature == "neon")

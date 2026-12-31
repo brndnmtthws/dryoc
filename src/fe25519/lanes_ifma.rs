@@ -18,12 +18,6 @@ use crate::x86_64::{Avx512IfmaVl, load_words, store_words};
 #[derive(Clone, Copy)]
 pub(crate) struct Lanes(pub(crate) [__m256i; 5]);
 
-/// `2 p`, limb by limb.
-pub(crate) const TWO_P: [i64; 5] = {
-    let m = 2 * MASK51 as i64;
-    [m - 36, m, m, m, m]
-};
-
 macro_rules! limbs {
     ($i:ident => $e:expr) => {{
         macro_rules! limb {
@@ -188,8 +182,8 @@ pub(crate) fn square(a: &Lanes) -> Lanes {
 /// difference has `2 p` added, which no limb of `y` exceeds.
 #[inline]
 #[target_feature(enable = "avx512f,avx512vl,avx512ifma")]
-pub(crate) fn add_signed<const NEGATE: u8>(x: __m256i, y: __m256i, two_p: i64) -> __m256i {
-    let bias = _mm256_set1_epi64x(two_p);
+pub(crate) fn add_signed<const NEGATE: u8>(x: __m256i, y: __m256i, two_p: u64) -> __m256i {
+    let bias = _mm256_set1_epi64x(two_p as i64);
     _mm256_add_epi64(x, _mm256_mask_sub_epi64(y, NEGATE, bias, y))
 }
 

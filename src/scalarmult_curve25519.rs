@@ -5,7 +5,7 @@
 //! its Montgomery u coordinate, which is far faster than a ladder. The
 //! variable-base function is the RFC 7748 Montgomery ladder over the in-crate
 //! field [`crate::fe25519::Fe`]. It uses a vector ladder on x86-64 with
-//! AVX-512IFMA and a four-limb `Fe64` on AArch64.
+//! AVX-512IFMA or AVX2 and a four-limb `Fe64` on AArch64.
 
 use zeroize::Zeroize;
 
@@ -102,6 +102,22 @@ pub(crate) fn crypto_scalarmult_curve25519(
     shared.zeroize();
 }
 
+/// Steps 2, 1 and 0 of the ladder on the coordinates `$x2` and `$z2`: clamping
+/// clears those bits, so only the doublings contribute to the result.
+macro_rules! final_doublings {
+    ($x2:expr, $z2:expr) => {
+        for _ in 0..3 {
+            let aa = $x2.add(&$z2).square();
+            let bb = $x2.sub(&$z2).square();
+            let e = aa.sub(&bb);
+            $x2 = aa.mul(&bb);
+            $z2 = e.mul(&e.mul_121666_add(&bb));
+        }
+    };
+}
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) use final_doublings;
+
 /// Write the projective result directly into the caller's wipeable storage.
 /// An out-of-line ladder returning `(X, Z)` by value can leave a separate
 /// return slot behind after the caller wipes its local coordinates.
@@ -115,33 +131,18 @@ fn ladder_xz(n: &[u8; 32], p: &[u8; 32], out: &mut (Fe, Fe)) {
     if let Some(avx2) = crate::x86_64::Avx2::new() {
         return crate::fe25519::ladder_avx2::ladder_xz(avx2, n, p, out);
     }
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon",
-        not(miri)
-    ))]
+    #[cfg(all(dryoc_edwards_neon, not(miri)))]
     {
         stitched::ladder_xz(n, p, out)
     }
-    #[cfg(not(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon",
-        not(miri)
-    )))]
+    #[cfg(not(all(dryoc_edwards_neon, not(miri))))]
     {
         ladder_xz_scalar(n, p, out)
     }
 }
 
 /// The ladder on the stitched AArch64 step of `fe25519/ladder_aarch64.rs`.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon",
-    not(miri)
-))]
+#[cfg(all(dryoc_edwards_neon, not(miri)))]
 mod stitched {
     use zeroize::Zeroize;
 
@@ -249,13 +250,7 @@ mod stitched {
         let mut z3 = pack51(f, 1);
         Fe64::cswap(&mut x2, &mut x3, swap);
         Fe64::cswap(&mut z2, &mut z3, swap);
-        for _ in 0..3 {
-            let aa = x2.add(&z2).square();
-            let bb = x2.sub(&z2).square();
-            let e = aa.sub(&bb);
-            x2 = aa.mul(&bb);
-            z2 = e.mul(&e.mul_121666_add(&bb));
-        }
+        final_doublings!(x2, z2);
         out.0 = to_fe(x2);
         out.1 = to_fe(z2);
 
@@ -269,15 +264,7 @@ mod stitched {
 }
 
 /// Scalar Montgomery ladder, also the projective oracle for vector ladders.
-#[cfg(any(
-    test,
-    not(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon",
-        not(miri)
-    ))
-))]
+#[cfg(any(test, not(all(dryoc_edwards_neon, not(miri)))))]
 #[inline(always)]
 fn ladder_xz_scalar(
     n: &[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES],
@@ -333,13 +320,7 @@ fn ladder_xz_scalar(
     // Steps 2, 1 and 0: with a zero bit a step's `cswap`s are no-ops after
     // the one above, and of its outputs only the doubling `(x2, z2)` is used
     // afterwards; these are that step's own `x2` and `z2` formulas.
-    for _ in 0..3 {
-        let aa = x2.add(&z2).square();
-        let bb = x2.sub(&z2).square();
-        let e = aa.sub(&bb);
-        x2 = aa.mul(&bb);
-        z2 = e.mul(&e.mul_121666_add(&bb));
-    }
+    final_doublings!(x2, z2);
 
     out.0 = to_fe(x2);
     out.1 = to_fe(z2);
@@ -353,7 +334,7 @@ fn ladder_xz_scalar(
 
 /// The ladder's field: [`Fe64`] on AArch64, [`Fe`] elsewhere.
 #[cfg(all(target_arch = "aarch64", not(miri)))]
-#[cfg(any(test, not(all(target_endian = "little", target_feature = "neon"))))]
+#[cfg(any(test, not(dryoc_edwards_neon)))]
 type Field = Fe64;
 #[cfg(not(all(target_arch = "aarch64", not(miri))))]
 type Field = Fe;

@@ -12,7 +12,7 @@ use zeroize::Zeroize;
 use super::Fe;
 use super::avx2::{Lanes, mul, mul_add, perm, set_radix51, signed_sum, square, sub};
 use crate::constant_time::ct_mask;
-use crate::scalarmult_curve25519::clamp_scalar;
+use crate::scalarmult_curve25519::{clamp_scalar, final_doublings};
 use crate::x86_64::{Avx2, load_words, store_words};
 
 /// The memory operands of the products: every copy of the ladder's state whose
@@ -113,13 +113,7 @@ fn ladder_xz_unchecked(n: &[u8; 32], p: &[u8; 32], out: &mut (Fe, Fe)) {
     }
     out.0 = w.xz.get(0);
     out.1 = w.xz.get(1);
-    for _ in 0..3 {
-        let aa = out.0.add(&out.1).square();
-        let bb = out.0.sub(&out.1).square();
-        let e = aa.sub(&bb);
-        out.0 = aa.mul(&bb);
-        out.1 = e.mul(&e.mul_121666_add(&bb));
-    }
+    final_doublings!(out.0, out.1);
     w.zeroize();
     clamped.zeroize();
 }

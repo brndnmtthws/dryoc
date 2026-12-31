@@ -93,11 +93,23 @@ macro_rules! mul_add {
     }};
 }
 
+/// Computes `L + R` or `L - R` lane-wise on weakly reduced operands, adding
+/// `2p` in the subtracting lanes first. Both results are below 2^53 per
+/// limb; one carry pass makes them valid IFMA inputs (below 2^52).
+macro_rules! signed_sum {
+    ($i:ident, $l:expr, $r:expr, $neg:literal) => {{
+        let bias = _mm512_set1_epi64($crate::fe25519::TWO_P[$i] as i64);
+        let r = $r;
+        _mm512_add_epi64($l, _mm512_mask_sub_epi64(r, $neg, bias, r))
+    }};
+}
+
 pub(crate) use carry;
 pub(crate) use column;
 pub(crate) use limbs;
 pub(crate) use mul_add;
 pub(crate) use perm;
+pub(crate) use signed_sum;
 pub(crate) use times19;
 
 pub(crate) use super::MASK51;
