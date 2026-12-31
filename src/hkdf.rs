@@ -158,16 +158,13 @@ mod sealed {
         /// failing if it is outside
         /// `OUTPUT_BYTES_MIN..=OUTPUT_BYTES_MAX`.
         fn validate_output_len(output_len: usize) -> Result<(), Error> {
-            if output_len < Self::OUTPUT_BYTES_MIN || output_len > Self::OUTPUT_BYTES_MAX {
-                Err(length_error!(
-                    crate::ErrorContext::Output,
-                    output_len,
-                    range Self::OUTPUT_BYTES_MIN,
-                    Self::OUTPUT_BYTES_MAX
-                ))
-            } else {
-                Ok(())
-            }
+            validate_length!(
+                Self::OUTPUT_BYTES_MIN,
+                Self::OUTPUT_BYTES_MAX,
+                output_len,
+                crate::ErrorContext::Output
+            );
+            Ok(())
         }
     }
 }
@@ -373,8 +370,7 @@ where
         output_len: usize,
     ) -> Result<Output, Error> {
         Variant::validate_output_len(output_len)?;
-        let mut output = Output::new_bytes();
-        output.resize(output_len, 0);
+        let mut output: Output = zeroed_bytes(output_len);
         Variant::expand(
             output.as_mut_slice(),
             context.as_slice(),

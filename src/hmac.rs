@@ -83,8 +83,6 @@
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use zeroize::Zeroize;
-
 use crate::classic::crypto_auth_hmacsha256::{
     HmacSha256State, crypto_auth_hmacsha256, crypto_auth_hmacsha256_final,
     crypto_auth_hmacsha256_init, crypto_auth_hmacsha256_update, crypto_auth_hmacsha256_verify,
@@ -98,7 +96,7 @@ use crate::classic::crypto_auth_hmacsha512256::{
     crypto_auth_hmacsha512256_init, crypto_auth_hmacsha512256_update,
     crypto_auth_hmacsha512256_verify,
 };
-use crate::constant_time::ct_eq_bytes;
+use crate::constant_time::verify_ct;
 use crate::constants::{
     CRYPTO_AUTH_HMACSHA256_BYTES, CRYPTO_AUTH_HMACSHA256_KEYBYTES, CRYPTO_AUTH_HMACSHA512_BYTES,
     CRYPTO_AUTH_HMACSHA512_KEYBYTES, CRYPTO_AUTH_HMACSHA512256_BYTES,
@@ -167,7 +165,7 @@ mod sealed {
     pub trait Sealed<const KEY_LENGTH: usize, const MAC_LENGTH: usize> {
         /// Incremental state for this HMAC variant.
         type State;
-        /// Default stack-allocated MAC type used by verification.
+        /// Stack-allocated MAC type used by verification, wiped on drop.
         type Mac: NewByteArray<MAC_LENGTH> + zeroize::Zeroize;
 
         /// Computes a MAC in one shot.
@@ -402,16 +400,9 @@ where
         self,
         other_mac: &OtherMac,
     ) -> Result<(), Error> {
-        let mut computed_mac = Variant::Mac::new_byte_array();
-        Variant::finalize(self.state, computed_mac.as_mut_array());
-        let valid = ct_eq_bytes(other_mac.as_array(), computed_mac.as_array());
-        computed_mac.as_mut_slice().zeroize();
+        let computed_mac: Variant::Mac = self.finalize();
 
-        if valid {
-            Ok(())
-        } else {
-            Err(Error::AuthenticationFailed)
-        }
+        verify_ct(other_mac.as_array(), computed_mac.as_array())
     }
 }
 
