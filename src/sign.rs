@@ -308,8 +308,8 @@ impl<
     /// wipe itself on drop.
     #[must_use]
     pub fn from_secret_key(mut secret_key: SecretKey) -> Self {
-        let mut seed = Zeroizing::new([0u8; 32]);
-        seed.copy_from_slice(&secret_key.as_slice()[..32]);
+        let mut seed = Zeroizing::new([0u8; CRYPTO_SIGN_SEEDBYTES]);
+        seed.copy_from_slice(seed_of(secret_key.as_array()));
         secret_key.zeroize();
 
         Self::from_seed(&*seed)
@@ -379,8 +379,8 @@ impl<
 
 impl<
     'a,
-    PublicKey: ByteArray<CRYPTO_SIGN_PUBLICKEYBYTES> + core::convert::TryFrom<&'a [u8]> + Zeroize,
-    SecretKey: ByteArray<CRYPTO_SIGN_SECRETKEYBYTES> + core::convert::TryFrom<&'a [u8]> + Zeroize,
+    PublicKey: ByteArray<CRYPTO_SIGN_PUBLICKEYBYTES> + TryFrom<&'a [u8]> + Zeroize,
+    SecretKey: ByteArray<CRYPTO_SIGN_SECRETKEYBYTES> + TryFrom<&'a [u8]> + Zeroize,
 > SigningKeyPair<PublicKey, SecretKey>
 {
     /// Constructs a signing keypair from key slices, checking that the embedded
@@ -397,19 +397,19 @@ impl<
         validate_length!(
             exact CRYPTO_SIGN_PUBLICKEYBYTES,
             public_key.len(),
-            crate::ErrorContext::PublicKey
+            ErrorContext::PublicKey
         );
         validate_length!(
             exact CRYPTO_SIGN_SECRETKEYBYTES,
             secret_key.len(),
-            crate::ErrorContext::SecretKey
+            ErrorContext::SecretKey
         );
 
         let keypair = Self {
             public_key: PublicKey::try_from(public_key)
-                .map_err(|_| Error::invalid_key(crate::ErrorContext::PublicKey))?,
+                .map_err(|_| Error::invalid_key(ErrorContext::PublicKey))?,
             secret_key: SecretKey::try_from(secret_key)
-                .map_err(|_| Error::invalid_key(crate::ErrorContext::SecretKey))?,
+                .map_err(|_| Error::invalid_key(ErrorContext::SecretKey))?,
         };
         keypair.validate()?;
         Ok(keypair)
@@ -483,6 +483,14 @@ pub mod protected {
     /// memory.
     pub type LockedSignedMessage = SignedMessage<Locked<Signature>, Locked<Message>>;
 
+    /// A new random key pair, written straight into locked memory.
+    fn generate_locked_parts() -> Result<(Locked<PublicKey>, Locked<SecretKey>), Error> {
+        let mut public_key = PublicKey::new_locked()?;
+        let mut secret_key = SecretKey::new_locked()?;
+        crypto_sign_keypair_inplace(public_key.as_mut_array(), secret_key.as_mut_array());
+        Ok((public_key, secret_key))
+    }
+
     impl
         SigningKeyPair<
             Locked<HeapByteArray<CRYPTO_SIGN_PUBLICKEYBYTES>>,
@@ -501,17 +509,12 @@ pub mod protected {
         /// size cannot be represented with guard pages, or the operating
         /// system's random number generator fails.
         pub fn generate_locked_keypair() -> Result<Self, Error> {
-            let mut res = Self {
-                public_key: HeapByteArray::<CRYPTO_SIGN_PUBLICKEYBYTES>::new_locked()?,
-                secret_key: HeapByteArray::<CRYPTO_SIGN_SECRETKEYBYTES>::new_locked()?,
-            };
+            let (public_key, secret_key) = generate_locked_parts()?;
 
-            crypto_sign_keypair_inplace(
-                res.public_key.as_mut_array(),
-                res.secret_key.as_mut_array(),
-            );
-
-            Ok(res)
+            Ok(Self {
+                public_key,
+                secret_key,
+            })
         }
     }
 
@@ -534,17 +537,11 @@ pub mod protected {
         /// size cannot be represented with guard pages, or the operating
         /// system's random number generator fails.
         pub fn generate_readonly_locked_keypair() -> Result<Self, Error> {
-            let mut public_key = HeapByteArray::<CRYPTO_SIGN_PUBLICKEYBYTES>::new_locked()?;
-            let mut secret_key = HeapByteArray::<CRYPTO_SIGN_SECRETKEYBYTES>::new_locked()?;
-
-            crypto_sign_keypair_inplace(public_key.as_mut_array(), secret_key.as_mut_array());
-
-            let public_key = public_key.mprotect_readonly()?;
-            let secret_key = secret_key.mprotect_readonly()?;
+            let (public_key, secret_key) = generate_locked_parts()?;
 
             Ok(Self {
-                public_key,
-                secret_key,
+                public_key: public_key.mprotect_readonly()?,
+                secret_key: secret_key.mprotect_readonly()?,
             })
         }
     }
@@ -667,9 +664,7 @@ impl Ed25519phSigner {
         signature: &Signature,
         public_key: &PublicKey,
     ) -> Result<(), Error> {
-        crypto_sign_final_verify(self.state, signature.as_array(), public_key.as_array())?;
-
-        Ok(())
+        crypto_sign_final_verify(self.state, signature.as_array(), public_key.as_array())
     }
 }
 
@@ -702,7 +697,7 @@ impl<Signature: ByteArray<CRYPTO_SIGN_BYTES> + Zeroize, Message: Bytes + Zeroize
 
 impl<
     'a,
-    Signature: ByteArray<CRYPTO_SIGN_BYTES> + core::convert::TryFrom<&'a [u8]> + Zeroize,
+    Signature: ByteArray<CRYPTO_SIGN_BYTES> + TryFrom<&'a [u8]> + Zeroize,
     Message: Bytes + From<&'a [u8]> + Zeroize,
 > SignedMessage<Signature, Message>
 {
