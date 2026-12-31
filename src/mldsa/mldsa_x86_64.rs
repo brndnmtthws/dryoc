@@ -202,10 +202,10 @@ impl<const W: usize, const M: usize> Roots<W, M> {
     }
 }
 
-/// Everything that does not depend on the vector width: expects the
-/// aliases `add`, `sub`, `mul_even`, `odd_to_even`, `join`, `splat`,
-/// `min_unsigned`, `zero` and `add_wide` for a vector type `V` of `W`
-/// lanes, and the functions `load`, `store` and `opaque`, in scope.
+/// Everything that does not depend on the vector width: expects a vector
+/// type `V` of `W` lanes, its intrinsics under the names both `ymm` and
+/// `zmm` import them as, the macros `odd_to_even` and `join`, and the
+/// functions `load`, `store` and `opaque`, in scope.
 macro_rules! kernels {
     ($token:ty, $features:literal) => {
         /// A multiplier for the even and for the odd lanes, each with its
@@ -221,7 +221,7 @@ macro_rules! kernels {
         /// The multiplier `$root` with the companion `$qinv` in every lane.
         macro_rules! uniform {
             ($root: expr,$qinv: expr) => {{
-                let (root, qinv) = (splat!($root), splat!($qinv));
+                let (root, qinv) = (splat($root), splat($qinv));
                 Root {
                     even: root,
                     even_qinv: qinv,
@@ -255,7 +255,7 @@ macro_rules! kernels {
         /// low halves are used.
         macro_rules! mul_even_low {
             ($a: expr,$b: expr) => {
-                opaque(mul_even!($a, $b))
+                opaque(mul_even($a, $b))
             };
         }
 
@@ -266,9 +266,9 @@ macro_rules! kernels {
         /// the high ones.
         macro_rules! reduce_products {
             ($even: expr,$odd: expr,$t_even: expr,$t_odd: expr) => {{
-                let q = splat!(Q);
-                let even = sub!($even, mul_even!($t_even, q));
-                let odd = sub!($odd, mul_even!($t_odd, q));
+                let q = splat(Q);
+                let even = sub($even, mul_even($t_even, q));
+                let odd = sub($odd, mul_even($t_odd, q));
                 join!(even, odd)
             }};
         }
@@ -280,8 +280,8 @@ macro_rules! kernels {
                 let (x, root): (V, Root) = ($x, $root);
                 let x_odd = odd_to_even!(x);
                 reduce_products!(
-                    mul_even!(x, root.even),
-                    mul_even!(x_odd, root.odd),
+                    mul_even(x, root.even),
+                    mul_even(x_odd, root.odd),
                     mul_even_low!(x, root.even_qinv),
                     mul_even_low!(x_odd, root.odd_qinv)
                 )
@@ -293,7 +293,7 @@ macro_rules! kernels {
         macro_rules! canonical {
             ($x: expr) => {{
                 let x: V = $x;
-                min_unsigned!(x, add!(x, splat!(Q)))
+                min_unsigned(x, add(x, splat(Q)))
             }};
         }
 
@@ -301,8 +301,8 @@ macro_rules! kernels {
         macro_rules! ct {
             ($a: expr,$b: expr,$root: expr) => {{
                 let t = mul_root!($b, $root);
-                $b = sub!($a, t);
-                $a = add!($a, t);
+                $b = sub($a, t);
+                $a = add($a, t);
             }};
         }
 
@@ -311,8 +311,8 @@ macro_rules! kernels {
         macro_rules! gs {
             ($a: expr,$b: expr,$root: expr) => {{
                 let t = $a;
-                $a = add!(t, $b);
-                $b = mul_root!(sub!($b, t), $root);
+                $a = add(t, $b);
+                $b = mul_root!(sub($b, t), $root);
             }};
         }
 
@@ -321,8 +321,8 @@ macro_rules! kernels {
         macro_rules! gs_last {
             ($centered: expr,$a: expr,$b: expr,$scale: expr,$root: expr) => {{
                 let t = $a;
-                $a = mul_root!(add!(t, $b), $scale);
-                $b = mul_root!(sub!($b, t), $root);
+                $a = mul_root!(add(t, $b), $scale);
+                $b = mul_root!(sub($b, t), $root);
                 if !$centered {
                     $a = canonical!($a);
                     $b = canonical!($b);
@@ -347,18 +347,18 @@ macro_rules! kernels {
             v: &[Poly; L],
             subtract: Option<(&Poly, &Poly)>,
         ) {
-            let qinv = splat!(QINV);
+            let qinv = splat(QINV);
             for (i, out) in rows_mut(out).iter_mut().enumerate() {
-                let (mut even, mut odd) = (zero!(), zero!());
+                let (mut even, mut odd) = (zero(), zero());
                 for (a, b) in row.iter().zip(v) {
                     let (a, b) = (load(&rows(a)[i]), load(&rows(b)[i]));
-                    even = add_wide!(even, mul_even!(a, b));
-                    odd = add_wide!(odd, mul_even!(odd_to_even!(a), odd_to_even!(b)));
+                    even = add_wide(even, mul_even(a, b));
+                    odd = add_wide(odd, mul_even(odd_to_even!(a), odd_to_even!(b)));
                 }
                 if let Some((a, b)) = subtract {
                     let (a, b) = (load(&rows(a)[i]), load(&rows(b)[i]));
-                    even = sub_wide!(even, mul_even!(a, b));
-                    odd = sub_wide!(odd, mul_even!(odd_to_even!(a), odd_to_even!(b)));
+                    even = sub_wide(even, mul_even(a, b));
+                    odd = sub_wide(odd, mul_even(odd_to_even!(a), odd_to_even!(b)));
                 }
                 let (t_even, t_odd) = (mul_even_low!(even, qinv), mul_even_low!(odd, qinv));
                 store(out, canonical!(reduce_products!(even, odd, t_even, t_odd)));
@@ -382,11 +382,11 @@ macro_rules! kernels {
 
         #[target_feature(enable = $features)]
         fn product_unchecked(out: &mut Poly, a: &Poly, b: &Poly) {
-            let qinv = splat!(QINV);
+            let qinv = splat(QINV);
             for ((out, a), b) in rows_mut(out).iter_mut().zip(rows(a)).zip(rows(b)) {
                 let (a, b) = (load(a), load(b));
-                let even = mul_even!(a, b);
-                let odd = mul_even!(odd_to_even!(a), odd_to_even!(b));
+                let even = mul_even(a, b);
+                let odd = mul_even(odd_to_even!(a), odd_to_even!(b));
                 let (t_even, t_odd) = (mul_even_low!(even, qinv), mul_even_low!(odd, qinv));
                 store(out, reduce_products!(even, odd, t_even, t_odd));
             }
@@ -464,8 +464,8 @@ macro_rules! kernels {
 macro_rules! reduce {
     ($x:expr) => {{
         let x: V = $x;
-        let t = shift_right!(add!(x, splat!(1 << 22)), 23);
-        canonical!(sub!(x, mul_low!(t, splat!(Q))))
+        let t = shift_right::<23>(add(x, splat(1 << 22)));
+        canonical!(sub(x, mul_low(t, splat(Q))))
     }};
 }
 
@@ -487,7 +487,12 @@ macro_rules! layer {
 mod ymm {
     #[cfg(not(miri))]
     use core::arch::asm;
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{
+        _mm256_add_epi32 as add, _mm256_add_epi64 as add_wide, _mm256_min_epu32 as min_unsigned,
+        _mm256_mul_epi32 as mul_even, _mm256_mullo_epi32 as mul_low, _mm256_set1_epi32 as splat,
+        _mm256_setzero_si256 as zero, _mm256_srai_epi32 as shift_right, _mm256_sub_epi32 as sub,
+        _mm256_sub_epi64 as sub_wide, *,
+    };
 
     use super::*;
     use crate::x86_64::{load_i32s as load, load128, store_i32s as store};
@@ -495,56 +500,6 @@ mod ymm {
     const W: usize = 8;
     type V = __m256i;
 
-    macro_rules! add {
-        ($a:expr, $b:expr) => {
-            _mm256_add_epi32($a, $b)
-        };
-    }
-    macro_rules! sub {
-        ($a:expr, $b:expr) => {
-            _mm256_sub_epi32($a, $b)
-        };
-    }
-    macro_rules! add_wide {
-        ($a:expr, $b:expr) => {
-            _mm256_add_epi64($a, $b)
-        };
-    }
-    macro_rules! sub_wide {
-        ($a:expr, $b:expr) => {
-            _mm256_sub_epi64($a, $b)
-        };
-    }
-    macro_rules! mul_even {
-        ($a:expr, $b:expr) => {
-            _mm256_mul_epi32($a, $b)
-        };
-    }
-    macro_rules! mul_low {
-        ($a:expr, $b:expr) => {
-            _mm256_mullo_epi32($a, $b)
-        };
-    }
-    macro_rules! min_unsigned {
-        ($a:expr, $b:expr) => {
-            _mm256_min_epu32($a, $b)
-        };
-    }
-    macro_rules! shift_right {
-        ($a:expr, $n:literal) => {
-            _mm256_srai_epi32::<$n>($a)
-        };
-    }
-    macro_rules! splat {
-        ($x:expr) => {
-            _mm256_set1_epi32($x)
-        };
-    }
-    macro_rules! zero {
-        () => {
-            _mm256_setzero_si256()
-        };
-    }
     /// The odd 32-bit lanes in the even positions.
     macro_rules! odd_to_even {
         ($a:expr) => {
@@ -810,7 +765,12 @@ mod ymm {
 mod zmm {
     #[cfg(not(miri))]
     use core::arch::asm;
-    use core::arch::x86_64::*;
+    use core::arch::x86_64::{
+        _mm512_add_epi32 as add, _mm512_add_epi64 as add_wide, _mm512_min_epu32 as min_unsigned,
+        _mm512_mul_epi32 as mul_even, _mm512_mullo_epi32 as mul_low, _mm512_set1_epi32 as splat,
+        _mm512_setzero_si512 as zero, _mm512_srai_epi32 as shift_right, _mm512_sub_epi32 as sub,
+        _mm512_sub_epi64 as sub_wide, *,
+    };
 
     use super::*;
     use crate::x86_64::{
@@ -820,56 +780,6 @@ mod zmm {
     const W: usize = 16;
     type V = __m512i;
 
-    macro_rules! add {
-        ($a:expr, $b:expr) => {
-            _mm512_add_epi32($a, $b)
-        };
-    }
-    macro_rules! sub {
-        ($a:expr, $b:expr) => {
-            _mm512_sub_epi32($a, $b)
-        };
-    }
-    macro_rules! add_wide {
-        ($a:expr, $b:expr) => {
-            _mm512_add_epi64($a, $b)
-        };
-    }
-    macro_rules! sub_wide {
-        ($a:expr, $b:expr) => {
-            _mm512_sub_epi64($a, $b)
-        };
-    }
-    macro_rules! mul_even {
-        ($a:expr, $b:expr) => {
-            _mm512_mul_epi32($a, $b)
-        };
-    }
-    macro_rules! mul_low {
-        ($a:expr, $b:expr) => {
-            _mm512_mullo_epi32($a, $b)
-        };
-    }
-    macro_rules! min_unsigned {
-        ($a:expr, $b:expr) => {
-            _mm512_min_epu32($a, $b)
-        };
-    }
-    macro_rules! shift_right {
-        ($a:expr, $n:literal) => {
-            _mm512_srai_epi32::<$n>($a)
-        };
-    }
-    macro_rules! splat {
-        ($x:expr) => {
-            _mm512_set1_epi32($x)
-        };
-    }
-    macro_rules! zero {
-        () => {
-            _mm512_setzero_si512()
-        };
-    }
     /// The odd 32-bit lanes in the even positions.
     macro_rules! odd_to_even {
         ($a:expr) => {
