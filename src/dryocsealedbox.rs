@@ -132,9 +132,9 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::classic::crypto_aead_chacha20poly1305_ietf::{
-    authenticated_stream, crypto_aead_chacha20poly1305_ietf_encrypt_detached,
-};
+use crate::chacha20::ChaCha20;
+use crate::classic::crypto_aead_chacha20poly1305_ietf::crypto_aead_chacha20poly1305_ietf_encrypt_detached;
+use crate::classic::crypto_aead_chacha20poly1305_impl::authenticated_stream;
 use crate::classic::crypto_kdf::{crypto_kdf_hkdf_sha256_expand, hkdf_sha256_extract_parts};
 use crate::classic::crypto_kem_xwing;
 use crate::constants::{
@@ -517,8 +517,12 @@ impl<'a> WireParts<'a> {
         check_message_length(self.data.len())?;
         let mut context = Context::new();
         context.setup_receiver(Arith::detect(), self.enc, secret_key, b"")?;
-        let mut cipher =
-            authenticated_stream(self.data, self.tag, None, &context.nonce, &context.key)?;
+        let mut cipher = authenticated_stream(
+            ChaCha20::ietf(&context.key, &context.nonce, 0),
+            self.data,
+            self.tag,
+            &[],
+        )?;
         let mut message = Output::new_bytes();
         message.resize(self.data.len(), 0);
         let output = message.as_mut_slice();

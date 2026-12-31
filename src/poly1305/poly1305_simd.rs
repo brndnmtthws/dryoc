@@ -361,6 +361,7 @@ impl Poly1305 {
         self.h = sum_lanes(fe4_mul(t, powers));
     }
 
+    #[cfg(test)]
     pub fn finalize_to_array(&mut self) -> [u8; BLOCK_SIZE] {
         let mut mac = [0u8; 16];
         self.finalize(&mut mac);

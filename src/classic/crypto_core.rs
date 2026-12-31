@@ -1,3 +1,4 @@
+use crate::chacha20::ChaCha20;
 use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_CORE_ED25519_BYTES, CRYPTO_CORE_HCHACHA20_INPUTBYTES, CRYPTO_CORE_HCHACHA20_KEYBYTES,
@@ -92,40 +93,8 @@ pub fn crypto_core_hchacha20(
     key: &HChaCha20Key,
     constants: Option<(u32, u32, u32, u32)>,
 ) {
-    let input = input.as_array();
-    let key = key.as_array();
-    let (c0, c1, c2, c3) = constants.unwrap_or((SIGMA[0], SIGMA[1], SIGMA[2], SIGMA[3]));
-    // Loads and stores spelled out: at opt-level `z` and `s` the `zip`
-    // length helpers are out of line and got iterators over `x`, which kept
-    // the key-loaded state in stack memory nothing wipes.
-    let (k, _) = key.as_chunks::<4>();
-    let (n, _) = input.as_chunks::<4>();
-    let mut x = [c0, c1, c2, c3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    x[4] = u32::from_le_bytes(k[0]);
-    x[5] = u32::from_le_bytes(k[1]);
-    x[6] = u32::from_le_bytes(k[2]);
-    x[7] = u32::from_le_bytes(k[3]);
-    x[8] = u32::from_le_bytes(k[4]);
-    x[9] = u32::from_le_bytes(k[5]);
-    x[10] = u32::from_le_bytes(k[6]);
-    x[11] = u32::from_le_bytes(k[7]);
-    x[12] = u32::from_le_bytes(n[0]);
-    x[13] = u32::from_le_bytes(n[1]);
-    x[14] = u32::from_le_bytes(n[2]);
-    x[15] = u32::from_le_bytes(n[3]);
-
-    crate::chacha20::rounds(&mut x);
-
-    // Words 0..4 and 12..16 of the permuted state.
-    let (out, _) = output.as_chunks_mut::<4>();
-    out[0] = x[0].to_le_bytes();
-    out[1] = x[1].to_le_bytes();
-    out[2] = x[2].to_le_bytes();
-    out[3] = x[3].to_le_bytes();
-    out[4] = x[12].to_le_bytes();
-    out[5] = x[13].to_le_bytes();
-    out[6] = x[14].to_le_bytes();
-    out[7] = x[15].to_le_bytes();
+    let constants = constants.map_or(SIGMA, |(c0, c1, c2, c3)| [c0, c1, c2, c3]);
+    ChaCha20::hchacha20(constants, key, input, output.as_mut_array());
 }
 
 /// Checks whether `p` is a valid prime-order Ed25519 point.

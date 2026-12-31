@@ -278,7 +278,9 @@ annotated tag, which starts `publish.yml`.
 - `src/x86_64.rs`: the x86-64 CPU feature tokens (`Avx2`, `Avx512`,
   `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Avx512Vbmi2`, `Bmi`, `Bmi2`) and
   the AVX2/AVX-512 load/store/transpose/XOR helpers shared by the
-  `*_x86_64.rs` kernels.
+  `*_x86_64.rs` kernels. `Avx512Vl::slow_vector_arithmetic`, recorded when the
+  token is constructed, identifies Zen 5, whose two-cycle vector additions make
+  general registers faster for a single dependency chain (HChaCha20).
 - `src/x86.rs`: the CPU feature token (`Sha`) of the kernel that 32-bit x86
   also has.
 - `src/wasm32.rs`: WebAssembly `simd128` load/store/transpose/XOR helpers

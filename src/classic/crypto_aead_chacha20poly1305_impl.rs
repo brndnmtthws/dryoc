@@ -14,20 +14,12 @@ use crate::constant_time::verify_ct;
 use crate::constants::{CRYPTO_ONETIMEAUTH_POLY1305_BYTES, CRYPTO_ONETIMEAUTH_POLY1305_KEYBYTES};
 use crate::error::Error;
 use crate::poly1305::{Key as Poly1305Key, Poly1305};
-use crate::utils::{pad16, zeroize_bytes};
+use crate::utils::{WideZeroizing, pad16, zeroize_bytes};
 
 /// Poly1305 tag; the `Mac` of every ChaCha20-Poly1305 construction.
 pub(crate) type Tag = [u8; CRYPTO_ONETIMEAUTH_POLY1305_BYTES];
 
 const PAD0: [u8; 16] = [0u8; 16];
-
-/// Takes the Poly1305 key from block 0 of `cipher`, which must be positioned
-/// at block 0; the returned cipher is positioned at block 1 for the message.
-pub(crate) fn poly1305_key(mut cipher: ChaCha20) -> (ChaCha20, Poly1305Key) {
-    let mut mac_key = Poly1305Key::default();
-    cipher.apply_keystream(&mut mac_key);
-    (cipher, mac_key)
-}
 
 /// Encrypts `message` into `ciphertext` (in place when `message` is `None`)
 /// with `cipher`, which must be positioned at block 0, and returns the
@@ -90,7 +82,7 @@ fn finish_mac(mac: &mut Tag, state: &mut Poly1305, ciphertext_len: usize, ad_len
 /// [`compute_mac`], except that with the stitched AArch64 kernel (SVE2) the
 /// ciphertext after the first chunk is MACed chunk by chunk inside the
 /// keystream runs of the chunk after it
-/// ([`ChaCha20::apply_keystream_poly`]). The tag is the same either way.
+/// (`ChaCha20::apply_keystream_poly`). The tag is the same either way.
 #[inline]
 pub(crate) fn encrypt_and_mac(
     cipher: ChaCha20,
@@ -155,6 +147,87 @@ pub(crate) fn verify_mac(
     verified
 }
 
+/// Verifies `mac` over `ad` and the ciphertext, which is `ciphertext` or, when
+/// that is `None`, `data`, and only then decrypts it into `data`. `cipher` must
+/// be positioned at block 0.
+///
+/// Where a vector run gives the first message blocks for little more than the
+/// MAC key block ([`ChaCha20::prefix_blocks`]), their keystream is produced
+/// with it. It is wiped, unused, if verification fails.
+#[inline]
+pub(crate) fn verify_and_decrypt(
+    mut cipher: ChaCha20,
+    ciphertext: Option<&[u8]>,
+    data: &mut [u8],
+    ad: &[u8],
+    mac: &Tag,
+) -> Result<(), Error> {
+    match ChaCha20::prefix_blocks(1 + data.len().div_ceil(64)) {
+        0 => {}
+        blocks @ 1..=4 => {
+            return decrypt_with_prefix::<4>(&mut cipher, blocks, ciphertext, data, ad, mac);
+        }
+        blocks => {
+            return decrypt_with_prefix::<{ ChaCha20::PREFIX_BLOCKS }>(
+                &mut cipher,
+                blocks,
+                ciphertext,
+                data,
+                ad,
+                mac,
+            );
+        }
+    }
+    let mut cipher = authenticated_stream(cipher, ciphertext.unwrap_or(data), mac, ad)?;
+    match ciphertext {
+        Some(ciphertext) => cipher.apply_keystream_b2b(ciphertext, data),
+        None => cipher.apply_keystream(data),
+    }
+    Ok(())
+}
+
+/// Authenticates the ciphertext and returns `cipher`, which must be
+/// positioned at block 0, at the first message block. Inlined to avoid passing
+/// the keyed stream by value across a call boundary.
+#[inline(always)]
+pub(crate) fn authenticated_stream(
+    mut cipher: ChaCha20,
+    ciphertext: &[u8],
+    mac: &Tag,
+    ad: &[u8],
+) -> Result<ChaCha20, Error> {
+    let mut mac_key = Poly1305Key::default();
+    cipher.apply_keystream(&mut mac_key);
+    verify_mac(mac, &mut mac_key, ciphertext, ad)?;
+    Ok(cipher)
+}
+
+/// [`verify_and_decrypt`] with a keystream prefix of `blocks <= N` blocks.
+#[inline]
+fn decrypt_with_prefix<const N: usize>(
+    cipher: &mut ChaCha20,
+    blocks: usize,
+    ciphertext: Option<&[u8]>,
+    data: &mut [u8],
+    ad: &[u8],
+    mac: &Tag,
+) -> Result<(), Error> {
+    let mut prefix = WideZeroizing::new([[0u8; 64]; N]);
+    cipher.write_prefix(&mut prefix[..blocks]);
+    let (head, keystream) = prefix[..blocks]
+        .split_first()
+        .expect("a prefix has a block");
+    let mut mac_key = Poly1305Key::default();
+    mac_key.copy_from_slice(&head[..CRYPTO_ONETIMEAUTH_POLY1305_KEYBYTES]);
+    verify_mac(mac, &mut mac_key, ciphertext.unwrap_or(data), ad)?;
+
+    match ChaCha20::xor_prefix(keystream.as_flattened(), ciphertext, data) {
+        (Some(ciphertext), rest) => cipher.apply_keystream_b2b(ciphertext, rest),
+        (None, rest) => cipher.apply_keystream(rest),
+    }
+    Ok(())
+}
+
 /// Generates the libsodium-shaped API of one ChaCha20-Poly1305-IETF
 /// construction in the invoking module.
 ///
@@ -201,7 +274,7 @@ macro_rules! impl_chacha20poly1305_aead {
         decrypt_inplace: $decrypt_inplace:ident,
     ) => {
         use $crate::classic::crypto_aead_chacha20poly1305_impl::{
-            encrypt_and_mac, poly1305_key, verify_mac,
+            encrypt_and_mac, verify_and_decrypt,
         };
 
         $(#[$keygen_inplace_meta])*
@@ -257,22 +330,6 @@ macro_rules! impl_chacha20poly1305_aead {
             Ok(())
         }
 
-        /// Authenticates the ciphertext and returns the stream positioned at
-        /// the first message block. The caller checks the message length.
-        // Inline to avoid passing the keyed stream by value across a call boundary.
-        #[inline(always)]
-        pub(crate) fn authenticated_stream(
-            ciphertext: &[u8],
-            mac: &$mac,
-            associated_data: Option<&[u8]>,
-            nonce: &$nonce,
-            key: &$key,
-        ) -> Result<$crate::chacha20::ChaCha20, $crate::error::Error> {
-            let (cipher, mut mac_key) = poly1305_key(($stream)(nonce, key));
-            verify_mac(mac, &mut mac_key, ciphertext, associated_data.unwrap_or_default())?;
-            Ok(cipher)
-        }
-
         $(#[$decrypt_detached_meta])*
         pub fn $decrypt_detached(
             message: &mut [u8],
@@ -285,9 +342,8 @@ macro_rules! impl_chacha20poly1305_aead {
             validate_length!(max $messagebytes_max, ciphertext.len(), $crate::ErrorContext::Message);
             validate_length!(exact ciphertext.len(), message.len(), $crate::ErrorContext::Message);
 
-            let mut cipher = authenticated_stream(ciphertext, mac, associated_data, nonce, key)?;
-            cipher.apply_keystream_b2b(ciphertext, message);
-            Ok(())
+            let associated_data = associated_data.unwrap_or(&[]);
+            verify_and_decrypt(($stream)(nonce, key), Some(ciphertext), message, associated_data, mac)
         }
 
         $(#[$decrypt_detached_inplace_meta])*
@@ -300,9 +356,8 @@ macro_rules! impl_chacha20poly1305_aead {
         ) -> Result<(), $crate::error::Error> {
             validate_length!(max $messagebytes_max, data.len(), $crate::ErrorContext::Message);
 
-            let mut cipher = authenticated_stream(data, mac, associated_data, nonce, key)?;
-            cipher.apply_keystream(data);
-            Ok(())
+            let associated_data = associated_data.unwrap_or(&[]);
+            verify_and_decrypt(($stream)(nonce, key), None, data, associated_data, mac)
         }
 
         $(#[$encrypt_meta])*

@@ -29,7 +29,6 @@ mod chacha20_x86_64;
 /// constructions built on this cipher.
 #[cfg(test)]
 pub(crate) use chacha20_soft::block as scalar_block;
-pub(crate) use chacha20_soft::rounds;
 #[cfg(target_arch = "x86_64")]
 use chacha20_x86_64 as vector;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -65,6 +64,13 @@ trait Kernel: Copy + core::fmt::Debug {
     #[inline]
     fn chunk(self) -> usize {
         self.blocks() * 64
+    }
+
+    /// Blocks to produce in the next run when `blocks` are left, including a
+    /// trailing partial one: by default as many as a run holds.
+    #[inline]
+    fn run_blocks(self, _blocks: usize) -> usize {
+        self.blocks()
     }
 
     /// Shortest remainder, in blocks including a trailing partial one, worth
@@ -130,19 +136,6 @@ trait Kernel: Copy + core::fmt::Debug {
         crate::stream::xor_scalar_block(state, extra_counter, extra, chacha20_soft::block);
     }
 
-    /// Writes the keystream starting at IETF block 0 into zero-filled
-    /// `output`, which fits one small run.
-    #[inline]
-    fn write_ietf_prefix(self, cipher: &ChaCha20, output: &mut [[u8; 64]]) {
-        self.xor_small(
-            &cipher.state,
-            cipher.counter(),
-            None,
-            output.as_flattened_mut(),
-            None,
-        );
-    }
-
     /// [`Kernel::xor_chunk`] for runs of at most [`vector::SMALL_BLOCKS`]
     /// blocks (`output` plus `partial`); by default as many runs as the
     /// blocks need, the partial slot filled by the last one.
@@ -156,13 +149,18 @@ trait Kernel: Copy + core::fmt::Debug {
         partial: Option<&mut [u8; 64]>,
     ) {
         debug_assert!(output.len() / 64 + usize::from(partial.is_some()) <= vector::SMALL_BLOCKS);
-        let chunk = self.chunk();
         let mut input = input;
         let mut counter = counter;
         // Split while the remaining blocks plus the partial slot exceed one
         // run, so the last run always has room for the partial slot. Whole
         // blocks only, so a split always has a full run to take.
-        while output.len() + usize::from(partial.is_some()) * 64 > chunk {
+        loop {
+            let left = output.len() / 64 + usize::from(partial.is_some());
+            let blocks = self.run_blocks(left);
+            if left <= blocks {
+                break;
+            }
+            let chunk = blocks * 64;
             debug_assert!(output.len() >= chunk);
             let (head, rest) = output.split_at_mut(chunk);
             let head_input = match input {
@@ -174,10 +172,44 @@ trait Kernel: Copy + core::fmt::Debug {
                 None => None,
             };
             self.xor_chunk(state, counter, head_input, head, None);
-            counter = counter.wrapping_add(self.blocks() as u64);
+            counter = counter.wrapping_add(blocks as u64);
             output = rest;
         }
         self.xor_chunk(state, counter, input, output, partial);
+    }
+
+    /// Blocks to produce in the first run, head included, when the head and
+    /// the data are longer than [`vector::SMALL_BLOCKS`]; `None` to produce
+    /// the head on its own or as a companion block.
+    #[inline]
+    fn head_run_blocks(self) -> Option<usize> {
+        None
+    }
+
+    /// Writes the keystream of block `counter` into the zero-filled `head`,
+    /// and continues with the blocks after it as [`Kernel::xor_small`] does,
+    /// for at most [`vector::SMALL_BLOCKS`] blocks together. By default the
+    /// data is staged through a contiguous buffer, so that one run sees plain
+    /// whole blocks.
+    #[inline]
+    fn xor_small_with_head(
+        self,
+        state: &[u32; 16],
+        counter: u64,
+        head: &mut [u8; 64],
+        input: Option<&[u8]>,
+        output: &mut [u8],
+        partial: Option<&mut [u8; 64]>,
+    ) {
+        let len = output.len();
+        let mut staged = [0u8; vector::SMALL_BLOCKS * 64];
+        let staged = &mut staged[..64 + len];
+        staged[64..].copy_from_slice(input.unwrap_or(&*output));
+        self.xor_small(state, counter, None, staged, partial);
+        head.copy_from_slice(&staged[..64]);
+        output.copy_from_slice(&staged[64..]);
+        // Only this prefix of the buffer ever held keystream.
+        zeroize_bytes(staged);
     }
 }
 
@@ -212,6 +244,8 @@ impl ChaCha20 {
     /// Bytes per run of [`apply_keystream_poly`](Self::apply_keystream_poly).
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) const POLY_CHUNK: usize = vector::POLY_CHUNK;
+    /// Most blocks [`prefix_blocks`](Self::prefix_blocks) returns.
+    pub(crate) const PREFIX_BLOCKS: usize = 8;
 
     /// RFC 8439 / libsodium `_ietf` layout: word 12 is the block counter and
     /// words 13..16 hold the 96-bit nonce.
@@ -364,7 +398,7 @@ impl ChaCha20 {
     /// `None`) and absorbs the ciphertext into `mac`, which must be at a
     /// block boundary: with the stitched kernel, every chunk's MAC after the
     /// first runs inside the next chunk's keystream run
-    /// ([`apply_keystream_poly`](Self::apply_keystream_poly)).
+    /// (`apply_keystream_poly`).
     pub(crate) fn apply_keystream_and_mac(
         &mut self,
         message: Option<&[u8]>,
@@ -391,6 +425,22 @@ impl ChaCha20 {
         mac.update(&ciphertext[mac_from..]);
     }
 
+    /// HChaCha20: the first and last rows of the permuted state, without the
+    /// feed-forward.
+    #[inline]
+    pub(crate) fn hchacha20(
+        constants: [u32; 4],
+        key: &[u8; 32],
+        input: &[u8; 16],
+        output: &mut [u8; 32],
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(kernel) = vector::HChaCha20::detect() {
+            return kernel.run(constants, key, input, output);
+        }
+        chacha20_soft::hchacha20(constants, key, input, output);
+    }
+
     /// Vector kernel for this run: the best one the CPU supports.
     #[cfg(dryoc_stream_kernel)]
     #[inline]
@@ -398,28 +448,72 @@ impl ChaCha20 {
         vector::detect()
     }
 
-    /// Pass the first `blocks` of IETF keystream to `consume` if they fit
-    /// one small vector run. Rejected runs need no cipher or scratch wipe.
-    #[cfg(dryoc_stream_kernel)]
-    pub(crate) fn with_ietf_prefix<const N: usize>(
-        key: &[u8; 32],
-        nonce: &[u8; 12],
-        blocks: usize,
-        consume: impl FnOnce(&mut [[u8; 64]]),
-    ) -> bool {
-        let Some(kernel) = Self::kernel() else {
-            return false;
-        };
-        let max = N.min(vector::SMALL_BLOCKS).min(kernel.blocks());
-        if !(kernel.small_min_blocks()..=max).contains(&blocks) {
-            return false;
+    /// How many of the next `blocks` blocks of keystream to produce together
+    /// when only the first ones are needed at once, as the MAC key is before a
+    /// message is decrypted: those that a vector run adds to them for less
+    /// than they cost later. Zero if there are none.
+    pub(crate) fn prefix_blocks(blocks: usize) -> usize {
+        #[cfg(dryoc_stream_kernel)]
+        if let Some(kernel) = Self::kernel() {
+            let max = Self::PREFIX_BLOCKS
+                .min(vector::SMALL_BLOCKS)
+                .min(kernel.blocks());
+            return if blocks < kernel.fused_head_min_blocks().max(2) {
+                0
+            } else if blocks <= max {
+                blocks
+            } else {
+                kernel.head_run_blocks().unwrap_or(0)
+            };
         }
-        let mut batch = crate::utils::WideZeroizing::new([[0; 64]; N]);
-        let data = &mut batch[..blocks];
-        let cipher = Self::ietf(key, nonce, 0);
-        kernel.write_ietf_prefix(&cipher, data);
-        consume(data);
-        true
+        let _ = blocks;
+        0
+    }
+
+    /// Fills the zeroed `prefix` with the next blocks of keystream, for
+    /// [`prefix_blocks`](Self::prefix_blocks) blocks with a single run.
+    #[inline]
+    pub(crate) fn write_prefix(&mut self, prefix: &mut [[u8; 64]]) {
+        #[cfg(dryoc_stream_kernel)]
+        if let Some(kernel) = Self::kernel()
+            && (kernel.small_min_blocks()..=vector::SMALL_BLOCKS.min(kernel.blocks()))
+                .contains(&prefix.len())
+        {
+            let blocks = prefix.len() as u64;
+            let output = prefix.as_flattened_mut();
+            kernel.xor_small(&self.state, self.counter(), None, output, None);
+            self.advance_counter(blocks);
+            return;
+        }
+        self.apply_keystream(prefix.as_flattened_mut());
+    }
+
+    /// Writes `input` (or `data` itself) XORed with `keystream`, a prefix
+    /// already produced ([`prefix_blocks`](Self::prefix_blocks)), into the front
+    /// of `data`, and returns what is left of both.
+    #[inline]
+    pub(crate) fn xor_prefix<'a, 'b>(
+        keystream: &[u8],
+        input: Option<&'a [u8]>,
+        data: &'b mut [u8],
+    ) -> (Option<&'a [u8]>, &'b mut [u8]) {
+        let (front, rest) = data.split_at_mut(keystream.len().min(data.len()));
+        let keystream = &keystream[..front.len()];
+        match input {
+            Some(input) => {
+                let (input, input_rest) = input.split_at(front.len());
+                for ((out, byte), ks) in front.iter_mut().zip(input).zip(keystream) {
+                    *out = byte ^ ks;
+                }
+                (Some(input_rest), rest)
+            }
+            None => {
+                for (byte, ks) in front.iter_mut().zip(keystream) {
+                    *byte ^= ks;
+                }
+                (None, rest)
+            }
+        }
     }
 
     /// Writes the raw keystream of the current block into the zero-filled
@@ -535,10 +629,11 @@ impl ChaCha20 {
         self.advance_counter(1);
     }
 
-    /// Produces `head` and all of `sink` in one small vector run when they fit
-    /// ([`vector::SMALL_BLOCKS`] blocks including a trailing partial one), the
-    /// data staged through a contiguous buffer so the kernel sees plain whole
-    /// blocks. Hands the untouched sink back when they do not fit.
+    /// Produces `head` and all of `sink` in small vector runs when they fit
+    /// ([`vector::SMALL_BLOCKS`] blocks including a trailing partial one), or
+    /// `head` with the first blocks of `sink` where the kernel has a run for
+    /// that ([`Kernel::head_run_blocks`]). Hands the untouched sink back
+    /// otherwise.
     #[cfg(dryoc_stream_kernel)]
     fn apply_with_head_fused<S: Sink>(
         &mut self,
@@ -546,42 +641,36 @@ impl ChaCha20 {
         head: &mut [u8; 64],
         mut sink: S,
     ) -> Result<(), S> {
-        let blocks = 1 + sink.len().div_ceil(64);
-        if sink.is_empty()
-            || blocks > vector::SMALL_BLOCKS
-            || blocks < kernel.fused_head_min_blocks()
-        {
+        let len = sink.len();
+        let blocks = 1 + len.div_ceil(64);
+        if sink.is_empty() || blocks < kernel.fused_head_min_blocks() {
             return Err(sink);
         }
-        let len = sink.len();
-        let whole = len / 64 * 64;
-        let mut staged = [0u8; vector::SMALL_BLOCKS * 64];
-        let (input, output) = sink.take(len);
-        staged[64..64 + len].copy_from_slice(input.unwrap_or(&*output));
-        // Whole blocks (head included) go through the kernel's output; a
-        // partial final block is filled through the partial slot, whose
-        // keystream is XORed into the staged data afterwards.
-        let (kernel_output, partial_data) = staged[..64 + len].split_at_mut(64 + whole);
+        let (whole, partial_tail) = if blocks <= vector::SMALL_BLOCKS {
+            (len / 64 * 64, len % 64)
+        } else if let Some(run) = kernel.head_run_blocks() {
+            ((run - 1) * 64, 0)
+        } else {
+            return Err(sink);
+        };
         let mut partial = [0u8; 64];
-        let has_partial = !partial_data.is_empty();
-        kernel.xor_small(
+        let (input, output) = sink.take(whole);
+        kernel.xor_small_with_head(
             &self.state,
             self.counter(),
-            None,
-            kernel_output,
-            has_partial.then_some(&mut partial),
+            head,
+            input,
+            output,
+            (partial_tail > 0).then_some(&mut partial),
         );
-        for (byte, ks) in partial_data.iter_mut().zip(&partial) {
-            *byte ^= ks;
-        }
-        head.copy_from_slice(&staged[..64]);
-        output.copy_from_slice(&staged[64..64 + len]);
-        // Only the written prefix of `staged` ever held keystream.
-        zeroize_bytes(&mut staged[..64 + len]);
-        if has_partial {
+        self.advance_counter(1 + (whole / 64) as u64);
+        if partial_tail > 0 {
+            self.advance_counter(1);
+            sink.xor(&partial[..partial_tail]);
             zeroize_bytes(&mut partial);
+        } else if !sink.is_empty() {
+            self.apply_using(Some(kernel), sink);
         }
-        self.advance_counter(blocks as u64);
         Ok(())
     }
 
@@ -605,9 +694,9 @@ impl ChaCha20 {
             // it is asked for, so from `tail_min_blocks` on (or
             // `small_min_blocks`, for a tail that fits a small run) even a
             // partly used one beats a run of dependent scalar blocks.
-            let chunk = kernel.chunk();
             loop {
                 let blocks = sink.len().div_ceil(64);
+                let chunk = kernel.run_blocks(blocks) * 64;
                 let small = blocks <= vector::SMALL_BLOCKS;
                 let min_blocks = if small {
                     kernel.small_min_blocks()
@@ -1188,9 +1277,9 @@ mod tests {
                 let tail_min = kernel.tail_min_blocks() * 64;
                 let chunk = kernel.chunk();
                 lens.extend([
-                    tail_min - 65,
-                    tail_min - 64,
-                    tail_min - 63,
+                    tail_min.saturating_sub(65),
+                    tail_min.saturating_sub(64),
+                    tail_min.saturating_sub(63),
                     tail_min - 1,
                     tail_min,
                     tail_min + 32,
@@ -1205,7 +1294,7 @@ mod tests {
                     chunk + 63,
                     chunk + 64,
                     chunk + 65,
-                    chunk + tail_min - 65,
+                    chunk + tail_min - 64,
                     chunk + tail_min - 1,
                     chunk + tail_min + 32,
                     2 * chunk - 64,

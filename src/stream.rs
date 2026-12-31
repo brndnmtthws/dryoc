@@ -145,8 +145,11 @@ impl Sink for BufferToBuffer<'_> {
 /// XORed into `output[i]` (from `input[i]`, or in place when `input` is
 /// `None`); block `output.len()` is XORed into `partial` when given, which
 /// the caller zero-fills to receive raw keystream; later blocks are
-/// discarded.
+/// discarded. With a `head`, that is block 0 and the others follow it. The
+/// indices count from `first`, for destinations that take several runs.
 pub(crate) struct Dest<'a> {
+    first: usize,
+    head: Option<&'a mut [u8; 64]>,
     input: Option<&'a [[u8; 64]]>,
     output: &'a mut [[u8; 64]],
     partial: Option<&'a mut [u8; 64]>,
@@ -167,10 +170,38 @@ impl<'a> Dest<'a> {
         debug_assert!(output.len() <= max_blocks * 64 && output.len().is_multiple_of(64));
         debug_assert!(input.is_none_or(|input| input.len() == output.len()));
         Self {
+            first: 0,
+            head: None,
             input: input.map(|input| input.as_chunks::<64>().0),
             output: output.as_chunks_mut::<64>().0,
             partial,
         }
+    }
+
+    /// Puts the zero-filled `head`, which receives raw keystream, before the
+    /// other blocks.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn with_head(self, head: &'a mut [u8; 64]) -> Self {
+        Self {
+            head: Some(head),
+            ..self
+        }
+    }
+
+    /// The number of blocks that have a destination.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn blocks(&self) -> usize {
+        usize::from(self.head.is_some()) + self.output.len() + usize::from(self.partial.is_some())
+            - self.first
+    }
+
+    /// Leaves the next `blocks` blocks behind, after a run for them.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) fn skip(&mut self, blocks: usize) {
+        self.first += blocks;
     }
 
     /// `(source, destination)` for block `i`, where a `None` source means
@@ -178,6 +209,13 @@ impl<'a> Dest<'a> {
     /// `z`, which adds no copy: it only sees the input blocks and `i`.
     #[inline(always)]
     pub(crate) fn block(&mut self, i: usize) -> Option<(Option<&[u8; 64]>, &mut [u8; 64])> {
+        let mut i = self.first + i;
+        if let Some(head) = self.head.as_deref_mut() {
+            match i.checked_sub(1) {
+                Some(rest) => i = rest,
+                None => return Some((None, head)),
+            }
+        }
         if i < self.output.len() {
             Some((self.input.map(|input| &input[i]), &mut self.output[i]))
         } else if i == self.output.len() {
