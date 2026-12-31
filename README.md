@@ -59,24 +59,24 @@ Pass `None` if you only need to protect the message. To tie the message to a rec
 
 ## Performance
 
-The table compares dryoc with libsodium 1.0.22 on the same buffers and a single core. Every row measures dryoc compiled with `-Ctarget-cpu=native`. Results depend on the processor, operation, and message size.
+The table compares dryoc with libsodium 1.0.23 on the same buffers and a single core, in default builds. Results depend on the processor, operation, and message size.
 
 | Workload | Intel Xeon 6975P-C (AVX-512) | Arm Neoverse V3 (NEON/SVE2) |
 | --- | ---: | ---: |
-| **Poly1305 (1 MiB)** | **4.29x faster** | **3.64x faster** |
-| **XSalsa20-Poly1305 (1 MiB)** | **2.71x faster** | **3.99x faster** |
-| **XSalsa20-Poly1305 (1 KiB)** | **3.27x faster** | **2.66x faster** |
-| **BLAKE2b (694 kB)** | **1.17x faster** | **1.42x faster** |
-| **X25519 public-key derivation** | **2.29x faster** | **1.74x faster** |
-| **X25519 shared-secret computation** | **1.54x faster** | **1.84x faster** |
-| **Secretstream push (64 B)** | **1.97x faster** | **2.09x faster** |
-| **Secretstream push (16 KiB)** | **1.69x faster** | **6.03x faster** |
-
-See the X25519 and secretstream timings on [Intel](BENCHMARKS.md#x25519-and-secretstream-on-intel) and [Arm](BENCHMARKS.md#x25519-and-secretstream-on-arm), including builds without `target-cpu=native`.
+| **Poly1305 (1 MiB)** | **4.20x faster** | **3.67x faster** |
+| **XSalsa20-Poly1305 (1 MiB)** | **1.74x faster** | **4.01x faster** |
+| **XSalsa20-Poly1305 (1 KiB)** | **3.13x faster** | **2.73x faster** |
+| **BLAKE2b (694 kB)** | **1.21x faster** | **1.35x faster** |
+| **X25519 public-key derivation** | **1.86x faster** | **1.66x faster** |
+| **X25519 shared-secret computation** | **1.49x faster** | **1.83x faster** |
+| **Secretstream push (64 B)** | **1.84x faster** | **1.91x faster** |
+| **Secretstream push (16 KiB)** | **1.71x faster** | **6.01x faster** |
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 
-With `std`, CPU extensions are detected at runtime and no special compiler flags are required; [without `std`](#no_std-support), they are selected from compile-time target features. In the native builds on these two CPUs, ML-KEM-768 and X-Wing operations measured **1.5×–3.4×** as fast as libsodium. See [BENCHMARKS.md](BENCHMARKS.md#key-encapsulation-ml-kem-768-and-x-wing) for the per-operation timings.
+ML-KEM-768 and X-Wing operations measured **1.8×–6.2×** as fast as libsodium on these two CPUs. See [BENCHMARKS.md](BENCHMARKS.md) for more operations and CPUs.
+
+With `std`, CPU extensions are detected at runtime and no special compiler flags are required; [without `std`](#no_std-support), they are selected from compile-time target features.
 
 ---
 
