@@ -121,7 +121,6 @@ macro_rules! unroll16 {
 macro_rules! compression {
     (
         $name:ident,
-        $inline_name:ident,
         $word:ty,
         $k:ident,
         $wipe:ident,
@@ -132,15 +131,6 @@ macro_rules! compression {
     ) => {
         /// Compresses `blocks` into `state`.
         pub(crate) fn $name(state: &mut [$word; 8], blocks: &[[u8; 16 * size_of::<$word>()]]) {
-            $inline_name(state, blocks);
-        }
-
-        /// The body, for callers that enable target features.
-        #[inline(always)]
-        pub(crate) fn $inline_name(
-            state: &mut [$word; 8],
-            blocks: &[[u8; 16 * size_of::<$word>()]],
-        ) {
             if blocks.is_empty() {
                 return;
             }
@@ -194,7 +184,6 @@ macro_rules! compression {
 
 compression!(
     compress256,
-    compress256_inline,
     u32,
     K32,
     zeroize_u32s,
@@ -205,7 +194,6 @@ compression!(
 );
 compression!(
     compress512,
-    compress512_inline,
     u64,
     K64,
     zeroize_u64s,
@@ -221,22 +209,17 @@ mod tests {
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
     use super::*;
+    use crate::utils::test_util::XorShift64;
 
     // Exercise the fallback directly even on CPUs with both SHA extensions.
     #[test]
     fn portable_compression_matches_rustcrypto() {
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let mut s32 = core::array::from_fn(|_| next() as u32);
-        let mut s64 = core::array::from_fn(|_| next());
+        let mut rng = XorShift64::new(0x9e37_79b9_7f4a_7c15);
+        let mut s32 = core::array::from_fn(|_| rng.next_u64() as u32);
+        let mut s64 = core::array::from_fn(|_| rng.next_u64());
         let mut expected32 = s32;
         let mut expected64 = s64;
-        let input: [u8; 17 * 128] = core::array::from_fn(|_| next() as u8);
+        let input: [u8; 17 * 128] = core::array::from_fn(|_| rng.next_u64() as u8);
         for n in 0..=17 {
             let blocks = &input.as_chunks::<64>().0[..n];
             compress256(&mut s32, blocks);

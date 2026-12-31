@@ -44,15 +44,16 @@ pub(crate) fn pad<const N: usize>(chunks: &mut [[u8; 16]; N], rest: &[u8], bits:
 ///
 /// - `$name`: the hasher type; leading attributes (docs) are applied to it.
 /// - `$algo`: the algorithm name for the generated method docs.
-/// - `$word` / `$word_bytes`: the state word type and its width in bytes; the
-///   digest is the state in big-endian words.
-/// - `$len` / `$length_bytes`: the message length counter type and its width in
-///   bytes, which is also the width of the bit-length field in the final block.
+/// - `$word`: the state word type; the digest is the state in big-endian words.
+/// - `$len`: the message length counter type, as wide as the bit-length field
+///   in the final block.
 /// - `$block_bytes`: the block size in bytes.
 /// - `$digest_bytes`: the digest size constant.
 /// - `$iv`: the initial state, `[$word; 8]`.
 /// - `$compress`: `fn(&mut [$word; 8], &[[u8; $block_bytes]])`, compressing
 ///   whole blocks into the state.
+/// - `$compress2`: `fn(&mut [$word; 8], &[u8; $block_bytes], &mut [$word; 8],
+///   &[u8; $block_bytes])`, compressing one block into each of two states.
 /// - `$wipe_words`: the function of `crate::utils` that zeroizes `$word`s.
 macro_rules! sha2_hasher {
     (
@@ -60,13 +61,12 @@ macro_rules! sha2_hasher {
         pub struct $name:ident;
         algorithm: $algo:literal,
         word: $word:ty,
-        word_bytes: $word_bytes:literal,
         length: $len:ty,
-        length_bytes: $length_bytes:literal,
         block_bytes: $block_bytes:expr,
         digest_bytes: $digest_bytes:expr,
         iv: $iv:expr,
         compress: $compress:path,
+        compress2: $compress2:path,
         wipe_words: $wipe_words:ident,
     ) => {
         $(#[$meta])*
@@ -78,11 +78,6 @@ macro_rules! sha2_hasher {
             /// Total bytes absorbed so far.
             len: $len,
         }
-
-        const _: () = {
-            assert!(core::mem::size_of::<$word>() == $word_bytes);
-            assert!(core::mem::size_of::<$len>() == $length_bytes);
-        };
 
         impl $name {
             #[doc = concat!("Returns a new ", $algo, " hasher instance.")]
@@ -96,17 +91,24 @@ macro_rules! sha2_hasher {
                 }
             }
 
-            /// Absorbs exactly `block` (one full block) into this fresh hasher,
-            /// for the HMAC key pads: one compression with no buffering.
+            /// Absorbs `a` into the fresh hasher `self` and `b` into the fresh
+            /// hasher `other` (the HMAC inner and outer key blocks) without
+            /// buffering.
             ///
-            /// The key-equivalent chaining state is compressed in place, so
-            /// the only copy is the hasher's own, which is wiped on drop (out
-            /// of line at opt-level `z`, it still gets only `&mut self`).
+            /// The key-equivalent chaining states are compressed in place, so
+            /// the only copies are the hashers' own, which are wiped on drop.
             #[inline]
-            pub(crate) fn absorb_key_block(&mut self, block: &[u8; $block_bytes]) {
+            pub(crate) fn absorb_key_blocks(
+                &mut self,
+                a: &[u8; $block_bytes],
+                other: &mut Self,
+                b: &[u8; $block_bytes],
+            ) {
                 debug_assert!(self.len == 0 && self.buflen == 0);
-                $compress(&mut self.state, core::slice::from_ref(block));
+                debug_assert!(other.len == 0 && other.buflen == 0);
+                $compress2(&mut self.state, a, &mut other.state, b);
                 self.len = $block_bytes as _;
+                other.len = $block_bytes as _;
             }
 
             /// A fresh hasher whose length counter claims `len` bytes were
@@ -153,7 +155,7 @@ macro_rules! sha2_hasher {
                     $compress(state, blocks);
                 }
                 let bits = len.wrapping_mul(8) as u128;
-                if rest.len() < $block_bytes - $length_bytes {
+                if rest.len() < $block_bytes - size_of::<$len>() {
                     let mut tail = [[0u8; 16]; $block_bytes / 16];
                     $crate::sha2::pad(&mut tail, rest, bits);
                     $compress(state, tail.as_flattened().as_chunks().0);
@@ -164,32 +166,10 @@ macro_rules! sha2_hasher {
                     $compress(state, tail.as_flattened().as_chunks().0);
                     $crate::utils::zeroize_bytes(tail.as_flattened_mut());
                 }
-                for (chunk, word) in output.as_chunks_mut::<$word_bytes>().0.iter_mut().zip(state) {
+                let chunks = output.as_chunks_mut::<{ size_of::<$word>() }>().0;
+                for (chunk, word) in chunks.iter_mut().zip(state) {
                     *chunk = word.to_be_bytes();
                 }
-            }
-
-            #[doc = concat!("One-time interface to compute ", $algo, " digest for `input`.")]
-            #[must_use]
-            pub fn compute<
-                Output: $crate::types::NewByteArray<$digest_bytes>,
-                Input: $crate::types::Bytes + ?Sized,
-            >(
-                input: &Input,
-            ) -> Output {
-                let mut hash = Output::new_byte_array();
-                Self::compute_into_bytes(&mut hash, input);
-                hash
-            }
-
-            #[doc = concat!(
-                "Wrapper around [`", stringify!($name), "::compute`], returning a [`Vec`](alloc::vec::Vec). Provided for\n",
-                "convenience."
-            )]
-            #[cfg(feature = "alloc")]
-            #[must_use]
-            pub fn compute_to_vec<Input: $crate::types::Bytes + ?Sized>(input: &Input) -> alloc::vec::Vec<u8> {
-                Self::compute::<$crate::types::StackByteArray<$digest_bytes>, _>(input).to_vec()
             }
 
             #[doc = concat!("Updates ", $algo, " hash state with `input`.")]
@@ -218,24 +198,6 @@ macro_rules! sha2_hasher {
                 self.buflen = rest.len();
             }
 
-            /// Consumes hasher and return final computed hash.
-            #[must_use]
-            pub fn finalize<Output: $crate::types::NewByteArray<$digest_bytes>>(mut self) -> Output {
-                // In place, so `self` is not copied into another frame and
-                // its own storage is what drops (wipes).
-                let mut hash = Output::new_byte_array();
-                self.finalize_in_place(hash.as_mut_array());
-                hash
-            }
-
-            /// Consumes hasher and writes final computed hash into `output`.
-            pub fn finalize_into_bytes<Output: $crate::types::MutByteArray<$digest_bytes>>(
-                mut self,
-                output: &mut Output,
-            ) {
-                self.finalize_in_place(output.as_mut_array());
-            }
-
             /// [`Self::finalize_into_bytes`] without moving the hasher, for
             /// callers that own it in place (HMAC); the hasher is spent
             /// afterwards and must only be dropped, which wipes it.
@@ -260,15 +222,7 @@ macro_rules! sha2_hasher {
                 }
             }
 
-            /// Consumes hasher and returns final computed hash as a
-            /// [`Vec`](alloc::vec::Vec).
-            #[cfg(feature = "alloc")]
-            #[must_use]
-            pub fn finalize_to_vec(mut self) -> alloc::vec::Vec<u8> {
-                let mut hash = $crate::types::StackByteArray::<$digest_bytes>::default();
-                self.finalize_in_place(hash.as_mut_array());
-                hash.to_vec()
-            }
+            $crate::sha2::digest_methods!($name, $algo, $digest_bytes);
         }
 
         impl Default for $name {
@@ -290,28 +244,207 @@ macro_rules! sha2_hasher {
 
 pub(crate) use sha2_hasher;
 
-/// The length field both instantiations share, on the inputs where a
-/// counter bug would show.
+/// The methods a fixed-output hasher (SHA-2 or SHA-3) derives from its `new`,
+/// `compute_into_bytes` and `finalize_in_place`, for use inside its `impl`.
+macro_rules! digest_methods {
+    ($name:ident, $algo:literal, $digest_bytes:expr) => {
+        #[doc = concat!("One-time interface to compute ", $algo, " digest for `input`.")]
+        #[must_use]
+        pub fn compute<
+            Output: $crate::types::NewByteArray<$digest_bytes>,
+            Input: $crate::types::Bytes + ?Sized,
+        >(
+            input: &Input,
+        ) -> Output {
+            let mut hash = Output::new_byte_array();
+            Self::compute_into_bytes(&mut hash, input);
+            hash
+        }
+
+        #[doc = concat!(
+            "Wrapper around [`", stringify!($name), "::compute`], returning a [`Vec`](alloc::vec::Vec). Provided for\n",
+            "convenience."
+        )]
+        #[cfg(feature = "alloc")]
+        #[must_use]
+        pub fn compute_to_vec<Input: $crate::types::Bytes + ?Sized>(input: &Input) -> alloc::vec::Vec<u8> {
+            Self::compute::<$crate::types::StackByteArray<$digest_bytes>, _>(input).to_vec()
+        }
+
+        /// Consumes hasher and return final computed hash.
+        #[must_use]
+        pub fn finalize<Output: $crate::types::NewByteArray<$digest_bytes>>(mut self) -> Output {
+            // In place, here and below, so `self` is not copied into another
+            // frame and its own storage is what drops (wipes).
+            let mut hash = Output::new_byte_array();
+            self.finalize_in_place(hash.as_mut_array());
+            hash
+        }
+
+        /// Consumes hasher and writes final computed hash into `output`.
+        pub fn finalize_into_bytes<Output: $crate::types::MutByteArray<$digest_bytes>>(
+            mut self,
+            output: &mut Output,
+        ) {
+            self.finalize_in_place(output.as_mut_array());
+        }
+
+        /// Consumes hasher and returns final computed hash as a
+        /// [`Vec`](alloc::vec::Vec).
+        #[cfg(feature = "alloc")]
+        #[must_use]
+        pub fn finalize_to_vec(mut self) -> alloc::vec::Vec<u8> {
+            let mut hash = $crate::types::StackByteArray::<$digest_bytes>::default();
+            self.finalize_in_place(hash.as_mut_array());
+            hash.to_vec()
+        }
+    };
+}
+pub(crate) use digest_methods;
+
+/// Tests of what both instantiations share, and checks that `sha256` and
+/// `sha512` run with their own types.
 #[cfg(all(test, feature = "alloc"))]
-mod tests {
+pub(crate) mod tests {
+    use core::fmt::Debug;
+
     use crate::sha256::Sha256;
     use crate::sha512::Sha512;
     use crate::test_prelude::*;
+    use crate::utils::test_util::{XorShift64, pattern};
 
-    const SHA256_IV: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    const SHA512_IV: [u64; 8] = [
-        0x6a09e667f3bcc908,
-        0xbb67ae8584caa73b,
-        0x3c6ef372fe94f82b,
-        0xa54ff53a5f1d36f1,
-        0x510e527fade682d1,
-        0x9b05688c2b3e6c1f,
-        0x1f83d9abfb41bd6b,
-        0x5be0cd19137e2179,
-    ];
+    /// Every buffer fill level and padding boundary, in one call and in
+    /// irregular pieces, against `expected`.
+    pub(crate) fn check_lengths_and_chunkings(
+        block: usize,
+        compute: impl Fn(&[u8]) -> Vec<u8>,
+        hash_pieces: impl Fn(&[&[u8]]) -> Vec<u8>,
+        expected: impl Fn(&[u8]) -> Vec<u8>,
+    ) {
+        let message = pattern(10 * block);
+        for len in (0..3 * block + 16)
+            .chain(
+                [4, 8, 10]
+                    .into_iter()
+                    .flat_map(|n| n * block - 1..=n * block + 1),
+            )
+            .filter(|&len| len <= message.len())
+        {
+            let message = &message[..len];
+            let expected = expected(message);
+            assert_eq!(compute(message), expected, "len {len}");
+
+            let mut pieces = vec![];
+            let mut rest = message;
+            for piece in [1, 7, block - 1, block, block + 1, 3 * block / 2, 3]
+                .iter()
+                .cycle()
+            {
+                if rest.is_empty() {
+                    break;
+                }
+                let (piece, after) = rest.split_at(rest.len().min(*piece));
+                pieces.push(piece);
+                rest = after;
+            }
+            assert_eq!(hash_pieces(&pieces), expected, "chunked len {len}");
+        }
+    }
+
+    /// Empty updates at every buffer state and updates that end exactly on
+    /// a block boundary from a partially filled buffer, a whole block from an
+    /// empty buffer, and finalization from both an empty and an almost-full
+    /// buffer, against `expected`.
+    pub(crate) fn check_empty_and_exact_fill_updates(
+        block: usize,
+        hash_pieces: impl Fn(&[&[u8]]) -> Vec<u8>,
+        expected: impl Fn(&[u8]) -> Vec<u8>,
+    ) {
+        let message = pattern(3 * block);
+        for len in [
+            block,
+            block + 1,
+            2 * block,
+            2 * block + 1,
+            3 * block - 1,
+            3 * block,
+        ] {
+            let message = &message[..len];
+            let mut cuts: Vec<usize> = [0, 1, block, 2 * block, 3 * block - 1, len]
+                .into_iter()
+                .filter(|&cut| cut <= len)
+                .collect();
+            cuts.dedup();
+            let mut pieces = vec![&b""[..]];
+            for window in cuts.windows(2) {
+                pieces.extend([&message[window[0]..window[1]], b""]);
+            }
+            assert_eq!(hash_pieces(&pieces), expected(message), "len {len}");
+        }
+    }
+
+    /// `compress` against `expected` for every block count around the kernels'
+    /// loop boundaries, including the empty run.
+    pub(crate) fn check_compress<W: Copy + Debug + PartialEq, const B: usize>(
+        iv: [W; 8],
+        compress: impl Fn(&mut [W; 8], &[[u8; B]]),
+        expected: impl Fn(&mut [W; 8], &[[u8; B]]),
+    ) {
+        let blocks: Vec<[u8; B]> = (0..if cfg!(miri) { 5 } else { 40 })
+            .map(|b| {
+                core::array::from_fn(|i| ((b * B + i) as u32).wrapping_mul(2654435761) as u8 >> 1)
+            })
+            .collect();
+        for n in 0..=blocks.len() {
+            let mut expected_state = iv;
+            let mut actual = iv;
+            expected(&mut expected_state, &blocks[..n]);
+            compress(&mut actual, &blocks[..n]);
+            assert_eq!(actual, expected_state, "{n} blocks");
+        }
+    }
+
+    /// `compress2` against two single compressions with `expected`, on edge
+    /// and random blocks, from the IV and from the states so far.
+    pub(crate) fn check_compress2<W: Copy + Debug + PartialEq, const B: usize>(
+        iv: [W; 8],
+        compress2: impl Fn(&mut [W; 8], &[u8; B], &mut [W; 8], &[u8; B]),
+        expected: impl Fn(&mut [W; 8], &[[u8; B]]),
+    ) {
+        let mut rng = XorShift64::new(0x1234_5678_9abc_def0);
+        let (mut a, mut b) = (iv, iv);
+        for i in 0..if cfg!(miri) { 4 } else { 500 } {
+            let mut random = || core::array::from_fn(|_| rng.next_u64() as u8);
+            let (x, y) = match i {
+                0 => ([0; B], [0xff; B]),
+                1 => ([0xff; B], [0xff; B]),
+                _ => (random(), random()),
+            };
+            let (mut expected_a, mut expected_b) = (a, b);
+            expected(&mut expected_a, &[x]);
+            expected(&mut expected_b, &[y]);
+            compress2(&mut a, &x, &mut b, &y);
+            assert_eq!(a, expected_a, "state a {i}");
+            assert_eq!(b, expected_b, "state b {i}");
+        }
+    }
+
+    /// Absorbing both HMAC key blocks at once leaves each hasher as a
+    /// one-block update would.
+    #[test]
+    fn test_absorb_key_blocks_matches_updates() {
+        macro_rules! check {
+            ($hasher:ident, $block_bytes:literal) => {
+                let (ipad, opad) = ([0x36; $block_bytes], [0x5c; $block_bytes]);
+                let (mut inner, mut outer) = ($hasher::new(), $hasher::new());
+                inner.absorb_key_blocks(&ipad, &mut outer, &opad);
+                assert_eq!(inner.finalize_to_vec(), $hasher::compute_to_vec(&ipad));
+                assert_eq!(outer.finalize_to_vec(), $hasher::compute_to_vec(&opad));
+            };
+        }
+        check!(Sha256, 64);
+        check!(Sha512, 128);
+    }
 
     /// FIPS 180-4 §5.1 padding of `tail` as the end of a message of
     /// `total_bits` bits: `0x80`, zeros, then the big-endian bit length in
@@ -346,7 +479,7 @@ mod tests {
                 let mut hasher = Sha256::with_absorbed_len(absorbed);
                 hasher.update(&tail);
                 let total_bits = (u128::from(absorbed) + tail.len() as u128) * 8;
-                let mut state = SHA256_IV;
+                let mut state = crate::sha256::IV;
                 sha2::block_api::compress256(&mut state, &padded::<64, 8>(&tail, total_bits));
                 let expected: Vec<u8> = state.iter().flat_map(|w| w.to_be_bytes()).collect();
                 assert_eq!(
@@ -363,7 +496,7 @@ mod tests {
                 let mut hasher = Sha512::with_absorbed_len(absorbed);
                 hasher.update(&tail);
                 let total_bits = (absorbed + tail.len() as u128) * 8;
-                let mut state = SHA512_IV;
+                let mut state = crate::sha512::IV;
                 sha2::block_api::compress512(&mut state, &padded::<128, 16>(&tail, total_bits));
                 let expected: Vec<u8> = state.iter().flat_map(|w| w.to_be_bytes()).collect();
                 assert_eq!(

@@ -653,6 +653,40 @@ pub(crate) mod test_util {
         (0..len).map(|i| (i * 31 % 251) as u8).collect()
     }
 
+    /// Asserts that a hash with `block`-byte blocks gives `expected` for
+    /// `message`: in one shot, in one update, in `block`-sized updates and, for
+    /// up to two blocks, one byte at a time with empty updates in between.
+    pub(crate) fn check_hash<S, const N: usize>(
+        message: &[u8],
+        expected: &[u8],
+        block: usize,
+        one_shot: impl Fn(&mut [u8; N], &[u8]),
+        init: impl Fn() -> S,
+        update: impl Fn(&mut S, &[u8]),
+        finalize: impl Fn(S, &mut [u8; N]),
+    ) {
+        let len = message.len();
+        let mut digest = [0u8; N];
+        one_shot(&mut digest, message);
+        assert_eq!(digest.as_slice(), expected, "one-shot, len {len}");
+
+        let check = |label: &str, pieces: &mut dyn Iterator<Item = &[u8]>| {
+            let mut state = init();
+            for piece in pieces {
+                update(&mut state, piece);
+            }
+            let mut digest = [0u8; N];
+            finalize(state, &mut digest);
+            assert_eq!(digest.as_slice(), expected, "{label}, len {len}");
+        };
+        check("one update", &mut core::iter::once(message));
+        check("block updates", &mut message.chunks(block));
+        if len <= 2 * block {
+            let bytes = message.chunks(1).flat_map(|byte| [byte, b""]);
+            check("byte updates", &mut core::iter::once(&b""[..]).chain(bytes));
+        }
+    }
+
     /// Deterministic xorshift64 generator for reproducible random test inputs.
     pub(crate) struct XorShift64(u64);
 
