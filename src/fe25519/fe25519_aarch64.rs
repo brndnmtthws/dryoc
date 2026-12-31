@@ -9,6 +9,131 @@
 
 use super::MASK51;
 
+/// Carries each column's bits above 51 into the next; the top carry wraps to
+/// column 0 as 19 * carry, and one more carry from column 0 to 1 leaves every
+/// limb below 2^51 + 2^13.
+macro_rules! serial_carry {
+    () => {
+        concat!(
+            "extr {t0}, {h0}, {l0}, #51\n",
+            "adds {l1}, {l1}, {t0}\n",
+            "adc {h1}, {h1}, xzr\n",
+            "and {l0}, {l0}, {mask}\n",
+            "extr {t0}, {h1}, {l1}, #51\n",
+            "adds {l2}, {l2}, {t0}\n",
+            "adc {h2}, {h2}, xzr\n",
+            "and {l1}, {l1}, {mask}\n",
+            "extr {t0}, {h2}, {l2}, #51\n",
+            "adds {l3}, {l3}, {t0}\n",
+            "adc {h3}, {h3}, xzr\n",
+            "and {l2}, {l2}, {mask}\n",
+            "extr {t0}, {h3}, {l3}, #51\n",
+            "adds {l4}, {l4}, {t0}\n",
+            "adc {h4}, {h4}, xzr\n",
+            "and {l3}, {l3}, {mask}\n",
+            "extr {t0}, {h4}, {l4}, #51\n",
+            "and {l4}, {l4}, {mask}\n",
+            "madd {l0}, {t0}, {n19}, {l0}\n",
+            "add {l1}, {l1}, {l0}, lsr #51\n",
+            "and {l0}, {l0}, {mask}",
+        )
+    };
+}
+
+/// Square of `$a`: the columns as `{l}:{h}` pairs, whose symmetric cross terms
+/// are formed once from doubled limbs, then the `$carry` template that reduces
+/// them to `{l0}` to `{l4}`.
+macro_rules! square_block {
+    ($a:ident, $($carry:expr),+ $(,)?) => {{
+        let (l0, l1, l2, l3, l4): (u64, u64, u64, u64, u64);
+        // SAFETY: as for `mul`: register-only arithmetic with every written
+        // register declared, no memory or stack access.
+        unsafe {
+            core::arch::asm!(
+                // Doubled and 19-scaled limbs shared by the symmetric products.
+                "lsl {d0}, {a0}, #1",
+                "lsl {d1}, {a1}, #1",
+                // 19 * a3 and 19 * a4 as 17x + 2x: two single-cycle adds
+                // instead of a multiply at the head of the chain.
+                "add {s3}, {a3}, {a3}, lsl #4",
+                "add {s4}, {a4}, {a4}, lsl #4",
+                "add {s3}, {s3}, {a3}, lsl #1",
+                "add {s4}, {s4}, {a4}, lsl #1",
+                "lsl {w3}, {s3}, #1",
+                "lsl {w4}, {s4}, #1",
+                // column 0: a0*a0 + d1*s4 + a2*w3
+                "mul {l0}, {a0}, {a0}",
+                "umulh {h0}, {a0}, {a0}",
+                "mul {t0}, {d1}, {s4}",
+                "umulh {t1}, {d1}, {s4}",
+                "adds {l0}, {l0}, {t0}",
+                "adc {h0}, {h0}, {t1}",
+                "mul {t0}, {a2}, {w3}",
+                "umulh {t1}, {a2}, {w3}",
+                "adds {l0}, {l0}, {t0}",
+                "adc {h0}, {h0}, {t1}",
+                // column 1: d0*a1 + a2*w4 + a3*s3
+                "mul {l1}, {d0}, {a1}",
+                "umulh {h1}, {d0}, {a1}",
+                "mul {t0}, {a2}, {w4}",
+                "umulh {t1}, {a2}, {w4}",
+                "adds {l1}, {l1}, {t0}",
+                "adc {h1}, {h1}, {t1}",
+                "mul {t0}, {a3}, {s3}",
+                "umulh {t1}, {a3}, {s3}",
+                "adds {l1}, {l1}, {t0}",
+                "adc {h1}, {h1}, {t1}",
+                // column 2: d0*a2 + a1*a1 + a3*w4
+                "mul {l2}, {d0}, {a2}",
+                "umulh {h2}, {d0}, {a2}",
+                "mul {t0}, {a1}, {a1}",
+                "umulh {t1}, {a1}, {a1}",
+                "adds {l2}, {l2}, {t0}",
+                "adc {h2}, {h2}, {t1}",
+                "mul {t0}, {a3}, {w4}",
+                "umulh {t1}, {a3}, {w4}",
+                "adds {l2}, {l2}, {t0}",
+                "adc {h2}, {h2}, {t1}",
+                // column 3: d0*a3 + d1*a2 + a4*s4
+                "mul {l3}, {d0}, {a3}",
+                "umulh {h3}, {d0}, {a3}",
+                "mul {t0}, {d1}, {a2}",
+                "umulh {t1}, {d1}, {a2}",
+                "adds {l3}, {l3}, {t0}",
+                "adc {h3}, {h3}, {t1}",
+                "mul {t0}, {a4}, {s4}",
+                "umulh {t1}, {a4}, {s4}",
+                "adds {l3}, {l3}, {t0}",
+                "adc {h3}, {h3}, {t1}",
+                // column 4: d0*a4 + d1*a3 + a2*a2
+                "mul {l4}, {d0}, {a4}",
+                "umulh {h4}, {d0}, {a4}",
+                "mul {t0}, {d1}, {a3}",
+                "umulh {t1}, {d1}, {a3}",
+                "adds {l4}, {l4}, {t0}",
+                "adc {h4}, {h4}, {t1}",
+                "mul {t0}, {a2}, {a2}",
+                "umulh {t1}, {a2}, {a2}",
+                "adds {l4}, {l4}, {t0}",
+                "adc {h4}, {h4}, {t1}",
+                $($carry,)+
+                a0 = in(reg) $a[0], a1 = in(reg) $a[1], a2 = in(reg) $a[2],
+                a3 = in(reg) $a[3], a4 = in(reg) $a[4],
+                n19 = in(reg) 19u64, mask = in(reg) MASK51,
+                d0 = out(reg) _, d1 = out(reg) _, s3 = out(reg) _, s4 = out(reg) _,
+                w3 = out(reg) _, w4 = out(reg) _,
+                t0 = out(reg) _, t1 = out(reg) _,
+                h0 = out(reg) _, h1 = out(reg) _, h2 = out(reg) _, h3 = out(reg) _,
+                h4 = out(reg) _,
+                l0 = out(reg) l0, l1 = out(reg) l1, l2 = out(reg) l2, l3 = out(reg) l3,
+                l4 = out(reg) l4,
+                options(pure, nomem, nostack),
+            );
+        }
+        [l0, l1, l2, l3, l4]
+    }};
+}
+
 /// Schoolbook product of two elements with limbs below 2^54, weakly
 /// reduced. Column `j` collects `a[i] * b[j - i]` plus `19 * a[i] *
 /// b[j - i + 5]` as a 128-bit `l:h` pair; each product is below 2^113 and
@@ -121,30 +246,7 @@ pub(super) fn mul(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
             "umulh {t1}, {a0}, {b4}",
             "adds {l4}, {l4}, {t0}",
             "adc {h4}, {h4}, {t1}",
-            // Carry each column's bits above 51 into the next; the top carry
-            // wraps to column 0 as 19 * carry, and one more carry from column
-            // 0 to 1 leaves every limb below 2^51 + 2^13.
-            "extr {t0}, {h0}, {l0}, #51",
-            "adds {l1}, {l1}, {t0}",
-            "adc {h1}, {h1}, xzr",
-            "and {l0}, {l0}, {mask}",
-            "extr {t0}, {h1}, {l1}, #51",
-            "adds {l2}, {l2}, {t0}",
-            "adc {h2}, {h2}, xzr",
-            "and {l1}, {l1}, {mask}",
-            "extr {t0}, {h2}, {l2}, #51",
-            "adds {l3}, {l3}, {t0}",
-            "adc {h3}, {h3}, xzr",
-            "and {l2}, {l2}, {mask}",
-            "extr {t0}, {h3}, {l3}, #51",
-            "adds {l4}, {l4}, {t0}",
-            "adc {h4}, {h4}, xzr",
-            "and {l3}, {l3}, {mask}",
-            "extr {t0}, {h4}, {l4}, #51",
-            "and {l4}, {l4}, {mask}",
-            "madd {l0}, {t0}, {n19}, {l0}",
-            "add {l1}, {l1}, {l0}, lsr #51",
-            "and {l0}, {l0}, {mask}",
+            serial_carry!(),
             a0 = in(reg) a[0], a1 = in(reg) a[1], a2 = in(reg) a[2],
             a3 = in(reg) a[3], a4 = in(reg) a[4],
             b0 = in(reg) b[0], b1 = in(reg) b[1], b2 = in(reg) b[2],
@@ -166,115 +268,7 @@ pub(super) fn mul(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
 /// symmetric cross terms are formed once from doubled limbs.
 #[inline(always)]
 pub(super) fn square(a: &[u64; 5]) -> [u64; 5] {
-    let (l0, l1, l2, l3, l4): (u64, u64, u64, u64, u64);
-    // SAFETY: as for `mul`: register-only arithmetic with every written
-    // register declared, no memory or stack access.
-    unsafe {
-        core::arch::asm!(
-            // Doubled and 19-scaled limbs shared by the symmetric products.
-            "lsl {d0}, {a0}, #1",
-            "lsl {d1}, {a1}, #1",
-            // 19 * a3 and 19 * a4 as 17x + 2x: two single-cycle adds
-            // instead of a multiply at the head of the chain.
-            "add {s3}, {a3}, {a3}, lsl #4",
-            "add {s4}, {a4}, {a4}, lsl #4",
-            "add {s3}, {s3}, {a3}, lsl #1",
-            "add {s4}, {s4}, {a4}, lsl #1",
-            "lsl {w3}, {s3}, #1",
-            "lsl {w4}, {s4}, #1",
-            // column 0: a0*a0 + d1*s4 + a2*w3
-            "mul {l0}, {a0}, {a0}",
-            "umulh {h0}, {a0}, {a0}",
-            "mul {t0}, {d1}, {s4}",
-            "umulh {t1}, {d1}, {s4}",
-            "adds {l0}, {l0}, {t0}",
-            "adc {h0}, {h0}, {t1}",
-            "mul {t0}, {a2}, {w3}",
-            "umulh {t1}, {a2}, {w3}",
-            "adds {l0}, {l0}, {t0}",
-            "adc {h0}, {h0}, {t1}",
-            // column 1: d0*a1 + a2*w4 + a3*s3
-            "mul {l1}, {d0}, {a1}",
-            "umulh {h1}, {d0}, {a1}",
-            "mul {t0}, {a2}, {w4}",
-            "umulh {t1}, {a2}, {w4}",
-            "adds {l1}, {l1}, {t0}",
-            "adc {h1}, {h1}, {t1}",
-            "mul {t0}, {a3}, {s3}",
-            "umulh {t1}, {a3}, {s3}",
-            "adds {l1}, {l1}, {t0}",
-            "adc {h1}, {h1}, {t1}",
-            // column 2: d0*a2 + a1*a1 + a3*w4
-            "mul {l2}, {d0}, {a2}",
-            "umulh {h2}, {d0}, {a2}",
-            "mul {t0}, {a1}, {a1}",
-            "umulh {t1}, {a1}, {a1}",
-            "adds {l2}, {l2}, {t0}",
-            "adc {h2}, {h2}, {t1}",
-            "mul {t0}, {a3}, {w4}",
-            "umulh {t1}, {a3}, {w4}",
-            "adds {l2}, {l2}, {t0}",
-            "adc {h2}, {h2}, {t1}",
-            // column 3: d0*a3 + d1*a2 + a4*s4
-            "mul {l3}, {d0}, {a3}",
-            "umulh {h3}, {d0}, {a3}",
-            "mul {t0}, {d1}, {a2}",
-            "umulh {t1}, {d1}, {a2}",
-            "adds {l3}, {l3}, {t0}",
-            "adc {h3}, {h3}, {t1}",
-            "mul {t0}, {a4}, {s4}",
-            "umulh {t1}, {a4}, {s4}",
-            "adds {l3}, {l3}, {t0}",
-            "adc {h3}, {h3}, {t1}",
-            // column 4: d0*a4 + d1*a3 + a2*a2
-            "mul {l4}, {d0}, {a4}",
-            "umulh {h4}, {d0}, {a4}",
-            "mul {t0}, {d1}, {a3}",
-            "umulh {t1}, {d1}, {a3}",
-            "adds {l4}, {l4}, {t0}",
-            "adc {h4}, {h4}, {t1}",
-            "mul {t0}, {a2}, {a2}",
-            "umulh {t1}, {a2}, {a2}",
-            "adds {l4}, {l4}, {t0}",
-            "adc {h4}, {h4}, {t1}",
-            // Carry each column's bits above 51 into the next; the top carry
-            // wraps to column 0 as 19 * carry, and one more carry from column
-            // 0 to 1 leaves every limb below 2^51 + 2^13.
-            "extr {t0}, {h0}, {l0}, #51",
-            "adds {l1}, {l1}, {t0}",
-            "adc {h1}, {h1}, xzr",
-            "and {l0}, {l0}, {mask}",
-            "extr {t0}, {h1}, {l1}, #51",
-            "adds {l2}, {l2}, {t0}",
-            "adc {h2}, {h2}, xzr",
-            "and {l1}, {l1}, {mask}",
-            "extr {t0}, {h2}, {l2}, #51",
-            "adds {l3}, {l3}, {t0}",
-            "adc {h3}, {h3}, xzr",
-            "and {l2}, {l2}, {mask}",
-            "extr {t0}, {h3}, {l3}, #51",
-            "adds {l4}, {l4}, {t0}",
-            "adc {h4}, {h4}, xzr",
-            "and {l3}, {l3}, {mask}",
-            "extr {t0}, {h4}, {l4}, #51",
-            "and {l4}, {l4}, {mask}",
-            "madd {l0}, {t0}, {n19}, {l0}",
-            "add {l1}, {l1}, {l0}, lsr #51",
-            "and {l0}, {l0}, {mask}",
-            a0 = in(reg) a[0], a1 = in(reg) a[1], a2 = in(reg) a[2],
-            a3 = in(reg) a[3], a4 = in(reg) a[4],
-            n19 = in(reg) 19u64, mask = in(reg) MASK51,
-            d0 = out(reg) _, d1 = out(reg) _, s3 = out(reg) _, s4 = out(reg) _,
-            w3 = out(reg) _, w4 = out(reg) _,
-            t0 = out(reg) _, t1 = out(reg) _,
-            h0 = out(reg) _, h1 = out(reg) _, h2 = out(reg) _, h3 = out(reg) _,
-            h4 = out(reg) _,
-            l0 = out(reg) l0, l1 = out(reg) l1, l2 = out(reg) l2, l3 = out(reg) l3,
-            l4 = out(reg) l4,
-            options(pure, nomem, nostack),
-        );
-    }
-    [l0, l1, l2, l3, l4]
+    square_block!(a, serial_carry!())
 }
 
 /// Square of a *reduced* element (limbs below 2^52), weakly reduced, with
@@ -283,123 +277,41 @@ pub(super) fn square(a: &[u64; 5]) -> [u64; 5] {
 /// squarings of an inversion.
 #[inline(always)]
 pub(super) fn square_chain(a: &[u64; 5]) -> [u64; 5] {
-    let (l0, l1, l2, l3, l4): (u64, u64, u64, u64, u64);
-    // SAFETY: as for `mul`: register-only arithmetic with every written
-    // register declared, no memory or stack access.
-    unsafe {
-        core::arch::asm!(
-            // Doubled and 19-scaled limbs shared by the symmetric products.
-            "lsl {d0}, {a0}, #1",
-            "lsl {d1}, {a1}, #1",
-            // 19 * a3 and 19 * a4 as 17x + 2x: two single-cycle adds
-            // instead of a multiply at the head of the chain.
-            "add {s3}, {a3}, {a3}, lsl #4",
-            "add {s4}, {a4}, {a4}, lsl #4",
-            "add {s3}, {s3}, {a3}, lsl #1",
-            "add {s4}, {s4}, {a4}, lsl #1",
-            "lsl {w3}, {s3}, #1",
-            "lsl {w4}, {s4}, #1",
-            // column 0: a0*a0 + d1*s4 + a2*w3
-            "mul {l0}, {a0}, {a0}",
-            "umulh {h0}, {a0}, {a0}",
-            "mul {t0}, {d1}, {s4}",
-            "umulh {t1}, {d1}, {s4}",
-            "adds {l0}, {l0}, {t0}",
-            "adc {h0}, {h0}, {t1}",
-            "mul {t0}, {a2}, {w3}",
-            "umulh {t1}, {a2}, {w3}",
-            "adds {l0}, {l0}, {t0}",
-            "adc {h0}, {h0}, {t1}",
-            // column 1: d0*a1 + a2*w4 + a3*s3
-            "mul {l1}, {d0}, {a1}",
-            "umulh {h1}, {d0}, {a1}",
-            "mul {t0}, {a2}, {w4}",
-            "umulh {t1}, {a2}, {w4}",
-            "adds {l1}, {l1}, {t0}",
-            "adc {h1}, {h1}, {t1}",
-            "mul {t0}, {a3}, {s3}",
-            "umulh {t1}, {a3}, {s3}",
-            "adds {l1}, {l1}, {t0}",
-            "adc {h1}, {h1}, {t1}",
-            // column 2: d0*a2 + a1*a1 + a3*w4
-            "mul {l2}, {d0}, {a2}",
-            "umulh {h2}, {d0}, {a2}",
-            "mul {t0}, {a1}, {a1}",
-            "umulh {t1}, {a1}, {a1}",
-            "adds {l2}, {l2}, {t0}",
-            "adc {h2}, {h2}, {t1}",
-            "mul {t0}, {a3}, {w4}",
-            "umulh {t1}, {a3}, {w4}",
-            "adds {l2}, {l2}, {t0}",
-            "adc {h2}, {h2}, {t1}",
-            // column 3: d0*a3 + d1*a2 + a4*s4
-            "mul {l3}, {d0}, {a3}",
-            "umulh {h3}, {d0}, {a3}",
-            "mul {t0}, {d1}, {a2}",
-            "umulh {t1}, {d1}, {a2}",
-            "adds {l3}, {l3}, {t0}",
-            "adc {h3}, {h3}, {t1}",
-            "mul {t0}, {a4}, {s4}",
-            "umulh {t1}, {a4}, {s4}",
-            "adds {l3}, {l3}, {t0}",
-            "adc {h3}, {h3}, {t1}",
-            // column 4: d0*a4 + d1*a3 + a2*a2
-            "mul {l4}, {d0}, {a4}",
-            "umulh {h4}, {d0}, {a4}",
-            "mul {t0}, {d1}, {a3}",
-            "umulh {t1}, {d1}, {a3}",
-            "adds {l4}, {l4}, {t0}",
-            "adc {h4}, {h4}, {t1}",
-            "mul {t0}, {a2}, {a2}",
-            "umulh {t1}, {a2}, {a2}",
-            "adds {l4}, {l4}, {t0}",
-            "adc {h4}, {h4}, {t1}",
-            // Two parallel carry passes instead of one serial chain: the
-            // inputs are reduced, so every column is below 2^112 and its
-            // carry fits in 64 bits; after the first pass each limb is
-            // below 2^62 and the second pass brings it below 2^51 + 2^16.
-            "extr {h0}, {h0}, {l0}, #51",
-            "extr {h1}, {h1}, {l1}, #51",
-            "extr {h2}, {h2}, {l2}, #51",
-            "extr {h3}, {h3}, {l3}, #51",
-            "extr {h4}, {h4}, {l4}, #51",
-            "and {l0}, {l0}, {mask}",
-            "and {l1}, {l1}, {mask}",
-            "and {l2}, {l2}, {mask}",
-            "and {l3}, {l3}, {mask}",
-            "and {l4}, {l4}, {mask}",
-            "add {l1}, {l1}, {h0}",
-            "add {l2}, {l2}, {h1}",
-            "add {l3}, {l3}, {h2}",
-            "add {l4}, {l4}, {h3}",
-            "madd {l0}, {h4}, {n19}, {l0}",
-            "lsr {h0}, {l0}, #51",
-            "lsr {h1}, {l1}, #51",
-            "lsr {h2}, {l2}, #51",
-            "lsr {h3}, {l3}, #51",
-            "lsr {h4}, {l4}, #51",
-            "and {l0}, {l0}, {mask}",
-            "and {l1}, {l1}, {mask}",
-            "and {l2}, {l2}, {mask}",
-            "and {l3}, {l3}, {mask}",
-            "and {l4}, {l4}, {mask}",
-            "add {l1}, {l1}, {h0}",
-            "add {l2}, {l2}, {h1}",
-            "add {l3}, {l3}, {h2}",
-            "add {l4}, {l4}, {h3}",
-            "madd {l0}, {h4}, {n19}, {l0}",
-            a0 = in(reg) a[0], a1 = in(reg) a[1], a2 = in(reg) a[2],
-            a3 = in(reg) a[3], a4 = in(reg) a[4],
-            n19 = in(reg) 19u64, mask = in(reg) MASK51,
-            d0 = out(reg) _, d1 = out(reg) _, s3 = out(reg) _, s4 = out(reg) _,
-            w3 = out(reg) _, w4 = out(reg) _,
-            t0 = out(reg) _, t1 = out(reg) _,
-            h0 = out(reg) _, h1 = out(reg) _, h2 = out(reg) _, h3 = out(reg) _,
-            h4 = out(reg) _,
-            l0 = out(reg) l0, l1 = out(reg) l1, l2 = out(reg) l2, l3 = out(reg) l3,
-            l4 = out(reg) l4,
-            options(pure, nomem, nostack),
-        );
-    }
-    [l0, l1, l2, l3, l4]
+    square_block!(
+        a,
+        // Two parallel carry passes instead of one serial chain: the
+        // inputs are reduced, so every column is below 2^112 and its
+        // carry fits in 64 bits; after the first pass each limb is
+        // below 2^62 and the second pass brings it below 2^51 + 2^16.
+        "extr {h0}, {h0}, {l0}, #51",
+        "extr {h1}, {h1}, {l1}, #51",
+        "extr {h2}, {h2}, {l2}, #51",
+        "extr {h3}, {h3}, {l3}, #51",
+        "extr {h4}, {h4}, {l4}, #51",
+        "and {l0}, {l0}, {mask}",
+        "and {l1}, {l1}, {mask}",
+        "and {l2}, {l2}, {mask}",
+        "and {l3}, {l3}, {mask}",
+        "and {l4}, {l4}, {mask}",
+        "add {l1}, {l1}, {h0}",
+        "add {l2}, {l2}, {h1}",
+        "add {l3}, {l3}, {h2}",
+        "add {l4}, {l4}, {h3}",
+        "madd {l0}, {h4}, {n19}, {l0}",
+        "lsr {h0}, {l0}, #51",
+        "lsr {h1}, {l1}, #51",
+        "lsr {h2}, {l2}, #51",
+        "lsr {h3}, {l3}, #51",
+        "lsr {h4}, {l4}, #51",
+        "and {l0}, {l0}, {mask}",
+        "and {l1}, {l1}, {mask}",
+        "and {l2}, {l2}, {mask}",
+        "and {l3}, {l3}, {mask}",
+        "and {l4}, {l4}, {mask}",
+        "add {l1}, {l1}, {h0}",
+        "add {l2}, {l2}, {h1}",
+        "add {l3}, {l3}, {h2}",
+        "add {l4}, {l4}, {h3}",
+        "madd {l0}, {h4}, {n19}, {l0}",
+    )
 }
