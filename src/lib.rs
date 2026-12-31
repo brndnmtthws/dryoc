@@ -206,7 +206,7 @@ pub mod classic {
     //! nonce it was encrypted with. For new code, start with the [high-level
     //! APIs](crate#which-api-should-i-use). They include a [shared-key
     //! envelope](crate::dryocaead) that manages nonces for you.
-    mod crypto_aead_chacha20poly1305_impl;
+    pub(crate) mod crypto_aead_chacha20poly1305_impl;
     pub(crate) mod crypto_auth_hmac_impl;
     mod crypto_box_impl;
     mod crypto_secretbox_impl;

@@ -8,16 +8,17 @@
 //! # Feature tokens
 //!
 //! [`Avx2`], [`Avx512`], [`Avx512Vl`], [`Avx512Ifma`], [`Avx512IfmaVl`],
-//! [`Avx512Vbmi2`], [`Bmi`] and [`Bmi2`] are zero-sized proofs of CPU feature
-//! detection: their field is private to this module and their only constructors
-//! are the `new` functions, which return a token only when `has_x86_feature!`
-//! reports every feature it names (detected at runtime with `std`, taken from
-//! the compile-time target features without it), and the `avx512vl`
-//! refinements, which detect the features an [`Avx512Vl`] adds to the token
-//! they are called on. A kernel compiled with `#[target_feature(enable = ...)]`
-//! for a token's features is reached through a safe wrapper that takes the
-//! token by value, so holding one is what makes that wrapper's single `unsafe`
-//! call sound.
+//! [`Avx512Vbmi2`], [`Bmi`] and [`Bmi2`] are proofs of CPU feature detection:
+//! their field is private to this module and their only constructors are the
+//! `new` functions, which return a token only when `has_x86_feature!` reports
+//! every feature it names (detected at runtime with `std`, taken from the
+//! compile-time target features without it), and the `avx512vl` refinements,
+//! which detect the features an [`Avx512Vl`] adds to the token they are called
+//! on. All are zero-sized but [`Avx512Vl`], which also records
+//! [how fast](Avx512Vl::slow_vector_arithmetic) the CPU's vectors are. A
+//! kernel compiled with `#[target_feature(enable = ...)]` for a token's
+//! features is reached through a safe wrapper that takes the token by value, so
+//! holding one is what makes that wrapper's single `unsafe` call sound.
 
 use core::arch::x86_64::{
     __m128i, __m256i, __m512i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi32,
@@ -129,7 +130,7 @@ impl Avx2 {
     /// `avx512vl`.
     #[inline]
     pub(crate) fn avx512vl(self) -> Option<Avx512Vl> {
-        (has_x86_feature!("avx512f") && has_x86_feature!("avx512vl")).then_some(Avx512Vl(()))
+        Avx512Vl::new(has_x86_feature!("avx512f") && has_x86_feature!("avx512vl"))
     }
 }
 
@@ -153,7 +154,7 @@ impl Avx512 {
     /// The [`Avx512Vl`] token, if the CPU also has `avx512vl` and `avx2`.
     #[inline]
     pub(crate) fn avx512vl(self) -> Option<Avx512Vl> {
-        (has_x86_feature!("avx512vl") && has_x86_feature!("avx2")).then_some(Avx512Vl(()))
+        Avx512Vl::new(has_x86_feature!("avx512vl") && has_x86_feature!("avx2"))
     }
 }
 
@@ -162,7 +163,30 @@ impl Avx512 {
 /// Obtained from an [`Avx2`] or [`Avx512`] token by detecting the rest of
 /// the set, so each caller keeps its detection order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Avx512Vl(());
+pub(crate) struct Avx512Vl {
+    slow_vector_arithmetic: bool,
+}
+
+impl Avx512Vl {
+    /// The token, if `supported`: whether the refinement that calls this has
+    /// detected the features that its own token does not prove.
+    #[inline]
+    fn new(supported: bool) -> Option<Self> {
+        supported.then(|| Self {
+            // AMD's `sse4a` and `avx512vp2intersect` together identify Zen 5.
+            slow_vector_arithmetic: has_x86_feature!("sse4a")
+                && has_x86_feature!("avx512vp2intersect"),
+        })
+    }
+
+    /// Whether vector additions and XORs take two cycles instead of one, as on
+    /// AMD's Zen 5, which makes general registers the faster place for a
+    /// single chain of them.
+    #[inline]
+    pub(crate) fn slow_vector_arithmetic(self) -> bool {
+        self.slow_vector_arithmetic
+    }
+}
 
 /// Proof that the running CPU supports AVX-512F with AVX-512IFMA, and AVX2
 /// (see the module docs).

@@ -274,6 +274,7 @@ impl Poly1305 {
         self.h = [h as u64, (h >> 64) as u64, h2];
     }
 
+    #[cfg(test)]
     pub fn finalize_to_array(&mut self) -> [u8; BLOCK_SIZE] {
         let mut mac = [0u8; 16];
 

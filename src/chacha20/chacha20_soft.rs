@@ -31,7 +31,7 @@ pub(super) fn double_round(x: &mut [u32; 16]) {
 /// at opt-level `z` and `s`) it took the working copy of the key state
 /// through memory.
 #[inline(always)]
-pub(crate) fn rounds(x: &mut [u32; 16]) {
+fn rounds(x: &mut [u32; 16]) {
     #[cfg(all(target_arch = "aarch64", not(miri)))]
     super::chacha20_aarch64::rounds(x);
     #[cfg(any(not(target_arch = "aarch64"), miri))]
@@ -66,6 +66,48 @@ pub(crate) fn block(state: &[u32; 16], counter: u64, out: &mut [u8; 64]) {
     crate::stream::each_word!(I, {
         out[I] = x[I].wrapping_add(initial[I]).to_le_bytes();
     });
+}
+
+/// See [`ChaCha20::hchacha20`](super::ChaCha20::hchacha20).
+///
+/// Loads and stores spelled out: at opt-level `z` and `s` the `zip` length
+/// helpers are out of line and got iterators over `x`, which kept the
+/// key-loaded state in stack memory nothing wipes.
+#[inline]
+pub(super) fn hchacha20(
+    [c0, c1, c2, c3]: [u32; 4],
+    key: &[u8; 32],
+    input: &[u8; 16],
+    output: &mut [u8; 32],
+) {
+    let k = key.as_chunks::<4>().0;
+    let n = input.as_chunks::<4>().0;
+    let mut x = [c0, c1, c2, c3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    x[4] = u32::from_le_bytes(k[0]);
+    x[5] = u32::from_le_bytes(k[1]);
+    x[6] = u32::from_le_bytes(k[2]);
+    x[7] = u32::from_le_bytes(k[3]);
+    x[8] = u32::from_le_bytes(k[4]);
+    x[9] = u32::from_le_bytes(k[5]);
+    x[10] = u32::from_le_bytes(k[6]);
+    x[11] = u32::from_le_bytes(k[7]);
+    x[12] = u32::from_le_bytes(n[0]);
+    x[13] = u32::from_le_bytes(n[1]);
+    x[14] = u32::from_le_bytes(n[2]);
+    x[15] = u32::from_le_bytes(n[3]);
+
+    rounds(&mut x);
+
+    // Words 0..4 and 12..16 of the permuted state.
+    let out = output.as_chunks_mut::<4>().0;
+    out[0] = x[0].to_le_bytes();
+    out[1] = x[1].to_le_bytes();
+    out[2] = x[2].to_le_bytes();
+    out[3] = x[3].to_le_bytes();
+    out[4] = x[12].to_le_bytes();
+    out[5] = x[13].to_le_bytes();
+    out[6] = x[14].to_le_bytes();
+    out[7] = x[15].to_le_bytes();
 }
 
 #[cfg(test)]

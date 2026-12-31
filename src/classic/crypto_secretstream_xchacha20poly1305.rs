@@ -207,32 +207,28 @@ fn secretstream_length_block(associated_data_len: usize, message_len: usize) -> 
     lengths
 }
 
-/// Runs keystream blocks 0 and 1 for the current `state`: block 0 keys the
-/// Poly1305 MAC (and is zeroized here), block 1 is XORed into `block`, whose
-/// first byte the caller has set to the tag byte to encrypt or decrypt. The
-/// returned MAC has absorbed `associated_data` and its padding. The cipher is
-/// left positioned at block 2, where the message starts. Nothing in `state` is
-/// touched.
+/// The keystream blocks to produce before the MAC of a message of `mlen`
+/// bytes: block 0 keys it, block 1 encrypts the tag, and the message starts at
+/// block 2.
 #[inline]
-fn secretstream_init_mac(
+fn secretstream_prefix_blocks(mlen: usize) -> usize {
+    ChaCha20::prefix_blocks(2 + mlen.div_ceil(64)).max(2)
+}
+
+/// Fills the zeroed `prefix` with the first keystream blocks for the current
+/// `state`, and returns the cipher after them and the MAC, which has absorbed
+/// `associated_data` and its padding. Nothing in `state` is touched.
+#[inline]
+fn secretstream_start(
     state: &State,
-    block: &mut [u8; 64],
+    prefix: &mut [[u8; 64]],
     associated_data: &[u8],
 ) -> (ChaCha20, Poly1305) {
     let mut cipher = ChaCha20::ietf(&state.k, &state.nonce, 0);
-
-    // Blocks 0 and 1 come out of one keystream run.
-    let mut block0 = WideZeroizing::new([0u8; 64]);
-    cipher.apply_keystream_with_head(&mut block0, block);
-    let mut mac_key = crate::poly1305::Key::default();
-    mac_key.copy_from_slice(&block0[..mac_key.len()]);
-    let mut mac = Poly1305::new(&mac_key);
-    mac_key.zeroize();
-    drop(block0);
-
+    cipher.write_prefix(prefix);
+    let mut mac = Poly1305::new(prefix[0].first_chunk().expect("a block holds the key"));
     mac.update(associated_data);
     mac.update(&[0u8; 16][..pad16(associated_data.len())]);
-
     (cipher, mac)
 }
 
@@ -338,26 +334,35 @@ pub fn crypto_secretstream_xchacha20poly1305_rekey(state: &mut State) {
     _crypto_secretstream_xchacha20poly1305_counter_reset(state);
 }
 
-/// Keep a short record's MAC key, encrypted tag block and payload in one
-/// vector run. A four-block batch has space for at most two payload blocks.
-#[cfg(dryoc_stream_kernel)]
+/// [`crypto_secretstream_xchacha20poly1305_push`] without the checks and the
+/// state's update, with the first `blocks <= N` keystream blocks produced
+/// together.
 #[inline(never)]
-fn push_short(state: &State, ciphertext: &mut [u8], message: &[u8], ad: &[u8], tag: u8) -> bool {
-    let blocks = 2 + message.len().div_ceil(64);
-    ChaCha20::with_ietf_prefix::<4>(&state.k, &state.nonce, blocks, |batch| {
-        batch[1][0] ^= tag;
-        let mut mac = Poly1305::new(batch[0].first_chunk::<32>().unwrap());
-        mac.update(ad);
-        mac.update(&[0; 16][..pad16(ad.len())]);
-        mac.update(&batch[1]);
-        ciphertext[0] = batch[1][0];
-        let body = &mut ciphertext[1..1 + message.len()];
-        for ((dst, &src), &ks) in body.iter_mut().zip(message).zip(batch[2..].as_flattened()) {
-            *dst = src ^ ks;
-        }
-        mac.update(body);
-        finish_push_mac(&mut mac, ciphertext, ad.len(), message.len());
-    })
+fn push_message<const N: usize>(
+    state: &State,
+    blocks: usize,
+    ciphertext: &mut [u8],
+    message: &[u8],
+    associated_data: &[u8],
+    tag: u8,
+) {
+    let mut prefix = WideZeroizing::new([[0u8; 64]; N]);
+    let prefix = &mut prefix[..blocks];
+    let (mut cipher, mut mac) = secretstream_start(state, prefix, associated_data);
+    prefix[1][0] ^= tag;
+    mac.update(&prefix[1]);
+    ciphertext[0] = prefix[1][0];
+
+    let mlen = message.len();
+    let body = &mut ciphertext[1..1 + mlen];
+    let (message, rest) = ChaCha20::xor_prefix(prefix[2..].as_flattened(), Some(message), body);
+    let done = mlen - rest.len();
+    // Whole blocks, unless the message ends in them.
+    mac.update(&ciphertext[1..1 + done]);
+    if done < mlen {
+        cipher.apply_keystream_and_mac(message, &mut ciphertext[1 + done..1 + mlen], &mut mac);
+    }
+    finish_push_mac(&mut mac, ciphertext, associated_data.len(), mlen);
 }
 
 #[inline(always)]
@@ -399,20 +404,13 @@ pub fn crypto_secretstream_xchacha20poly1305_push(
 
     let associated_data = associated_data.unwrap_or(&[]);
     let mlen = message.len();
-    #[cfg(dryoc_stream_kernel)]
-    if (1..=128).contains(&mlen) && push_short(state, ciphertext, message, associated_data, tag) {
-        secretstream_advance(state, &ciphertext[1 + mlen..], tag);
-        return Ok(());
+    let blocks = secretstream_prefix_blocks(mlen);
+    if blocks <= 4 {
+        push_message::<4>(state, blocks, ciphertext, message, associated_data, tag);
+    } else {
+        const N: usize = ChaCha20::PREFIX_BLOCKS;
+        push_message::<N>(state, blocks, ciphertext, message, associated_data, tag);
     }
-    // Block 0 keys the MAC, block 1 carries the tag, and block 2 starts the
-    // message. Each call consumes whole counter blocks.
-    let mut block = WideZeroizing::new([0u8; 64]);
-    block[0] = tag;
-    let (mut cipher, mut mac) = secretstream_init_mac(state, &mut block, associated_data);
-    mac.update(&*block);
-    ciphertext[0] = block[0];
-    cipher.apply_keystream_and_mac(Some(message), &mut ciphertext[1..1 + mlen], &mut mac);
-    finish_push_mac(&mut mac, ciphertext, associated_data.len(), mlen);
 
     secretstream_advance(state, &ciphertext[1 + mlen..], tag);
 
@@ -444,47 +442,80 @@ pub fn crypto_secretstream_xchacha20poly1305_pull(
     ciphertext: &[u8],
     associated_data: Option<&[u8]>,
 ) -> Result<usize, Error> {
-    let _pad0 = [0u8; 16];
-
     let mlen = message_len_from_ciphertext_len(ciphertext.len())?;
 
     validate_length!(min mlen, message.len(), crate::ErrorContext::Message);
 
     let associated_data = associated_data.unwrap_or(&[]);
 
-    // Block 0 keys the MAC, block 1 carries the tag, the message starts at
-    // block 2; each call below consumes whole blocks.
-    let mut block = WideZeroizing::new([0u8; 64]);
-    block[0] = ciphertext[0];
-    let (mut cipher, mut mac) = secretstream_init_mac(state, &mut block, associated_data);
-
-    let decrypted_tag = block[0];
-    block[0] = ciphertext[0];
-
-    mac.update(&*block);
-
-    // this is to workaround an unfortunate padding bug in libsodium, there's a
-    // note in commit 290197ba3ee72245fdab5e971c8de43a82b19874. There's no
-    // safety issue, so we can just pretend it's not a bug.
-    let buffer_mac_pad = ((0x10 - block.len() as i64 + mlen as i64) & 0xf) as usize;
-    mac.update(&ciphertext[1..1 + mlen]);
-    mac.update(&_pad0[..buffer_mac_pad]);
-
-    let size_data = secretstream_length_block(associated_data.len(), mlen);
-    mac.update(&size_data);
-    let computed = WideZeroizing::new(mac.finalize_to_array());
-    // `finalize_to_array` leaves the wipe to the state's drop, which comes
-    // only at the end of this function: wipe it before decrypting.
-    mac.zeroize();
-
-    verify_ct(&ciphertext[1 + mlen..], computed.as_slice())?;
-
-    cipher.apply_keystream_b2b(&ciphertext[1..1 + mlen], &mut message[..mlen]);
+    let blocks = secretstream_prefix_blocks(mlen);
+    let mut computed = WideZeroizing::new([0u8; 16]);
+    let decrypted_tag = if blocks <= 4 {
+        pull_message::<4>(
+            state,
+            blocks,
+            message,
+            ciphertext,
+            associated_data,
+            &mut computed,
+        )
+    } else {
+        const N: usize = ChaCha20::PREFIX_BLOCKS;
+        pull_message::<N>(
+            state,
+            blocks,
+            message,
+            ciphertext,
+            associated_data,
+            &mut computed,
+        )
+    }?;
     *tag = decrypted_tag;
 
     secretstream_advance(state, &*computed, decrypted_tag);
 
     Ok(mlen)
+}
+
+/// [`crypto_secretstream_xchacha20poly1305_pull`] without the length checks and
+/// the state's update, with the first `blocks <= N` keystream blocks produced
+/// together. Writes the MAC to `computed` and returns the tag byte.
+#[inline(never)]
+fn pull_message<const N: usize>(
+    state: &State,
+    blocks: usize,
+    message: &mut [u8],
+    ciphertext: &[u8],
+    associated_data: &[u8],
+    computed: &mut [u8; 16],
+) -> Result<u8, Error> {
+    let mut prefix = WideZeroizing::new([[0u8; 64]; N]);
+    let prefix = &mut prefix[..blocks];
+    let (mut cipher, mut mac) = secretstream_start(state, prefix, associated_data);
+    let decrypted_tag = prefix[1][0] ^ ciphertext[0];
+    prefix[1][0] = ciphertext[0];
+    mac.update(&prefix[1]);
+
+    let (body, tag) = ciphertext[1..].split_at(ciphertext.len() - 17);
+    mac.update(body);
+    // this is to workaround an unfortunate padding bug in libsodium, there's a
+    // note in commit 290197ba3ee72245fdab5e971c8de43a82b19874. There's no
+    // safety issue, so we can just pretend it's not a bug.
+    mac.update(&[0; 16][..body.len() & 0xf]);
+    mac.update(&secretstream_length_block(
+        associated_data.len(),
+        body.len(),
+    ));
+    mac.finalize(computed);
+    // The MAC state is key material: wipe it before decrypting.
+    drop(mac);
+
+    verify_ct(tag, computed)?;
+
+    let message = &mut message[..body.len()];
+    let (body, rest) = ChaCha20::xor_prefix(prefix[2..].as_flattened(), Some(body), message);
+    cipher.apply_keystream_b2b(body.expect("there is an input"), rest);
+    Ok(decrypted_tag)
 }
 
 #[cfg(test)]
