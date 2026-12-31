@@ -11,9 +11,10 @@
 //! a key-derivation function before using it as an encryption key. A KEM
 //! does not authenticate the sender.
 //!
-//! Prefer [`crate::classic::crypto_kem`], which uses X-Wing: ML-KEM-768
-//! combined with X25519, so it stays secure if either one is broken. Use
-//! ML-KEM-768 directly when a protocol requires it.
+//! Prefer [`crate::classic::crypto_kem`] unless your protocol specifies
+//! ML-KEM-768 or your policy requires NIST-approved key establishment. It uses
+//! X-Wing, which adds X25519 to keep classical security if ML-KEM-768 fails.
+//! The two have different key and ciphertext formats.
 //!
 //! Encapsulation rejects a public key that is not a valid FIPS 203
 //! encapsulation key. Decapsulation always succeeds: a ciphertext that was

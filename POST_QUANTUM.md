@@ -21,6 +21,44 @@ For established protocols, follow their own migration guidance (for example,
 This transition is mainly about public-key cryptography; keep using strong
 symmetric encryption and follow its nonce rules.
 
+## NIST transition dates
+
+NIST's [transition timeline](https://csrc.nist.gov/projects/crypto-transitions/timelines)
+supersedes the statuses and dates in SP 800-131A and NIST IR 8547. This
+summary reflects its December 30, 2026 update. NIST recommends **ML-DSA-65**
+and **ML-KEM-768** as the default parameter sets for ML-DSA and ML-KEM. Both
+are available in Rust and Python.
+
+- **Ed25519:** NIST has [deprecated signing and verification](https://csrc.nist.gov/projects/crypto-transitions/timelines#cas-sig).
+  Starting **January 1, 2028**, NIST disallows new standalone Ed25519
+  signatures and limits verification to legacy use: the algorithm, curve
+  and key must have been acceptable or deprecated when the signature was
+  made. If your protocol allows ML-DSA-65, upgrade verifiers and
+  [rotate signing keys](#rotating-a-release-signing-root) before the cutoff.
+- **Dual signatures:** After the cutoff, Ed25519 can still be one component
+  if at least one other algorithm is approved for signature generation.
+  Follow the protocol's verification rules. In the TUF rotation below,
+  accepting either signature alone would bypass one of the root policies.
+- **X25519:** `DryocBox` and `kx` rely on X25519 alone for key agreement.
+  NIST's [FIPS 140-3 guidance](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf)
+  (IG C.K) says X25519 is not approved for key agreement because it does not
+  comply with SP 800-56A, and the [timeline](https://csrc.nist.gov/projects/crypto-transitions/timelines#cas-ke)
+  disallows new key establishment that does not conform to it. The 2028 cutoff
+  for curves such as P-256 is not a grace period for X25519.
+  [Choose a migration path](PUBLIC_KEY_APIS.md#choosing-a-migration) that
+  preserves the authentication your application needs.
+- **X-Wing:** NIST allows X25519 inside an approved ML-KEM hybrid, but the same
+  guidance (IG D.S, December 3, 2026) says X-Wing cannot yet qualify. NIST's
+  key-generation standard, SP 800-133, does not cover the way X-Wing expands
+  its seed into key pairs. This also applies to `DryocSealedBox`, which uses
+  X-Wing. The guidance describes a gap in approval, not an attack on X-Wing.
+  If your policy requires NIST-approved key establishment, use ML-KEM-768 and
+  read the [compliance limits](#security-and-compliance-boundaries).
+
+dryoc keeps the libsodium-compatible APIs and leaves enforcement to
+applications. Check the timeline or its [JSON catalog](https://csrc.nist.gov/csrc/media/Projects/crypto-transitions/data/crypto-status.json)
+for updates if your system follows NIST policy.
+
 ## Where dryoc fits
 
 - **Recipient encryption:** [`DryocSealedBox`](src/dryocsealedbox.rs) in Rust
@@ -29,14 +67,16 @@ symmetric encryption and follow its nonce rules.
   interchangeable with libsodium's `crypto_box_seal` or
   `dryoc.box.SealedBox` in Python. Use the same key type and format at both
   ends.
-- **Key establishment:** [`kem`](src/kem.rs) provides X-Wing, a hybrid of
-  ML-KEM-768 and X25519, and ML-KEM-768 alone for protocols that specify it.
+- **Key establishment:** [`kem`](src/kem.rs) defaults to X-Wing, a hybrid of
+  ML-KEM-768 and X25519. Use ML-KEM-768 alone for protocols that specify it.
   A KEM establishes a shared secret; it does not encrypt the message or
   authenticate the sender. X-Wing hedges across its two components under the
   construction's assumptions. X25519 alone does not protect against quantum
   attacks if ML-KEM-768 fails. Both KEMs are also available in Python.
-- **Signatures:** [`sign`](src/sign.rs) and [`slh_dsa`](src/slh_dsa/mod.rs)
-  document the available schemes and their tradeoffs. Python exposes
+- **Signatures:** For new applications, prefer [`sign::mldsa65`](src/sign/mldsa.rs)
+  when the protocol allows it. [`sign::mldsa87`](src/sign/mldsa.rs) and the
+  hash-based [`slh_dsa::shake_128s`](src/slh_dsa/shake_128s.rs) are also
+  available. Python exposes
   [the same post-quantum schemes](python/README.md#post-quantum-signatures).
   Whether you are changing algorithms or not, verifiers need a trusted way
   to obtain the correct verification key.

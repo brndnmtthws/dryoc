@@ -67,8 +67,11 @@ nonces are too short to pick at random, so it always takes an explicit nonce.
 
 ### Public-key encryption (classic)
 
-`dryoc.box.SealedBox` is the classic Curve25519 libsodium sealed box. For
-post-quantum sealed boxes, use `dryoc.sealedbox.SealedBox` below.
+`dryoc.box.Box` and `dryoc.box.SealedBox` use X25519 and lack post-quantum
+protection. For anonymous delivery, both parties can switch to
+`dryoc.sealedbox.SealedBox` below. If you need sender authentication,
+[migrate at the protocol level](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration):
+neither sealed box authenticates the sender.
 
 ```python
 from dryoc.box import Box, KeyPair, SealedBox
@@ -114,9 +117,11 @@ Decryption raises `InvalidInputError` for malformed lengths or low-order
 X25519 encapsulations and `CryptoError` for authentication failures.
 Catch `DryocError` to handle both as rejected records.
 
-`dryoc.kem.mlkem768` offers ML-KEM-768 (FIPS 203) alone for protocols that
-specify it. A KEM establishes a shared secret; it does not encrypt messages
-or authenticate the sender.
+`dryoc.kem.mlkem768` offers ML-KEM-768 (FIPS 203) alone, for protocols that
+specify it or policies that require NIST-approved key establishment. NIST
+[does not yet accept X-Wing](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#nist-transition-dates)
+as an approved hybrid. A KEM establishes a shared secret; it does not encrypt
+messages or authenticate the sender.
 
 ### Encrypted streams
 
@@ -146,6 +151,43 @@ mistaken for a complete one.
 
 ### Signatures
 
+For new applications, prefer **ML-DSA-65** when your protocol allows it.
+If you already use Ed25519, see the
+[NIST transition dates](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#nist-transition-dates)
+and [release-signing key rotation example](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#rotating-a-release-signing-root).
+
+#### Post-quantum signatures
+
+```python
+from dryoc.sign import mldsa65
+
+signing_key = mldsa65.SigningKey.generate()
+context = b"manifest-v1"
+message = b"release manifest"
+signature = signing_key.sign(message, context=context)
+
+# The verifier gets these public key bytes through a trusted channel.
+verify_key = mldsa65.VerifyKey.from_bytes(bytes(signing_key.verify_key))
+verify_key.verify(signature, message, context=context)
+```
+
+Use `dryoc.sign.mldsa87` if your protocol requires ML-DSA-87, or
+`dryoc.slh_dsa.shake_128s` for a hash-based alternative with larger signatures
+and slower signing. These schemes produce detached signatures, not the
+libsodium `crypto_sign` format. The verifier needs a trusted verification
+key and the same context, if supplied; the context is not part of the
+signature. Keep `bytes(signing_key)` secret: it exports a 32-byte seed for
+ML-DSA or the raw FIPS 205 secret key for SLH-DSA.
+
+ML-DSA-65, ML-DSA-87, and SLH-DSA-SHAKE-128s debuted in Rust in 2.1.0.
+Python bindings are available starting in 2.1.1.
+
+#### Ed25519 for libsodium compatibility
+
+`dryoc.sign.SigningKey` uses Ed25519. For incremental signing, use
+`dryoc.sign.Ed25519ph` only if the verifier also uses Ed25519ph.
+Neither scheme provides post-quantum protection.
+
 ```python
 from dryoc import CryptoError
 from dryoc.sign import SigningKey
@@ -160,34 +202,6 @@ try:
 except CryptoError:
     print("forgery detected")
 ```
-
-`dryoc.sign.Ed25519ph` signs messages too large to hold in memory,
-incrementally.
-
-### Post-quantum signatures
-
-ML-DSA-65, ML-DSA-87, and SLH-DSA-SHAKE-128s debuted in Rust in 2.1.0.
-Python bindings are available starting in 2.1.1.
-
-```python
-from dryoc.sign import mldsa65
-
-signing_key = mldsa65.SigningKey.generate()
-context = b"manifest-v1"
-message = b"release manifest"
-signature = signing_key.sign(message, context=context)
-
-verify_key = mldsa65.VerifyKey.from_bytes(bytes(signing_key.verify_key))
-verify_key.verify(signature, message, context=context)
-```
-
-Use `dryoc.sign.mldsa87` if your protocol requires ML-DSA-87, or
-`dryoc.slh_dsa.shake_128s` for a hash-based alternative with larger signatures
-and slower signing. These schemes produce detached signatures, not the
-libsodium `crypto_sign` format. The verifier needs a trusted verification
-key and the same context, if supplied; the context is not part of the
-signature. Keep `bytes(signing_key)` secret: it exports a 32-byte seed for
-ML-DSA or the raw FIPS 205 secret key for SLH-DSA.
 
 ### Password hashing
 
@@ -207,6 +221,12 @@ Presets are `Strength.INTERACTIVE` (the default), `MODERATE` and
 Hashing runs with the GIL released.
 
 ### Key exchange
+
+`dryoc.kx` uses libsodium's X25519 key exchange and lacks post-quantum
+protection. Obtain peer public keys through a trusted channel. When
+[migrating sessions](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration),
+use a protocol that authenticates the peers and derives separate keys for
+each direction. A KEM alone provides neither property.
 
 ```python
 from dryoc import kx

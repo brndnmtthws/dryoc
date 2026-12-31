@@ -1,13 +1,10 @@
 //! # Ed25519 signing helpers
 //!
 //! This module implements libsodium's Ed25519 helper functions, including
-//! Ed25519 to Curve25519 conversion and secret-key extraction. You can use the
-//! conversion functions when you want to sign messages with the same keys used
-//! to encrypt messages (i.e., using a public-key box).
-//!
-//! Generally speaking, you should avoid signing and encrypting with the same
-//! keypair. Additionally, an encrypted box doesn't need to be separately signed
-//! as it already includes a message authentication code.
+//! Ed25519 to X25519 conversion and secret-key extraction. Conversion couples
+//! the signing and encryption keys and adds no post-quantum protection.
+//! Generate independent keys for each purpose. See [`crate::sign`] for
+//! post-quantum signatures and migration guidance.
 //!
 //! Signing functions in this Classic module trust that the public half of a
 //! secret key matches its seed, as libsodium does. Do not replace that public

@@ -1,6 +1,9 @@
 //! # Public-key signatures
 //!
 //! This module implements libsodium's public-key signatures, based on Ed25519.
+//! Ed25519 and Ed25519ph lack post-quantum protection. For new applications,
+//! prefer [`crate::sign::mldsa65`] when the protocol allows it. See
+//! [`crate::sign`] for migration guidance.
 //!
 //! Signing secret keys are `seed || public_key`. The Classic API trusts the
 //! embedded public key, matching libsodium; it does not check consistency with

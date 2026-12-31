@@ -4,6 +4,9 @@
 //! derives one key for receiving and another for sending. Applications must
 //! authenticate peer public keys through a trusted channel.
 //!
+//! This X25519 exchange lacks post-quantum protection. See [`crate::kx`]
+//! for guidance on migrating sessions while preserving peer authentication.
+//!
 //! ## Classic API example
 //!
 //! ```
