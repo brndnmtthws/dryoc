@@ -149,9 +149,11 @@ macro_rules! xof {
                 output: &mut Output,
                 input: &Input,
             ) {
-                let mut xof = Self::new();
-                xof.update(input);
-                xof.finalize().squeeze(output);
+                // Without the reader, which would copy the state and leave
+                // the moved-from copy unwiped.
+                let mut core = XofCore::<$rate, $rounds>::new();
+                core.sponge.absorb(input.as_slice());
+                core.squeeze(output.as_mut_slice());
             }
 
             #[doc = concat!(

@@ -2,7 +2,7 @@
 //!
 //! Comparisons return either a `bool`, once the result is public
 //! ([`ct_eq_bytes`], [`verify_ct`]), or a mask that is all ones or zero
-//! ([`ct_eq_u64`], [`ct_gt_u8`], [`ct_mask`]), for selecting between secrets
+//! ([`ct_eq_u64`], [`ct_mask`]), for selecting between secrets
 //! as `a ^ (mask & (a ^ b))`. Every mask passes through the optimization
 //! barrier in [`opaque_bit`].
 
@@ -45,13 +45,6 @@ pub(crate) fn ct_eq_u64(a: u64, b: u64) -> u64 {
     ct_mask((((diff | diff.wrapping_neg()) >> 63) ^ 1) as u8)
 }
 
-/// All ones when `a > b` and zero otherwise, in constant time.
-#[inline(always)]
-pub(crate) fn ct_gt_u8(a: u8, b: u8) -> u64 {
-    // The difference is negative, with the top bit set, exactly when `a > b`.
-    ct_mask((u16::from(b).wrapping_sub(u16::from(a)) >> 15) as u8)
-}
-
 /// All ones when `bit` is 1 and zero when it is 0. Selecting with the mask
 /// needs no branch, and the compiler cannot add one: [`opaque_bit`] hides that
 /// the mask has only two possible values.
@@ -87,7 +80,6 @@ mod tests {
             // Miri takes too long over all 65,536 pairs.
             for b in (0..=u8::MAX).step_by(if cfg!(miri) { 51 } else { 1 }) {
                 assert_eq!(ct_eq_u64(a.into(), b.into()), mask(a == b), "{a} == {b}");
-                assert_eq!(ct_gt_u8(a, b), mask(a > b), "{a} > {b}");
             }
         }
     }

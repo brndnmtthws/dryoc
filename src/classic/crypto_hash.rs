@@ -133,9 +133,7 @@ crypto_hash_state! {
 
 /// Computes a SHA3-256 hash from `input`.
 pub fn crypto_hash_sha3256(output: &mut Sha3256Digest, input: &[u8]) {
-    let mut state = crypto_hash_sha3256_init();
-    crypto_hash_sha3256_update(&mut state, input);
-    crypto_hash_sha3256_final(state, output);
+    Sha3256::compute_into_bytes(output, input);
 }
 
 crypto_hash_state! {
@@ -152,9 +150,7 @@ crypto_hash_state! {
 
 /// Computes a SHA3-512 hash from `input`.
 pub fn crypto_hash_sha3512(output: &mut Sha3512Digest, input: &[u8]) {
-    let mut state = crypto_hash_sha3512_init();
-    crypto_hash_sha3512_update(&mut state, input);
-    crypto_hash_sha3512_final(state, output);
+    Sha3512::compute_into_bytes(output, input);
 }
 
 crypto_hash_state! {
