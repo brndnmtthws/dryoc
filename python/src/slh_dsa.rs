@@ -3,9 +3,9 @@
 use dryoc::slh_dsa::shake_128s::{
     self, KeyPair, PUBLIC_KEY_BYTES, SECRET_KEY_BYTES, SIGNATURE_BYTES,
 };
+use dryoc::types::StackByteArray;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
-use subtle::ConstantTimeEq;
 
 use crate::util::{Buf, OrRaise, opt_slice, public_key_class, short_hex};
 
@@ -116,9 +116,9 @@ impl SigningKey {
 
     /// Compares two signing keys in constant time.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
-        let this = self.pair.as_secret_key_bytes();
-        let that = other.get().pair.as_secret_key_bytes();
-        this.ct_eq(that).into()
+        // `StackByteArray`'s `==` is constant time, and both copies are wiped.
+        StackByteArray::from(self.pair.as_secret_key_bytes())
+            == StackByteArray::from(other.get().pair.as_secret_key_bytes())
     }
 
     fn __repr__(&self) -> String {

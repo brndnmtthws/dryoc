@@ -7,7 +7,7 @@
 //! is splatted. Control flow and memory access are independent of the
 //! state. One 2-way permutation costs less than one scalar permutation in
 //! both V8 and Wasmtime, so a leftover state runs beside a spare zero state
-//! instead of going to the `keccak` crate.
+//! instead of going to the scalar permutation.
 //!
 //! Wiping: the 25 lane vectors and the rounds' temporaries only flow through
 //! inlined helpers, so they are not wiped: they live wherever the compiler

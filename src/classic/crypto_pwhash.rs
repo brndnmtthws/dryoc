@@ -56,9 +56,9 @@ use zeroize::{Zeroize, Zeroizing};
 #[cfg(feature = "base64")]
 use crate::argon2::ARGON2_VERSION_NUMBER;
 use crate::argon2::{self, argon2_hash};
+use crate::constant_time::verify_ct;
 use crate::constants::*;
 use crate::error::Error;
-use crate::utils::verify_ct;
 
 pub(crate) const STR_HASHBYTES: usize = 32;
 

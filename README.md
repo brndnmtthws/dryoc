@@ -76,7 +76,7 @@ See the X25519 and secretstream timings on [Intel](BENCHMARKS.md#x25519-and-secr
 
 ![dryoc speedup over libsodium by workload](benchmarks/speedup.svg)
 
-CPU extensions are detected at runtime with `std`, or selected from compile-time target features without `std`; no special compiler flags are required. In the native builds on these two CPUs, ML-KEM-768 and X-Wing operations measured **1.5×–3.4×** as fast as libsodium. See [BENCHMARKS.md](BENCHMARKS.md#key-encapsulation-ml-kem-768-and-x-wing) for the per-operation timings.
+With `std`, CPU extensions are detected at runtime and no special compiler flags are required; [without `std`](#no_std-support), they are selected from compile-time target features. In the native builds on these two CPUs, ML-KEM-768 and X-Wing operations measured **1.5×–3.4×** as fast as libsodium. See [BENCHMARKS.md](BENCHMARKS.md#key-encapsulation-ml-kem-768-and-x-wing) for the per-operation timings.
 
 ---
 
@@ -102,6 +102,8 @@ dryoc = { version = "2", default-features = false }
 ```
 
 Enable `features = ["alloc"]` on embedded/custom targets with a heap allocator.
+
+Without `std`, `dryoc` selects its hardware kernels at compile time, so enable the extensions your CPUs support. On 64-bit Arm Linux, for example, `RUSTFLAGS=-Ctarget-feature=+sha2,+sha3` turns on hardware SHA-2 and the faster ML-KEM and X-Wing hashing. On x86-64, `+avx2,+bmi1,+bmi2,+sha` covers most of the kernels, including hardware SHA-256.
 
 ---
 

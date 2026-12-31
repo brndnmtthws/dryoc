@@ -40,7 +40,7 @@
 //! box, or truncating it, must make it fail to open.
 //!
 //! `ml-kem` hashes with `sha3` 0.11, whose Keccak-f permutation is the
-//! `keccak` 0.2 crate dryoc also builds on; `fuzz-hashes` covers dryoc's
+//! `keccak` 0.2 crate dryoc uses outside AArch64; `fuzz-hashes` covers dryoc's
 //! permutation against `sha3` 0.10's `keccak` 0.1, which the X-Wing reference
 //! and `J` use here.
 //!

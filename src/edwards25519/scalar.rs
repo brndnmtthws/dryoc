@@ -7,8 +7,8 @@
 //!
 //! [`reduce_wide`] and [`mul_add`] take secrets (the nonce and the signing
 //! key). They have no branches, and index memory by constants only. The two
-//! corrections at the end are masked additions whose masks come through
-//! `subtle`'s `Choice` barrier. [`is_canonical`] is for public values only.
+//! corrections at the end are masked additions whose masks come from
+//! [`ct_mask`]. [`is_canonical`] is for public values only.
 //!
 //! Zeroization: results are written straight to the caller's buffer, which the
 //! caller wipes when they are secret. The working values are locals of
@@ -20,7 +20,7 @@
 //! inline to avoid `__multi3` returning each wide product through an unwiped
 //! slot in linear memory.
 
-use subtle::Choice;
+use crate::constant_time::ct_mask;
 
 /// `L = 2^252 + 27742317777372353535851937790883648493`.
 pub(super) const L: [u64; 4] = [
@@ -68,8 +68,7 @@ macro_rules! mac_row {
 /// All ones if `borrow`, 0 or -1, is -1, and else 0.
 #[inline(always)]
 fn borrow_mask(borrow: i128) -> u64 {
-    let choice = Choice::from((borrow & 1) as u8);
-    u64::from(choice.unwrap_u8()).wrapping_neg()
+    ct_mask((borrow & 1) as u8)
 }
 
 /// `a + (b & mask)` modulo `2^256`.

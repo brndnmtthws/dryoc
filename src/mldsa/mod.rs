@@ -13,9 +13,10 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use self::arith::{Arith, N, Poly, Q, add, centered, nonnegative, sub};
 use self::sampling::{challenge, mask_vector, matrix_row, public_challenge, secret_vector};
+use crate::constant_time::ct_eq_bytes;
 use crate::error::{Error, ErrorContext};
 use crate::keccak::{Chain, DOMAIN_SHAKE, RATE_128, RATE_256, ROUNDS_FULL, Sponge, hash};
-use crate::utils::{WideZeroizing, ct_eq_bytes};
+use crate::utils::WideZeroizing;
 
 const GAMMA1: i32 = 1 << 19;
 const GAMMA2: i32 = (Q - 1) / 32;

@@ -3,8 +3,9 @@
 use zeroize::Zeroizing;
 
 use super::arith::{Arith, N, Poly, nonnegative};
+use crate::constant_time::ct_eq_u64;
 use crate::keccak::{Companion, DOMAIN_SHAKE, ParSponge, RATE_128, RATE_256, ROUNDS_FULL, Sponge};
-use crate::utils::{WideZeroizing, ct_eq_u8};
+use crate::utils::WideZeroizing;
 
 fn start_shake256(sponge: &mut Sponge<RATE_256, ROUNDS_FULL>, parts: &[&[u8]]) {
     for part in parts {
@@ -250,8 +251,7 @@ fn challenge_with_budget<const BYTES: usize>(
         let mut old_present = 0;
         let mut old_negative = 0;
         for (j, (p, n)) in present.iter_mut().zip(&mut *negative).enumerate() {
-            let hit = ct_eq_u8(j as u8, (b / W) as u8).unwrap_u8();
-            let mask = 0usize.wrapping_sub(usize::from(hit)) & bit;
+            let mask = ct_eq_u64(j as u64, (b / W) as u64) as usize & bit;
             old_present |= *p & mask;
             old_negative |= *n & mask;
             *p |= mask;

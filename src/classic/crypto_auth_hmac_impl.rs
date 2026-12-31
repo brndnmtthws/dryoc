@@ -1,5 +1,4 @@
-use subtle::ConstantTimeEq;
-
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{CRYPTO_AUTH_HMACSHA256_BYTES, CRYPTO_AUTH_HMACSHA512_BYTES};
 use crate::error::Error;
 use crate::rng::copy_randombytes;
@@ -244,9 +243,9 @@ where
 {
     let mut computed_mac = [0u8; OUT_BYTES];
     hmac::<H, KEY_BYTES, BLOCK_BYTES, OUT_BYTES>(&mut computed_mac, input, key);
-    let valid = mac.ct_eq(&computed_mac).unwrap_u8();
+    let valid = ct_eq_bytes(mac, &computed_mac);
     zeroize_bytes(&mut computed_mac);
-    if valid == 1 {
+    if valid {
         Ok(())
     } else {
         Err(Error::AuthenticationFailed)

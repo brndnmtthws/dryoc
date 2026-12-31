@@ -22,9 +22,9 @@
 //!
 //! The basepoint tables are precomputed constants in [`tables`].
 
-use subtle::ConditionallySelectable;
 use zeroize::Zeroize;
 
+use crate::constant_time::ct_eq_u64;
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 use crate::fe25519::Fe64;
 use crate::fe25519::{EDWARDS_D, Fe, SQRT_M1};
@@ -345,28 +345,26 @@ impl<F: Field> Projective<F> {
     }
 }
 
-impl ConditionallySelectable for Niels {
-    /// `#[inline(always)]`: [`select_row_scalar`] folds the secret-selected
-    /// entry through it, and at opt-level `z` and `s` LLVM kept it out of
-    /// line, returning each accumulated copy through a stack slot of the
-    /// lookup's frame that nothing wipes.
-    #[inline(always)]
-    fn conditional_select(a: &Self, b: &Self, choice: subtle::Choice) -> Self {
-        let mask = 0u64.wrapping_sub(u64::from(choice.unwrap_u8()));
-        let mut out = *a;
-        out.y_plus_x.conditional_assign(&b.y_plus_x, mask);
-        out.y_minus_x.conditional_assign(&b.y_minus_x, mask);
-        out.xy2d.conditional_assign(&b.xy2d, mask);
-        out
-    }
-}
-
 impl Niels {
     const IDENTITY: Niels = Niels {
         y_plus_x: Fe::ONE,
         y_minus_x: Fe::ONE,
         xy2d: Fe::ZERO,
     };
+
+    /// Replaces `self` with `other` when `mask` is all ones and leaves it when
+    /// `mask` is zero, with the same operations either way.
+    ///
+    /// `#[inline(always)]`: [`select_row_scalar`] folds the secret-selected
+    /// entry through it, and at opt-level `z` and `s` LLVM kept it out of
+    /// line, returning each accumulated copy through a stack slot of the
+    /// lookup's frame that nothing wipes.
+    #[inline(always)]
+    fn conditional_assign(&mut self, other: &Self, mask: u64) {
+        self.y_plus_x.conditional_assign(&other.y_plus_x, mask);
+        self.y_minus_x.conditional_assign(&other.y_minus_x, mask);
+        self.xy2d.conditional_assign(&other.xy2d, mask);
+    }
 }
 
 #[cfg(all(dryoc_edwards_neon, not(miri)))]
@@ -932,8 +930,7 @@ fn select_row(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
 fn select_row_scalar(row: &[Niels; 8], magnitude: u8, out: &mut Niels) {
     let mut acc = Niels::IDENTITY;
     for (j, entry) in row.iter().enumerate() {
-        acc =
-            Niels::conditional_select(&acc, entry, crate::utils::ct_eq_u8(magnitude, j as u8 + 1));
+        acc.conditional_assign(entry, ct_eq_u64(magnitude.into(), j as u64 + 1));
     }
     *out = acc;
 }

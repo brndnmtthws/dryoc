@@ -1,5 +1,4 @@
-use subtle::ConstantTimeEq;
-
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_CORE_ED25519_BYTES, CRYPTO_CORE_HCHACHA20_INPUTBYTES, CRYPTO_CORE_HCHACHA20_KEYBYTES,
     CRYPTO_CORE_HCHACHA20_OUTPUTBYTES, CRYPTO_CORE_HSALSA20_INPUTBYTES,
@@ -55,7 +54,7 @@ pub fn crypto_scalarmult(
 ) -> Result<(), Error> {
     crypto_scalarmult_curve25519(q, n, p);
 
-    if q.ct_eq(&[0u8; CRYPTO_SCALARMULT_BYTES]).into() {
+    if ct_eq_bytes(q, &[0u8; CRYPTO_SCALARMULT_BYTES]) {
         Err(Error::invalid_key(crate::ErrorContext::Curve25519PublicKey))
     } else {
         Ok(())
@@ -77,7 +76,7 @@ pub(crate) fn crypto_scalarmult_and_base(
 ) -> Result<(), Error> {
     crate::scalarmult_curve25519::crypto_scalarmult_curve25519_and_base(q, public, n, p);
 
-    if q.ct_eq(&[0u8; CRYPTO_SCALARMULT_BYTES]).into() {
+    if ct_eq_bytes(q, &[0u8; CRYPTO_SCALARMULT_BYTES]) {
         Err(Error::invalid_key(crate::ErrorContext::Curve25519PublicKey))
     } else {
         Ok(())

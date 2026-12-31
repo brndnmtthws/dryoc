@@ -1,8 +1,8 @@
 //! FIPS 205, sections 4–9 and 11.1, specialized to SHAKE-128s.
 
-use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeGreater};
 use zeroize::Zeroizing;
 
+use crate::constant_time::{ct_eq_bytes, ct_eq_u64, ct_gt_u8, ct_mask};
 use crate::error::{Error, ErrorContext};
 use crate::keccak::{DOMAIN_SHAKE, RATE_256, hash, shake256_64, shake256_80, shake256_batch_lanes};
 use crate::utils::WideZeroizing;
@@ -194,9 +194,12 @@ impl<'a> Hashes<'a> {
     }
 }
 
-fn assign_node(output: &mut Node, node: &Node, choice: Choice) {
+/// Replaces `output` with `node` when `mask` is all ones and leaves it when
+/// `mask` is zero, with the same operations either way.
+fn assign_node(output: &mut Node, node: &Node, mask: u64) {
+    let mask = mask as u8;
     for (out, value) in output.iter_mut().zip(node) {
-        out.conditional_assign(value, choice);
+        *out ^= mask & (*out ^ value);
     }
 }
 
@@ -257,7 +260,11 @@ fn wots_sign(
         for step in 0..WOTS_STEPS {
             chain.set_step_or_index(u32::from(step));
             hashes.at(&mut next, &chain, &value[..]);
-            assign_node(&mut selected, &next, (step + 1).ct_eq(digit));
+            assign_node(
+                &mut selected,
+                &next,
+                ct_eq_u64(u64::from(step + 1), u64::from(*digit)),
+            );
             core::mem::swap(&mut value, &mut next);
         }
         signature_node.copy_from_slice(&selected[..]);
@@ -399,9 +406,9 @@ fn wots_batch<const LANES: usize>(
             // Before the signed suffix begins, restore the original signature
             // node. There are always 15 hashes, independent of the digits.
             for ((block, original), digit) in blocks.iter_mut().zip(originals).zip(digits) {
-                let restore = digit.ct_gt(&step);
+                let restore = ct_gt_u8(*digit, step);
                 for (word, bytes) in block[6..].iter_mut().zip(original.as_chunks::<8>().0) {
-                    word.conditional_assign(&u64::from_le_bytes(*bytes), restore);
+                    *word ^= restore & (*word ^ u64::from_le_bytes(*bytes));
                 }
             }
         }
@@ -429,7 +436,11 @@ fn treehash<const HEIGHT: usize>(
         for (height, left) in pending.iter_mut().enumerate() {
             if let Some((selected_leaf, path)) = &mut authentication {
                 let sibling = (*selected_leaf >> height) ^ 1;
-                assign_node(&mut path[height], &node, index.ct_eq(&sibling));
+                assign_node(
+                    &mut path[height],
+                    &node,
+                    ct_eq_u64(index.into(), sibling.into()),
+                );
             }
             if index & 1 == 0 {
                 left.copy_from_slice(&node[..]);
@@ -455,7 +466,7 @@ fn root_from_path(
     let mut left = Zeroizing::new([0; N]);
     let mut right = Zeroizing::new([0; N]);
     for (height, sibling) in path.iter().enumerate() {
-        let odd = Choice::from((index & 1) as u8);
+        let odd = ct_mask((index & 1) as u8);
         left.copy_from_slice(node);
         right.copy_from_slice(sibling);
         assign_node(&mut left, sibling, odd);
@@ -509,7 +520,7 @@ fn fors_subtrees<const L: usize>(
                 assign_node(
                     &mut signatures[i][height + 1],
                     node,
-                    local.ct_eq(&((selected[i] >> height) ^ 1)),
+                    ct_eq_u64(local.into(), u64::from((selected[i] >> height) ^ 1)),
                 );
             }
             if local & 1 == 0 {
@@ -594,7 +605,7 @@ fn fors_paths<const L: usize>(
     }
     for height in 1..=FORS_HEIGHT as u32 {
         for (i, (block, node)) in blocks.iter_mut().zip(&*roots).enumerate() {
-            let odd = Choice::from((indices[i] & 1) as u8);
+            let odd = ct_mask((indices[i] & 1) as u8);
             indices[i] >>= 1;
             block[3 * N - 8..3 * N - 4].copy_from_slice(&height.to_be_bytes());
             block[3 * N - 4..3 * N].copy_from_slice(&indices[i].to_be_bytes());
@@ -735,7 +746,7 @@ pub(super) fn verify(
         leaf = (tree as u32) & LEAF_MASK;
         tree >>= XMSS_HEIGHT;
     }
-    bool::from(root.ct_eq(pk_root))
+    ct_eq_bytes(&root[..], pk_root)
 }
 
 #[cfg(test)]

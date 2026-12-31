@@ -46,12 +46,13 @@ use crate::classic::crypto_auth_hmacsha512::{
     HmacSha512State, crypto_auth_hmacsha512_final, crypto_auth_hmacsha512_init,
     crypto_auth_hmacsha512_update,
 };
+use crate::constant_time::verify_ct;
 use crate::constants::{
     CRYPTO_AUTH_HMACSHA512_BYTES, CRYPTO_AUTH_HMACSHA512256_BYTES,
     CRYPTO_AUTH_HMACSHA512256_KEYBYTES,
 };
 use crate::error::Error;
-use crate::utils::{verify_ct, zeroize_bytes};
+use crate::utils::zeroize_bytes;
 
 /// Key for HMAC-SHA-512-256 message authentication.
 pub type Key = [u8; CRYPTO_AUTH_HMACSHA512256_KEYBYTES];

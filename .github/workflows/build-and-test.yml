@@ -329,13 +329,13 @@ jobs:
       - run: mbx clippy --target ${{ matrix.target }} --no-default-features --features alloc -- -D warnings
 
   # Without `std`, CPU-specific kernels are chosen from the compile-time target
-  # features; this runs the suite through the AVX2 and BMI2 kernels that way
+  # features; this runs the suite through the AVX2 and BMI kernels that way
   # (with `alloc`, whose suite contains the one without it).
   no-std-target-features:
-    name: no_std / x86-64 AVX2 and BMI2 target features
+    name: no_std / x86-64 AVX2 and BMI target features
     runs-on: ubuntu-latest
     env:
-      RUSTFLAGS: -Ctarget-feature=+avx2,+bmi2
+      RUSTFLAGS: -Ctarget-feature=+avx2,+bmi1,+bmi2
     steps:
       - uses: actions/checkout@v7
       - name: Setup stable Rust toolchain
@@ -370,10 +370,10 @@ jobs:
             profile: miri-smoke
             filter: 'default() & not test(/^(argon2|scalarmult_curve25519|sign)::/)'
             rustflags: ""
-          - name: AVX2 and BMI2 kernels
+          - name: x86-64 kernels
             profile: miri-kernels
             filter: 'default()'
-            rustflags: -Ctarget-feature=+avx2,+bmi2
+            rustflags: -Ctarget-feature=+avx2,+bmi1,+bmi2,+sha
     env:
       MIRIFLAGS: -Zmiri-strict-provenance
       NEXTEST_FILTER: ${{ matrix.filter }}

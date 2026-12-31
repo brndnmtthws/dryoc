@@ -61,10 +61,10 @@ use crate::classic::crypto_onetimeauth::{
     OnetimeauthState, crypto_onetimeauth, crypto_onetimeauth_final, crypto_onetimeauth_init,
     crypto_onetimeauth_update, crypto_onetimeauth_verify,
 };
+use crate::constant_time::verify_ct;
 use crate::constants::{CRYPTO_ONETIMEAUTH_BYTES, CRYPTO_ONETIMEAUTH_KEYBYTES};
 use crate::error::Error;
 use crate::types::*;
-use crate::utils::verify_ct;
 
 /// Stack-allocated key for one-time authentication.
 pub type Key = StackByteArray<CRYPTO_ONETIMEAUTH_KEYBYTES>;

@@ -12,6 +12,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 default-filter = '''
 test(/^types::tests::/)
 | test(/^bytes_serde::tests::/)
+| test(/^constant_time::tests::/)
 | test(/^utils::tests::test_zeroize/)
 | test(=generichash::tests::test_vectors)
 | test(=argon2::tests::test_vector_argon2i)
@@ -31,8 +32,8 @@ test(/^types::tests::/)
 | test(=test_streams)
 '''
 
-# Run with RUSTFLAGS="-Ctarget-feature=+avx2,+bmi2" so these kernels execute
-# instead of returning early on Miri's baseline virtual CPU.
+# Run with RUSTFLAGS="-Ctarget-feature=+avx2,+bmi1,+bmi2,+sha" so these
+# kernels execute instead of returning early on Miri's baseline virtual CPU.
 [profile.miri-kernels]
 inherits = "miri-smoke"
 default-filter = '''
@@ -45,4 +46,7 @@ test(=poly1305::poly1305_soft::tests::avx2_blocks_match_scalar)
 | test(=mlkem::tests::test_backends_match_soft)
 | test(=mldsa::arith::tests::avx2_transforms_match_portable_at_bounds)
 | test(=keccak::tests::test_x86_64_permute4_matches_scalar)
+| test(=keccak::tests::test_permute1_matches_crate)
+| test(=sha256::tests::test_hw_compress_matches_portable)
+| test(=sha512::tests::test_hw_compress_matches_portable)
 '''

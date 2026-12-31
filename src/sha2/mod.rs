@@ -6,6 +6,8 @@
 //! module instantiates them once through [`sha2_hasher!`]; everything is
 //! monomorphized per invocation and there is no runtime dispatch.
 
+pub(crate) mod sha2_soft;
+
 /// Defines a SHA-2 hasher type and its `impl`s.
 ///
 /// - `$name`: the hasher type; leading attributes (docs) are applied to it.

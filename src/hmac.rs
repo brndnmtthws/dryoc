@@ -83,7 +83,6 @@
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use crate::classic::crypto_auth_hmacsha256::{
@@ -99,6 +98,7 @@ use crate::classic::crypto_auth_hmacsha512256::{
     crypto_auth_hmacsha512256_init, crypto_auth_hmacsha512256_update,
     crypto_auth_hmacsha512256_verify,
 };
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_AUTH_HMACSHA256_BYTES, CRYPTO_AUTH_HMACSHA256_KEYBYTES, CRYPTO_AUTH_HMACSHA512_BYTES,
     CRYPTO_AUTH_HMACSHA512_KEYBYTES, CRYPTO_AUTH_HMACSHA512256_BYTES,
@@ -404,13 +404,10 @@ where
     ) -> Result<(), Error> {
         let mut computed_mac = Variant::Mac::new_byte_array();
         Variant::finalize(self.state, computed_mac.as_mut_array());
-        let valid = other_mac
-            .as_array()
-            .ct_eq(computed_mac.as_array())
-            .unwrap_u8();
+        let valid = ct_eq_bytes(other_mac.as_array(), computed_mac.as_array());
         computed_mac.as_mut_slice().zeroize();
 
-        if valid == 1 {
+        if valid {
             Ok(())
         } else {
             Err(Error::AuthenticationFailed)

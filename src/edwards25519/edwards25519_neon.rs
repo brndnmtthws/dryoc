@@ -28,9 +28,9 @@ use crate::fe25519::Fe64;
 /// to survive a call, and nothing is indexed by a loop counter. At
 /// opt-level `z` and `s` the former `zip` over `acc` was not unrolled,
 /// which kept it in a stack array nothing wipes. The compares replace
-/// subtle's `Choice` barrier, an out-of-line call per mask that took 7% of
-/// a basepoint multiplication and stored the secret magnitude to the stack
-/// each time; like the sign mask in `select`, the masks are plain
+/// the barrier in `constant_time::ct_mask`, an out-of-line call per mask that
+/// took 7% of a basepoint multiplication and stored the secret magnitude to the
+/// stack each time; like the sign mask in `select`, the masks are plain
 /// arithmetic with no branch or secret-dependent address.
 #[cfg(any(miri, test))]
 #[inline(always)]

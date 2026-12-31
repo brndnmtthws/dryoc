@@ -140,13 +140,14 @@ use crate::classic::crypto_sign::{
 use crate::classic::crypto_sign_ed25519::{
     crypto_sign_ed25519_detached_seed, crypto_sign_ed25519ph_final_create_seed, seed_to_public_key,
 };
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_SIGN_BYTES, CRYPTO_SIGN_PUBLICKEYBYTES, CRYPTO_SIGN_SECRETKEYBYTES,
     CRYPTO_SIGN_SEEDBYTES,
 };
 use crate::error::{Error, ErrorContext};
 use crate::types::*;
-use crate::utils::{ct_eq_bytes, split_prefix};
+use crate::utils::split_prefix;
 
 mod mldsa;
 pub use mldsa::{mldsa65, mldsa87};

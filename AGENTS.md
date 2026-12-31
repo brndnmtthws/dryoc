@@ -48,8 +48,8 @@ than convenience refactors.
     `wincode_<major>_<minor>` feature; add new versions alongside, never rename
     or repoint an existing one.
   - `protected`: protected memory APIs on Unix/Windows; implies `std`, enabled
-    by default, and does not add a dependency beyond target OS bindings already
-    used by the crate. On Rust 1.100+, `PageAlignedAllocator` automatically
+    by default. Enables `winapi` on Windows; Unix uses the `libc` dependency
+    enabled by `alloc`. On Rust 1.100+, `PageAlignedAllocator` automatically
     implements `std::alloc::Allocator`.
   - `nightly`: extra doc cfg support and portable SIMD for `simd_backend`. It
     does not imply `protected` or `std`, so `simd_backend,nightly` works in `no_std`.
@@ -221,7 +221,10 @@ annotated tag, which starts `publish.yml`.
   function semantics in `src/classic/`.
 - Avoid data-dependent branches or memory access patterns in code that handles
   secrets.
-- Use `subtle` or existing constant-time helpers for equality and selection.
+- Use the constant-time helpers in `src/constant_time.rs` for equality
+  (`ct_eq_bytes`, `verify_ct`) and for selection masks (`ct_eq_u64`,
+  `ct_gt_u8`, `ct_mask`). Masks pass through their optimization barrier, so do
+  not build one from a secret comparison by hand.
 - Ensure secret material is zeroized where existing types expect that behavior.
 - Kernels (portable, SIMD, intrinsics, `asm!`) zeroize, once per call rather
   than per block, every working copy of key-, keystream-, or key-derived state
@@ -237,12 +240,12 @@ annotated tag, which starts `publish.yml`.
   covered by tests. Prefer existing unsafe wrappers and allocation helpers.
 - Detected `#[target_feature]` kernels are named `*_unchecked` and entered
   only through a safe `#[inline(always)]` wrapper beside them that takes the
-  matching feature token (`src/x86_64.rs`, `src/aarch64.rs`) by value; that
-  wrapper holds the kernel's one `unsafe` call. Tokens are only constructed
-  by their detection functions (`new`, and the `avx512vl` refinements),
-  which use `has_x86_feature!`/`has_aarch64_feature!`; dispatch enums hold
-  them. Do not call those macros outside the token constructors. The
-  WebAssembly `simd128` kernels are not detected: they are compiled only
+  matching feature token (`src/x86.rs`, `src/x86_64.rs`, `src/aarch64.rs`) by
+  value; that wrapper holds the kernel's one `unsafe` call. Tokens are only
+  constructed by their detection functions (`new`, and the `avx512vl`
+  refinements), which use `has_x86_feature!`/`has_aarch64_feature!`; dispatch
+  enums hold them. Do not call those macros outside the token constructors.
+  The WebAssembly `simd128` kernels are not detected: they are compiled only
   when the crate itself has the target feature, so they are ordinary safe
   functions without `#[target_feature]`, `*_unchecked` names or tokens.
 - Put a `// SAFETY:` comment immediately before every non-test `unsafe` block,
@@ -261,6 +264,8 @@ annotated tag, which starts `publish.yml`.
   inventory (its own rustdoc page, kept off the crate root).
 - `src/types.rs`: fixed-size byte-array traits and helper types.
 - `src/rng.rs`: random byte generation.
+- `src/constant_time.rs`: constant-time equality and selection masks, with the
+  optimization barrier they pass through.
 - `src/protected.rs`: protected memory allocation, locking, guard pages, and
   locked bytes, including the `Allocator` implementation on Rust 1.100+.
 - `src/stream.rs`: keystream sinks shared by the ChaCha20 and Salsa20 drivers
@@ -273,6 +278,8 @@ annotated tag, which starts `publish.yml`.
 - `src/x86_64.rs`: the x86-64 CPU feature tokens (`Avx2`, `Avx512`,
   `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Bmi2`) and the AVX2/AVX-512
   load/store/transpose/XOR helpers shared by the `*_x86_64.rs` kernels.
+- `src/x86.rs`: the CPU feature tokens (`Sha`, `Bmi`) of the kernels that
+  32-bit x86 also has.
 - `src/wasm32.rs`: WebAssembly `simd128` load/store/transpose/XOR helpers
   shared by the `*_wasm32.rs` kernels. WebAssembly has no runtime feature
   detection, so these kernels are selected at compile time with
@@ -283,12 +290,14 @@ annotated tag, which starts `publish.yml`.
   functions run under `wasm-bindgen-test-runner`.
 - `src/keccak/`: the Keccak sponge behind SHA-3 (`src/sha3.rs`) and the
   SHAKE/TurboSHAKE XOFs (`src/xof.rs`), the multi-state `ParSponge` behind
-  ML-KEM sampling, and batched SHAKE256 for SLH-DSA. The permutation comes
-  from the `keccak` crate, with runtime-detected 4-way AVX2 and AVX-512VL
+  ML-KEM sampling, and batched SHAKE256 for SLH-DSA. `permute1` in `mod.rs`
+  chooses the single-state permutation: the portable one (`keccak_soft.rs`),
+  which x86-64 compiles with BMI1 and BMI2 where detected, or an AVX-512VL
+  kernel (both in `keccak_x86_64.rs`). Batches use 4-way AVX2 and AVX-512VL
   kernels (`keccak_x86_64.rs`) and a compile-time 2-way WebAssembly `simd128`
-  kernel (`keccak_wasm32.rs`). On AArch64 a single state runs the in-crate
-  lazy-rotation scalar permutation (`keccak_soft.rs`), or on Apple CPUs the
-  SHA3-extension kernel (`permute1_xor` in `mod.rs` chooses). With the SHA3
+  kernel (`keccak_wasm32.rs`). On AArch64 a single state runs the
+  lazy-rotation scalar permutation (`keccak_scalar_aarch64.rs`), or on Apple
+  CPUs the SHA3-extension kernel (`permute1_xor` chooses). With the SHA3
   extension, several states run a 2-way NEON kernel (`keccak_aarch64.rs`) and
   a 3-way kernel (`keccak3_aarch64.rs`, two NEON states beside one on the
   integer registers); `keccak3_aarch64.rs` is generated by
@@ -303,8 +312,11 @@ annotated tag, which starts `publish.yml`.
 - `src/wincode_schema.rs`: the `impl_wincode_schema!` macro behind the
   `wincode_0_6` schemas of every Rustaceous `Vec` box; each box lists its
   wire fields in order.
-- `src/sha2_impl.rs`: the `sha2_hasher!` macro that generates the SHA-256 and
-  SHA-512 hasher types; each `sha*/mod.rs` supplies its IV and `compress`.
+- `src/sha2/`: what SHA-256 and SHA-512 share. `mod.rs` holds the
+  `sha2_hasher!` macro that generates both hasher types, and `sha2_soft.rs`
+  the portable compression functions and the round constants, which the
+  hardware kernels also use. `src/sha256/` and `src/sha512/` supply the IV,
+  the kernels and `compress`, which selects one.
 - `src/classic/crypto_*_impl.rs`: shared bodies behind pairs of classic
   modules (HMAC, secretbox/box, ChaCha20-Poly1305 and XChaCha20-Poly1305).
 - `src/classic/`: libsodium-compatible API modules.
@@ -318,6 +330,7 @@ annotated tag, which starts `publish.yml`.
   `<algo>_soft.rs` (portable Rust), `<algo>_simd.rs` (nightly portable SIMD),
   `<algo>_neon.rs` (runtime-detected AArch64 NEON/SVE2 intrinsics),
   `<algo>_x86_64.rs` (runtime-detected AVX2/AVX-512 intrinsics),
+  `<algo>_x86.rs` (runtime-detected kernels that 32-bit x86 also has),
   `<algo>_wasm32.rs` (compile-time-selected WebAssembly `simd128`
   intrinsics), or `<algo>_aarch64.rs` (AArch64 `asm!` blocks: base integer
   instructions or the runtime-detected `sha2`/`sha3` extensions). Two
