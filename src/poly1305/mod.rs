@@ -62,7 +62,7 @@ const M42: u64 = (1 << 42) - 1;
 
 /// Multiplies two 3x44-bit limb values modulo `2^130 - 5`, returning a
 /// partially reduced result (limbs `< 2^44`, `< 2^44 + small`, `< 2^42 +
-/// small`). Mirrors the scalar block multiplication in `poly1305_soft.rs`.
+/// small`).
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little", not(miri)),
     target_arch = "x86_64"
@@ -247,7 +247,46 @@ fn carry44(h: [u64; 3]) -> [u64; 3] {
     [h0, h1, h2]
 }
 
+/// Runs `kernel`, which takes the accumulator in partially reduced 3x44-bit
+/// limbs, on the radix-2^64 `h`. The converted copy goes to the kernel by
+/// reference, so it is wiped.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+#[inline(always)]
+fn with_limbs44(h: &mut [u64; 3], kernel: impl FnOnce(&mut [u64; 3])) {
+    let mut limbs = carry44(limbs44(h));
+    kernel(&mut limbs);
+    *h = limbs64(&limbs);
+    zeroize::Zeroize::zeroize(&mut limbs);
+}
+
+/// The clamped 3x44-bit `r` in radix 2^64, `[r0, r1, s1]` with `s1 = r1 + r1 /
+/// 4`: the low two bits of `r1` are clear, so `2^128 r1 = 5 r1 / 4` modulo
+/// `2^130 - 5`, exactly.
+#[cfg(any(
+    test,
+    target_arch = "aarch64",
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128"),
+    not(all(feature = "simd_backend", feature = "nightly"))
+))]
+#[inline(always)]
+fn radix64_key(r: &[u64; 3]) -> [u64; 3] {
+    // `r` is clamped below 2^124.
+    let r0 = r[0] | (r[1] << 44);
+    let r1 = (r[1] >> 20) | (r[2] << 24);
+    [r0, r1, r1 + (r1 >> 2)]
+}
+
 /// A partially reduced 3x44-bit value in radix 2^64 (`h2` below 8).
+#[cfg(any(
+    test,
+    all(target_arch = "aarch64", target_endian = "little", not(miri)),
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 fn limbs64(h: &[u64; 3]) -> [u64; 3] {
     let low = u128::from(h[0]) + (u128::from(h[1]) << 44);
@@ -304,7 +343,11 @@ fn mul_add_64(a: &[u64; 3], s: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
 }
 
 /// A radix-2^64 lane (`h2` below 8) in 3x44-bit limbs, each below 2^44.
-#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+#[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little", not(miri)),
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
 #[inline(always)]
 fn limbs44(h: &[u64; 3]) -> [u64; 3] {
     [

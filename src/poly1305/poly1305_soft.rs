@@ -10,10 +10,9 @@ use crate::utils::wasm_mul_wide as mul;
 
 #[derive(Default, Zeroize, ZeroizeOnDrop)]
 pub struct Poly1305 {
+    /// The clamped key in 3x44-bit limbs.
     r: [u64; 3],
-    /// The accumulator: on AArch64 (whose block loops run in radix 2^64) in
-    /// radix 2^64 with `h[2]` below 8, elsewhere partially reduced 3x44-bit
-    /// limbs.
+    /// The accumulator in radix 2^64, partially reduced: `h[2]` is below 8.
     h: [u64; 3],
     pad: [u64; 2],
     /// Pending partial block as little-endian bytes; only the low `buflen`
@@ -44,24 +43,6 @@ const WASM_MIN_BYTES: usize = 128;
 #[inline]
 fn mul(x: u64, y: u64) -> u128 {
     u128::from(x) * u128::from(y)
-}
-
-#[cfg_attr(
-    all(target_arch = "aarch64", target_endian = "little", not(miri)),
-    cfg(test)
-)]
-#[inline]
-fn shr(in_: u128, shift: u64) -> u64 {
-    (in_ >> shift) as u64
-}
-
-#[cfg_attr(
-    all(target_arch = "aarch64", target_endian = "little", not(miri)),
-    cfg(test)
-)]
-#[inline]
-fn lo(in_: u128) -> u64 {
-    in_ as u64
 }
 
 pub type Key = StackByteArray<32>;
@@ -119,11 +100,7 @@ impl Poly1305 {
     /// 4`. The caller wipes it.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn stitch_r(&self) -> [u64; 3] {
-        let [l0, l1, l2] = self.r;
-        // `r` is clamped below 2^124, with the low two bits of `r1` clear.
-        let r0 = l0 | (l1 << 44);
-        let r1 = (l1 >> 20) | (l2 << 24);
-        [r0, r1, r1 + (r1 >> 2)]
+        super::radix64_key(&self.r)
     }
 
     /// The stitched lanes' key (see [`StitchKey`]).
@@ -235,7 +212,9 @@ impl Poly1305 {
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         if input.len() >= WASM_MIN_BYTES {
             let bulk = input.len() - input.len() % super::poly1305_wasm32::CHUNK;
-            super::poly1305_wasm32::blocks(&mut self.h, &self.r, &input[..bulk]);
+            super::with_limbs44(&mut self.h, |h| {
+                super::poly1305_wasm32::blocks(h, &self.r, &input[..bulk])
+            });
             self.blocks(&input[bulk..], false);
             return;
         }
@@ -245,8 +224,8 @@ impl Poly1305 {
     }
 
     /// Scalar block loop over `self.h` with `self.r`: on AArch64 the
-    /// radix-2^64 `asm!` loop of [`super::poly1305_aarch64::blocks1`],
-    /// elsewhere [`Self::blocks_portable`].
+    /// radix-2^64 `asm!` loop of `poly1305_aarch64::blocks1`,
+    /// elsewhere `blocks_portable`.
     #[inline]
     fn blocks(&mut self, input: &[u8], partial: bool) {
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -255,75 +234,44 @@ impl Poly1305 {
         self.blocks_portable(input, partial);
     }
 
-    /// The portable 3x44-bit block loop. Its working values live only in
-    /// registers and compiler spill slots, which are out of Rust's reach and
-    /// are not wiped; the state itself is wiped on drop.
+    /// The portable block loop, in radix 2^64 (Poly1305-donna-64): four wide
+    /// products per block where 3x44-bit limbs take nine. Its working values
+    /// live only in registers and compiler spill slots, which are out of
+    /// Rust's reach and are not wiped; the state itself is wiped on drop.
     #[cfg_attr(
         all(target_arch = "aarch64", target_endian = "little", not(miri)),
         cfg(test)
     )]
     fn blocks_portable(&mut self, input: &[u8], partial: bool) {
-        let hibit = if partial {
-            0u64
-        } else {
-            // 1 << 128
-            1u64 << 40
-        };
-
-        let r0 = self.r[0];
-        let r1 = self.r[1];
-        let r2 = self.r[2];
-
-        // On AArch64 the state is in radix 2^64 (this loop is only the tests'
-        // reference there).
-        #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        let h = super::carry44(super::limbs44(&self.h));
-        #[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
-        let h = self.h;
-        let [mut h0, mut h1, mut h2] = h;
-
-        let s1 = r1 * (5 << 2);
-        let s2 = r2 * (5 << 2);
-
         debug_assert_eq!(input.len() % BLOCK_SIZE, 0);
+
+        // The 2^128 bit of a full block.
+        let hibit = u64::from(!partial);
+        let [r0, r1, s1] = super::radix64_key(&self.r);
+        let [h0, h1, mut h2] = self.h;
+        let mut h = u128::from(h0) | (u128::from(h1) << 64);
 
         for m in input.as_chunks::<BLOCK_SIZE>().0 {
             // h += m[i]
-            let t0 = load_u64_le(&m[0..8]);
-            let t1 = load_u64_le(&m[8..]);
+            let (sum, carry) = h.overflowing_add(u128::from_le_bytes(*m));
+            let (h0, h1) = (sum as u64, (sum >> 64) as u64);
+            h2 += hibit + u64::from(carry);
 
-            h0 = h0.wrapping_add(t0 & 0xfffffffffff);
-            h1 = h1.wrapping_add(((t0 >> 44) | (t1 << 20)) & 0xfffffffffff);
-            h2 = h2.wrapping_add(((t1 >> 24) & 0x3ffffffffff) | hibit);
+            // h *= r, for h2 below 8 and r0, r1 below 2^60: `s1` takes the
+            // products with `r1` that are multiples of 2^128.
+            let d0 = mul(h0, r0) + mul(h1, s1);
+            let d1 = mul(h0, r1) + mul(h1, r0) + u128::from(h2 * s1) + (d0 >> 64);
+            let d2 = h2 * r0 + (d1 >> 64) as u64;
 
-            // h *= r
-            let d0 = mul(h0, r0) + mul(h1, s2) + mul(h2, s1);
-            let mut d1 = mul(h0, r1) + mul(h1, r0) + mul(h2, s2);
-            let mut d2 = mul(h0, r2) + mul(h1, r1) + mul(h2, r0);
-
-            // (partial) h %= p
-            let mut c = shr(d0, 44);
-            h0 = lo(d0) & 0xfffffffffff;
-            d1 += c as u128;
-            c = shr(d1, 44);
-            h1 = lo(d1) & 0xfffffffffff;
-            d2 += c as u128;
-            c = shr(d2, 42);
-            h2 = lo(d2) & 0x3ffffffffff;
-            h0 += c * 5;
-            c = h0 >> 44;
-            h0 &= 0xfffffffffff;
-            h1 += c;
+            // (partial) h %= p: the bits from 2^130 up, times 5.
+            let fold = (d2 & !3) + (d2 >> 2);
+            let low = u128::from(d0 as u64) | (u128::from(d1 as u64) << 64);
+            let carry;
+            (h, carry) = low.overflowing_add(u128::from(fold));
+            h2 = (d2 & 3) + u64::from(carry);
         }
 
-        #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        {
-            self.h = super::limbs64(&[h0, h1, h2]);
-        }
-        #[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
-        {
-            self.h = [h0, h1, h2];
-        }
+        self.h = [h as u64, (h >> 64) as u64, h2];
     }
 
     pub fn finalize_to_array(&mut self) -> [u8; BLOCK_SIZE] {
@@ -348,15 +296,11 @@ impl Poly1305 {
             self.blocks(&pad_partial_block(&block[..self.buflen]), true);
         }
 
-        // In radix 2^64 (`h2` small, see `limbs64`): fold the bits from 2^130
-        // up once (`2^130 = 5` mod p), leaving `h < 2^130 + 5`, then take
-        // `h - p = h + 5 - 2^130` when `h + 5` reaches 2^130, by masks; the
-        // tag is the low 128 bits of `h + pad`, so `h`'s top limb only
-        // decides the selection.
-        #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+        // Fold the bits from 2^130 up once (`2^130 = 5` mod p), leaving `h <
+        // 2^130 + 5`, then take `h - p = h + 5 - 2^130` when `h + 5` reaches
+        // 2^130, by masks; the tag is the low 128 bits of `h + pad`, so `h`'s
+        // top limb only decides the selection.
         let [h0, h1, h2] = self.h;
-        #[cfg(not(all(target_arch = "aarch64", target_endian = "little", not(miri))))]
-        let [h0, h1, h2] = super::limbs64(&self.h);
         let (h, carry) =
             (u128::from(h0) | (u128::from(h1) << 64)).overflowing_add(u128::from((h2 >> 2) * 5));
         let h2 = (h2 & 3) + u64::from(carry);
@@ -381,6 +325,11 @@ mod tests {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     use wasm_bindgen_test::wasm_bindgen_test as test;
 
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    use super::super::with_limbs44;
     use super::*;
     use crate::test_prelude::*;
 
@@ -557,12 +506,7 @@ mod tests {
         for key in carry_keys() {
             for h in &states {
                 let mut mac = Poly1305::new(&key);
-                mac.h = *h;
-                // The AArch64 state is in radix 2^64.
-                #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-                {
-                    mac.h = super::super::limbs64(h);
-                }
+                mac.h = super::super::limbs64(h);
                 let pad = BigUint::from(mac.pad[0]) | (BigUint::from(mac.pad[1]) << 64u32);
                 let value = BigUint::from(h[0])
                     + (BigUint::from(h[1]) << 44u32)
@@ -713,7 +657,7 @@ mod tests {
             "avx2",
             CHUNK,
             &[1, 2, 3, 4, 8, 16, 25, 32],
-            |h, r, input| blocks(token, h, r, input),
+            |h, r, input| with_limbs44(h, |h| blocks(token, h, r, input)),
         );
     }
 
@@ -731,7 +675,7 @@ mod tests {
             "avx512",
             CHUNK512,
             &[1, 2, 3, 4, 8, 16, 25, 32],
-            |h, r, input| blocks_avx512(token, h, r, input),
+            |h, r, input| with_limbs44(h, |h| blocks_avx512(token, h, r, input)),
         );
     }
 
@@ -749,7 +693,7 @@ mod tests {
             "ifma",
             CHUNK_IFMA,
             &[1, 2, 3, 4, 8, 16, 25, 32, 63, 64],
-            |h, r, input| blocks_ifma(token, h, r, input),
+            |h, r, input| with_limbs44(h, |h| blocks_ifma(token, h, r, input)),
         );
     }
 
@@ -767,7 +711,7 @@ mod tests {
             "ifma2",
             CHUNK_IFMA2,
             &[1, 2, 3, 4, 8, 16, 25, 32],
-            |h, r, input| blocks_ifma2(token, h, r, input),
+            |h, r, input| with_limbs44(h, |h| blocks_ifma2(token, h, r, input)),
         );
     }
 
@@ -778,7 +722,12 @@ mod tests {
     fn simd128_blocks_match_scalar() {
         use super::super::poly1305_wasm32::{CHUNK, blocks};
 
-        check_bulk_matches_scalar("simd128", CHUNK, &[1, 2, 3, 4, 8, 16, 25, 32], blocks);
+        check_bulk_matches_scalar(
+            "simd128",
+            CHUNK,
+            &[1, 2, 3, 4, 8, 16, 25, 32],
+            |h, r, input| with_limbs44(h, |h| blocks(h, r, input)),
+        );
     }
 
     /// The production driver must match the scalar block loop at every
