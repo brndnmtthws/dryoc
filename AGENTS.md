@@ -223,8 +223,8 @@ annotated tag, which starts `publish.yml`.
   secrets.
 - Use the constant-time helpers in `src/constant_time.rs` for equality
   (`ct_eq_bytes`, `verify_ct`) and for selection masks (`ct_eq_u64`,
-  `ct_mask`). Masks pass through their optimization barrier, so do
-  not build one from a secret comparison by hand.
+  `ct_mask`, and `ct_masks` for many at once). Masks pass through their
+  optimization barrier, so do not build one from a secret comparison by hand.
 - Ensure secret material is zeroized where existing types expect that behavior.
 - Kernels (portable, SIMD, intrinsics, `asm!`) zeroize, once per call rather
   than per block, every working copy of key-, keystream-, or key-derived state
@@ -312,6 +312,11 @@ annotated tag, which starts `publish.yml`.
   arithmetic backends (`Arith`); `test-vectors/` holds the ML-KEM and X-Wing
   known answers. X-Wing is in `src/classic/crypto_kem_xwing.rs`; `src/kem.rs`
   is the Rustaceous API for both.
+- `src/mldsa/`: ML-DSA-65 and ML-DSA-87 (FIPS 204). `arith.rs` holds the
+  portable polynomial arithmetic and the `Arith` dispatch to the NEON and
+  AVX2/AVX-512 kernels (`mldsa_x86_64.rs` instantiates one set of macros for
+  both widths), `sampling.rs` the samplers, and `compact.rs` the bit-sliced,
+  constant-time selection of accepted candidates they use for secrets.
 - `src/slh_dsa/`: SLH-DSA-SHAKE-128s (FIPS 205), with a typed API in
   `shake_128s.rs` and NIST ACVP known answers in `test-vectors/`.
 - `src/wincode_schema.rs`: the `impl_wincode_schema!` macro behind the

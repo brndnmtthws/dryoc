@@ -114,7 +114,7 @@ pub(super) fn inverse_stage(poly: &mut Poly, len: usize) {
 pub(super) enum Arith {
     Soft,
     #[cfg(target_arch = "x86_64")]
-    Avx2(crate::x86_64::Avx2),
+    X86_64(mldsa_x86_64::Kernel),
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     Neon(crate::aarch64::Neon),
 }
@@ -141,14 +141,37 @@ pub(super) fn accept_candidates(out: &mut [i32], values: impl Iterator<Item = i3
 impl Arith {
     pub(super) fn detect() -> Self {
         #[cfg(target_arch = "x86_64")]
-        if let Some(token) = crate::x86_64::Avx2::new() {
-            return Self::Avx2(token);
+        if let Some(kernel) = mldsa_x86_64::detect() {
+            return Self::X86_64(kernel);
         }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
         if let Some(neon) = crate::aarch64::Neon::new() {
             return Self::Neon(neon);
         }
         Self::Soft
+    }
+
+    /// Every backend the running CPU supports, portable first.
+    #[cfg(test)]
+    pub(super) fn all() -> alloc::vec::Vec<Self> {
+        let all = core::iter::once(Self::Soft);
+        #[cfg(target_arch = "x86_64")]
+        let all = all.chain(mldsa_x86_64::Kernel::all().map(Self::X86_64));
+        #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+        let all = all.chain(crate::aarch64::Neon::new().map(Self::Neon));
+        all.collect()
+    }
+
+    /// Runs `f`, which is compiled for the vector backend's instruction set
+    /// where that is more than the target's, so that LLVM vectorizes its
+    /// loops with it. The result is the same on every backend.
+    #[inline]
+    pub(super) fn vectorize<R>(self, f: impl FnOnce() -> R) -> R {
+        #[cfg(target_arch = "x86_64")]
+        if let Self::X86_64(kernel) = self {
+            return kernel.vectorize(f);
+        }
+        f()
     }
 
     /// Fold a matrix row into one wide Montgomery reduction per coefficient.
@@ -162,6 +185,11 @@ impl Arith {
         subtract: Option<(&Poly, &Poly)>,
     ) {
         const { assert!(L <= 7) };
+        #[cfg(target_arch = "x86_64")]
+        if let Self::X86_64(kernel) = self {
+            kernel.row_product(out, row, v, subtract);
+            return;
+        }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
         if let Self::Neon(token) = self {
             mldsa_neon::row_product(token, out, row, v, subtract);
@@ -176,26 +204,6 @@ impl Arith {
         }
     }
 
-    /// Attach each accepted payload's fixed-address compaction distance.
-    #[inline]
-    pub(super) fn prepare_routes<const BITS: i32>(self, keys: &mut [u16]) -> u16 {
-        #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        if let Self::Neon(token) = self {
-            return mldsa_neon::prepare_routes::<BITS>(token, keys);
-        }
-        let mut skipped = 0;
-        for block in keys.chunks_mut(8) {
-            let mut local = 0;
-            for key in block {
-                let rejected = *key >> 15;
-                *key = (*key | ((skipped + local) << BITS)) & rejected.wrapping_sub(1);
-                local += rejected;
-            }
-            skipped += local;
-        }
-        skipped
-    }
-
     /// Decode public 23-bit matrix candidates in stream order, stopping
     /// when `out` fills. The SIMD fast path only consumes complete groups.
     pub(super) fn sample_matrix_block(
@@ -203,6 +211,10 @@ impl Arith {
         out: &mut [i32],
         bytes: &[u8; crate::keccak::RATE_128],
     ) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        if let Self::X86_64(kernel) = self {
+            return kernel.sample_matrix_block(out, bytes);
+        }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
         if let Self::Neon(token) = self {
             return mldsa_neon::sample_matrix_block(token, out, bytes);
@@ -230,12 +242,22 @@ impl Arith {
         used
     }
 
+    /// Unpacks 20-bit coefficients.
+    pub(super) fn unpack20(self, poly: &mut Poly, bytes: &[u8; N * 20 / 8]) {
+        #[cfg(target_arch = "x86_64")]
+        if let Self::X86_64(kernel) = self {
+            kernel.unpack20(poly, bytes);
+            return;
+        }
+        super::unpack::<20, 2, 5>(poly, bytes, |x| x);
+    }
+
     /// Forward NTT of canonical coefficients; twiddles cancel the Montgomery
     /// factor.
     pub(super) fn forward(self, poly: &mut Poly) {
         #[cfg(target_arch = "x86_64")]
-        if let Self::Avx2(token) = self {
-            mldsa_x86_64::forward(token, poly);
+        if let Self::X86_64(kernel) = self {
+            kernel.forward(poly);
             return;
         }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -253,8 +275,8 @@ impl Arith {
     /// Inverse NTT also multiplies by R to cancel the pointwise product's 1/R.
     pub(super) fn inverse_product(self, poly: &mut Poly) {
         #[cfg(target_arch = "x86_64")]
-        if let Self::Avx2(token) = self {
-            mldsa_x86_64::inverse_product(token, poly);
+        if let Self::X86_64(kernel) = self {
+            kernel.inverse_product(poly);
             return;
         }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -272,15 +294,32 @@ impl Arith {
         }
     }
 
-    /// The NTT-domain product scaled by 1/R.
-    pub(super) fn multiply(self, out: &mut Poly, a: &Poly, b: &Poly) {
+    /// The product of `a` and `b`, given in the NTT domain and canonical, as
+    /// ordinary coefficients. They are centered as far as small ones are
+    /// concerned: those whose centered value is below `q / 8` in magnitude
+    /// are that value, the others some representative in `(-0.76 q, 0.76 q)`,
+    /// which is at least `q / 8` in magnitude as well.
+    pub(super) fn product(self, out: &mut Poly, a: &Poly, b: &Poly) {
+        #[cfg(target_arch = "x86_64")]
+        if let Self::X86_64(kernel) = self {
+            kernel.product(out, a, b);
+            return;
+        }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
         if let Self::Neon(token) = self {
             mldsa_neon::multiply(token, out, a, b);
+            self.inverse_product(out);
+            for x in &mut out.0 {
+                *x = centered(*x);
+            }
             return;
         }
         for ((out, &a), &b) in out.0.iter_mut().zip(&a.0).zip(&b.0) {
             *out = mul(a, b);
+        }
+        self.inverse_product(out);
+        for x in &mut out.0 {
+            *x = centered(*x);
         }
     }
 }
@@ -331,7 +370,7 @@ mod tests {
                 };
             }
             for subtract in [None, Some((&c, &t1))] {
-                for arith in [Arith::Soft, Arith::detect()] {
+                for arith in Arith::all() {
                     let mut out = Poly::zero();
                     arith.row_product(&mut out, &row, &v, subtract);
                     for (i, &x) in out.0.iter().enumerate() {
@@ -358,54 +397,30 @@ mod tests {
     }
 
     #[test]
-    fn routes_match_prior_rejection_counts_at_full_budgets() {
+    fn unpack20_matches_bits() {
         use crate::utils::test_util::XorShift64;
 
-        fn check<const BITS: i32>(len: usize, rng: &mut XorShift64) {
-            let payload_mask = (1u16 << BITS) - 1;
-            let mut input = vec![u16::MAX; len];
-            let mut routes = vec![0; len];
-            let mut compare = |input: &[u16]| {
-                for arith in [Arith::Soft, Arith::detect()] {
-                    routes.copy_from_slice(input);
-                    let count = arith.prepare_routes::<BITS>(&mut routes);
-                    let mut rejected = 0u16;
-                    for (&key, &actual) in input.iter().zip(&routes) {
-                        if key & 0x8000 != 0 {
-                            assert_eq!(actual, 0);
-                            rejected += 1;
-                        } else {
-                            assert_eq!(actual, key | (rejected << BITS));
-                        }
-                    }
-                    assert_eq!(count, rejected);
+        let mut rng = XorShift64::new(0x756e_7061_636b_3230);
+        for round in 0..16 {
+            let bytes: [u8; N * 20 / 8] = core::array::from_fn(|_| {
+                if round == 0 {
+                    0xff
+                } else {
+                    rng.next_u64() as u8
                 }
-            };
-
-            // Full carries across consecutive registers, followed by the
-            // largest representable distance for this budget.
-            input[len - 1] = payload_mask;
-            compare(&input);
-
-            for threshold in [0, 10, 64, 512, 960, 1024] {
-                for _ in 0..16 {
-                    for key in &mut input {
-                        let r = rng.next_u64();
-                        *key = if r & 1023 < threshold {
-                            u16::MAX
-                        } else {
-                            (r >> 10) as u16 & payload_mask
-                        };
-                    }
-                    compare(&input);
-                }
+            });
+            let expected: [i32; N] = core::array::from_fn(|i| {
+                (0..20)
+                    .map(|j| 20 * i + j)
+                    .map(|bit| i32::from(bytes[bit / 8] >> (bit % 8) & 1) << (bit % 20))
+                    .sum()
+            });
+            for arith in Arith::all() {
+                let mut poly = Poly::zero();
+                arith.unpack20(&mut poly, &bytes);
+                assert_eq!(poly.0, expected);
             }
         }
-
-        let mut rng = XorShift64::new(0x726f_7574_655f_6b61);
-        check::<4>(512, &mut rng);
-        check::<4>(1024, &mut rng);
-        check::<8>(256, &mut rng);
     }
 
     #[test]
@@ -426,7 +441,7 @@ mod tests {
                 bytes[2] |= (i as u8 & 1) << 7;
             }
             for capacity in [0, 1, 7, 8, 9, COUNT - 1, COUNT] {
-                for arith in [Arith::Soft, Arith::detect()] {
+                for arith in Arith::all() {
                     let mut out = [-1; COUNT + 2];
                     let used = arith.sample_matrix_block(&mut out[1..1 + capacity], &block);
                     assert!(
@@ -443,40 +458,19 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
-    fn avx2_transforms_match_portable_at_bounds() {
-        let detected = Arith::detect();
-        if crate::x86_64::Avx2::new().is_some() {
-            assert!(matches!(detected, Arith::Avx2(_)));
-            check_transforms(detected);
-        } else {
-            assert!(matches!(detected, Arith::Soft));
+    fn vector_transforms_match_portable_at_bounds() {
+        for arith in Arith::all() {
+            check_transforms(arith);
         }
     }
 
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    #[test]
-    fn lazy_neon_transforms_match_portable_at_bounds() {
-        let detected = Arith::detect();
-        if crate::aarch64::Neon::new().is_some() {
-            assert!(matches!(detected, Arith::Neon(_)));
-            check_transforms(detected);
-        } else {
-            assert!(matches!(detected, Arith::Soft));
-        }
-    }
-
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little", not(miri))
-    ))]
     fn check_transforms(simd: Arith) {
         use crate::utils::test_util::XorShift64;
 
         let check = |input: [i32; N]| {
             // Feed the original input to each transform. In particular, all
-            // q-1 reaches 256*(q-1) on the NEON inverse's unreduced sum path.
+            // q-1 reaches 256*(q-1) on the inverses' unreduced sum path.
             for (name, transform) in [
                 ("forward", Arith::forward as fn(Arith, &mut Poly)),
                 ("inverse_product", Arith::inverse_product),
@@ -496,7 +490,45 @@ mod tests {
         for halves in [[0, Q - 1], [Q - 1, 0]] {
             check(core::array::from_fn(|i| halves[i / (N / 2)]));
         }
+        // Factors up to the bounds, including those whose Montgomery products
+        // are all next to q/2 or -q/2 and add up in the inverse transform.
+        let check_product = |a: [i32; N], b: [i32; N]| {
+            let (a, b) = (Poly(a), Poly(b));
+            let (mut expected, mut actual) = (Poly::zero(), Poly::zero());
+            Arith::Soft.product(&mut expected, &a, &b);
+            simd.product(&mut actual, &a, &b);
+            for (&x, &expected) in actual.0.iter().zip(&expected.0) {
+                assert_eq!(x.rem_euclid(Q), expected.rem_euclid(Q));
+                assert!(i64::from(x.abs()) * 100 < i64::from(Q) * 76);
+                assert_eq!(expected.abs() < Q / 8, x.abs() < Q / 8);
+                assert!(x == expected || expected.abs() >= Q / 8);
+            }
+        };
+        let one = ((1i64 << 32) % i64::from(Q)) as i32;
+        for x in [0, 1, Q / 2 - 1, Q / 2, Q / 2 + 1, Q - 1] {
+            for y in [1, one, Q - one, Q - 1] {
+                check_product([x; N], [y; N]);
+                check_product(
+                    core::array::from_fn(|i| if i < N / 2 { x } else { Q - 1 - x }),
+                    [y; N],
+                );
+            }
+        }
         let mut rng = XorShift64::new(0x6d6c_6473_615f_6e74);
+        for _ in 0..if cfg!(miri) { 3 } else { 1024 } {
+            let mut random = || core::array::from_fn(|_| (rng.next_u64() % Q as u64) as i32);
+            // A product with coefficients on both sides of the bound.
+            let mut small = Poly(random());
+            for x in &mut small.0 {
+                *x = nonnegative(*x % (Q / 4) - Q / 8);
+            }
+            let mut unit = Poly::zero();
+            unit.0[0] = 1;
+            Arith::Soft.forward(&mut small);
+            Arith::Soft.forward(&mut unit);
+            check_product(small.0, unit.0);
+            check_product(random(), random());
+        }
         for _ in 0..if cfg!(miri) { 3 } else { 4096 } {
             check(core::array::from_fn(|_| {
                 let r = rng.next_u64();
@@ -523,15 +555,14 @@ mod tests {
             }
             sum.rem_euclid(i64::from(Q)) as i32
         });
-        for arith in [Arith::Soft, Arith::detect()] {
+        for arith in Arith::all() {
             let mut a = Poly(a);
             let mut b = Poly(b);
             arith.forward(&mut a);
             arith.forward(&mut b);
             let mut product = Poly::zero();
-            arith.multiply(&mut product, &a, &b);
-            arith.inverse_product(&mut product);
-            assert_eq!(product.0, expected);
+            arith.product(&mut product, &a, &b);
+            assert_eq!(product.0.map(|x| x.rem_euclid(Q)), expected);
         }
     }
 }

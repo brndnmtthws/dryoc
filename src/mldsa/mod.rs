@@ -1,8 +1,12 @@
 //! ML-DSA-65 and ML-DSA-87, using the Pure ML-DSA interface in FIPS 204.
 //! Polynomial code is shared across parameter sets. Unlike ML-KEM, which
 //! uses q=3329, these polynomials need 32-bit coefficients and 64-bit products.
+//! The transforms and products go through [`Arith`], which picks a vector
+//! backend at runtime; the loops around them are written for LLVM to vectorize
+//! and run under the backend's instruction set through [`Arith::vectorize`].
 
 mod arith;
+mod compact;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 mod mldsa_neon;
 #[cfg(target_arch = "x86_64")]
@@ -11,8 +15,8 @@ mod sampling;
 
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
-use self::arith::{Arith, N, Poly, Q, add, centered, nonnegative, sub};
-use self::sampling::{challenge, mask_vector, matrix_row, public_challenge, secret_vector};
+use self::arith::{Arith, N, Poly, Q, add, nonnegative};
+use self::sampling::{challenge, mask_vector, matrix_rows, public_challenge, secret_vector};
 use crate::constant_time::ct_eq_bytes;
 use crate::error::{Error, ErrorContext};
 use crate::keccak::{Chain, DOMAIN_SHAKE, RATE_128, RATE_256, ROUNDS_FULL, Sponge, hash};
@@ -109,11 +113,72 @@ fn unpack<const BITS: usize, const COEFFS: usize, const BYTES: usize>(
 }
 
 // FIPS 204 Algorithm 36 for alpha=(q-1)/16. 1025/2^22 approximates
-// 128/alpha on the rounded input. The 16th high digit maps back to zero.
+// 128/alpha on the rounded input. The 16th high digit maps back to zero,
+// which takes one from the low part because 16*alpha is q-1.
 #[inline(always)]
 fn decompose(x: i32) -> (i32, i32) {
-    let high = (((((x + 127) >> 7) * 1025) + (1 << 21)) >> 22) & 15;
-    (high, centered(sub(x, high * (2 * GAMMA2))))
+    let high = ((((x + 127) >> 7) * 1025) + (1 << 21)) >> 22;
+    (high & 15, x - high * (2 * GAMMA2) - (high >> 4))
+}
+
+/// Splits a row of the commitment into its high digits, which are packed
+/// into `packed` as well, and its centered low parts, which replace it.
+#[inline]
+fn split_commitment(packed: &mut [u8; HIGH_POLY_BYTES], digits: &mut [u8; N], w: &mut Poly) {
+    // Two loops, each of which LLVM vectorizes.
+    for (digit, x) in digits.iter_mut().zip(&mut w.0) {
+        let (high, low) = decompose(*x);
+        *digit = high as u8;
+        *x = low;
+    }
+    pack_digits(packed, digits);
+}
+
+/// The checks and hints for a row of the commitment `w`, given as the high
+/// digits in `hints` and the low parts in `low` by [`split_commitment`], with
+/// c*s2 and c*t0 as [`Arith::product`] returns them.
+/// Returns -1 or 0 for whether the row rejects the signing attempt, and the
+/// number of ones in the hints, which replace the digits and are meaningless
+/// if the row is rejected.
+///
+/// FIPS 204 checks LowBits(w - cs2) and computes MakeHint(-ct0, w - cs2 +
+/// ct0) (Algorithm 39). No coefficient of cs2 exceeds `beta`, so the low bits
+/// of w - cs2 are below `GAMMA2 - beta` if and only if `low - cs2` is, and
+/// then they are equal and w - cs2 has the high digit of w. The hint tells
+/// whether adding ct0, which is smaller than `GAMMA2`, leaves the interval
+/// of that digit. The interval excludes its lower bound, except that of
+/// digit 0, where Decompose moves the bound (Algorithm 36, line 4).
+#[inline]
+fn make_hints(hints: &mut [u8; N], low: &Poly, cs2: &Poly, ct0: &Poly, beta: i32) -> (i32, i32) {
+    let (mut reject, mut weight) = (0, 0);
+    for (((hint, &low), &cs2), &ct0) in hints.iter_mut().zip(&low.0).zip(&cs2.0).zip(&ct0.0) {
+        let low = low - cs2;
+        reject |= (GAMMA2 - beta - 1 - low.abs()) >> 31;
+        reject |= (GAMMA2 - 1 - ct0.abs()) >> 31;
+        // Doubled, to place the bounds between the values.
+        let zero_digit = i32::from(*hint).wrapping_sub(1) >> 31 & 1;
+        let moved = 2 * (low + ct0) + zero_digit;
+        let outside = ((moved + 2 * GAMMA2 - 1) | (2 * GAMMA2 + 1 - moved)) >> 31 & 1;
+        *hint = outside as u8;
+        weight += outside;
+    }
+    (reject, weight)
+}
+
+/// UseHint (FIPS 204 Algorithm 40) for a row: replaces the packed hints by
+/// the packed high digits they correct.
+#[inline]
+fn use_hints(row: &mut [u8; HIGH_POLY_BYTES], w: &Poly) {
+    let mut digits = WideZeroizing::new([0u8; N]);
+    for (digits, &byte) in digits.as_chunks_mut::<2>().0.iter_mut().zip(&*row) {
+        *digits = [byte & 1, byte >> 4];
+    }
+    for (digit, &w) in digits.iter_mut().zip(&w.0) {
+        let (high, low) = decompose(w);
+        let hint = i32::from(*digit);
+        *digit = ((high + if low > 0 { hint } else { -hint }) & 15) as u8;
+    }
+    pack_digits(row, &digits);
 }
 
 fn message_digest(out: &mut [u8; 64], tr: &[u8; 64], message: &[u8], context: &[u8]) {
@@ -124,10 +189,12 @@ fn message_digest(out: &mut [u8; 64], tr: &[u8; 64], message: &[u8], context: &[
     );
 }
 
-fn absorb_high(sponge: &mut Sponge<RATE_256, ROUNDS_FULL>, poly: &Poly, high: impl Fn(i32) -> i32) {
-    let mut bytes = WideZeroizing::new([0; HIGH_POLY_BYTES]);
-    pack::<4, 2, 1>(&mut bytes[..], poly, high);
-    sponge.absorb(&bytes[..]);
+/// Packs high digits, two to a byte.
+#[inline]
+fn pack_digits(out: &mut [u8; HIGH_POLY_BYTES], digits: &[u8; N]) {
+    for (byte, &[a, b]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = a | (b << 4);
+    }
 }
 
 /// FIPS 204 Algorithm 20. Hint indices are sorted by definition.
@@ -177,9 +244,7 @@ fn expand_matrix<const L: usize>(
         .try_reserve_exact(rows)
         .map_err(|_| Error::allocation_failed(ErrorContext::Signature))?;
     matrix.resize_with(rows, || [const { Poly::zero() }; L]);
-    for (i, row) in matrix.iter_mut().enumerate() {
-        matrix_row(arith, row, rho, i, None);
-    }
+    sampling::sample_matrix(arith, &mut matrix, rho);
     Ok(matrix)
 }
 
@@ -228,34 +293,61 @@ impl<
             arith.forward(poly);
         }
 
+        #[cfg(feature = "alloc")]
+        if sampling::three_rows::<L>() {
+            return Self::keygen_rows::<3>(arith, public_key, private);
+        }
+        Self::keygen_rows::<1>(arith, public_key, private);
+    }
+
+    /// The part of [`keygen_with`](Self::keygen_with) that uses the matrix,
+    /// expanding `R` rows at a time. `private` holds rho, s1 in the NTT
+    /// domain and s2.
+    fn keygen_rows<const R: usize>(
+        arith: Arith,
+        public_key: &mut [u8],
+        private: &mut PrivateKey<K, L>,
+    ) {
+        assert!(K.is_multiple_of(R));
         let (prefix, encoded_rows) = public_key.split_at_mut(32);
-        prefix.copy_from_slice(rho);
+        prefix.copy_from_slice(&private.rho);
         let mut tr = Sponge::<RATE_256, ROUNDS_FULL>::new();
         let mut previous: &[u8] = prefix;
         let mut t1 = Poly::zero();
-        let mut row = [const { Poly::zero() }; L];
+        let mut rows = [const { [const { Poly::zero() }; L] }; R];
         for (i, ((s2, t0), encoded)) in private
             .s2
+            .as_chunks_mut::<R>()
+            .0
             .iter_mut()
-            .zip(&mut private.t0)
-            .zip(encoded_rows.as_chunks_mut::<PUBLIC_POLY_BYTES>().0)
+            .zip(private.t0.as_chunks_mut::<R>().0)
+            .zip(encoded_rows.chunks_exact_mut(R * PUBLIC_POLY_BYTES))
             .enumerate()
         {
-            // Hash each completed public row alongside expansion of the next.
+            // Hash completed public rows alongside expansion of the next.
             tr.absorb_alongside(previous, |companion| {
-                matrix_row(arith, &mut row, rho, i, Some(companion))
+                matrix_rows(arith, &mut rows, &private.rho, R * i, Some(companion))
             });
-            arith.row_product(&mut t1, &row, &private.s1, None);
-            arith.inverse_product(&mut t1);
-            for ((high, low), &noise) in t1.0.iter_mut().zip(&mut t0.0).zip(&s2.0) {
-                let t = add(*high, noise);
-                *high = (t + (1 << (D - 1)) - 1) >> D;
-                *low = nonnegative(t - (*high << D));
+            for (((row, s2), t0), encoded) in rows
+                .iter()
+                .zip(s2)
+                .zip(t0)
+                .zip(encoded.as_chunks_mut::<PUBLIC_POLY_BYTES>().0)
+            {
+                arith.row_product(&mut t1, row, &private.s1, None);
+                arith.inverse_product(&mut t1);
+                arith.vectorize(|| {
+                    for ((high, low), &noise) in t1.0.iter_mut().zip(&mut t0.0).zip(&s2.0) {
+                        let t = add(*high, noise);
+                        *high = (t + (1 << (D - 1)) - 1) >> D;
+                        *low = nonnegative(t - (*high << D));
+                    }
+                });
+                pack::<10, 4, 5>(encoded, &t1, |x| x);
+                arith.forward(t0);
+                arith.forward(s2);
             }
-            pack::<10, 4, 5>(encoded, &t1, |x| x);
             previous = encoded;
-            arith.forward(t0);
-            arith.forward(s2);
         }
         tr.absorb(previous);
         tr.pad(DOMAIN_SHAKE);
@@ -303,50 +395,59 @@ impl<
         #[cfg(feature = "alloc")]
         let matrix = expand_matrix::<L>(arith, &private.rho, K)?;
         #[cfg(not(feature = "alloc"))]
-        let mut scratch = [const { Poly::zero() }; L];
+        let mut scratch = [[const { Poly::zero() }; L]];
         let mut w = [const { Poly::zero() }; K];
         let mut y = [const { Poly::zero() }; L];
         let mut z = [const { Poly::zero() }; L];
+        // The high digits of the commitment until the hints replace them.
         let mut hints = WideZeroizing::new([[0u8; N]; K]);
         let mut commitment = Zeroizing::new([0u8; C]);
         let mut c = Poly::zero();
         let mut cs2 = Poly::zero();
         let mut ct0 = Poly::zero();
         for attempt in 0..MAX_SIGN_ATTEMPTS {
-            let mut hashed = Sponge::new();
+            let mut hashed = Sponge::<RATE_256, ROUNDS_FULL>::new();
             hashed.absorb(&mu[..]);
-            mask_vector(&mut y, &rho_prime, attempt * L as u16);
+            mask_vector(arith, &mut y, &rho_prime, attempt * L as u16);
             for (y, z) in y.iter().zip(&mut z) {
-                z.0.copy_from_slice(&y.0);
+                for (z, &y) in z.0.iter_mut().zip(&y.0) {
+                    *z = nonnegative(y);
+                }
                 arith.forward(z);
             }
-            for (i, w) in w.iter_mut().enumerate() {
+            for (i, (w, digits)) in w.iter_mut().zip(hints.iter_mut()).enumerate() {
                 #[cfg(feature = "alloc")]
                 let row = &matrix[i];
                 #[cfg(not(feature = "alloc"))]
                 let row = {
-                    matrix_row(arith, &mut scratch, &private.rho, i, None);
-                    &scratch
+                    matrix_rows(arith, &mut scratch, &private.rho, i, None);
+                    &scratch[0]
                 };
                 arith.row_product(w, row, &z, None);
                 arith.inverse_product(w);
-                absorb_high(&mut hashed, w, |x| decompose(x).0);
+                let mut packed = WideZeroizing::new([0; HIGH_POLY_BYTES]);
+                arith.vectorize(|| split_commitment(&mut packed, digits, w));
+                hashed.absorb(&packed[..]);
             }
             hashed.pad(DOMAIN_SHAKE);
             hashed.squeeze(&mut commitment[..]);
             challenge(arith, &mut c, &commitment[..], TAU);
             arith.forward(&mut c);
 
+            // No coefficient of c*s1 or c*s2 exceeds BETA, so those are exact.
             // Accumulate every rejection condition before testing whether to
             // repeat. The number of attempts can vary as specified by FIPS 204.
             let mut reject = 0;
             for ((z, y), s1) in z.iter_mut().zip(&y).zip(&private.s1) {
-                arith.multiply(z, &c, s1);
-                arith.inverse_product(z);
-                for (z, &y) in z.0.iter_mut().zip(&y.0) {
-                    *z = centered(add(*z, y));
-                    reject |= (GAMMA1 - Self::BETA - 1 - z.abs()) >> 31;
-                }
+                arith.product(z, &c, s1);
+                reject |= arith.vectorize(|| {
+                    let mut reject = 0;
+                    for (z, &y) in z.0.iter_mut().zip(&y.0) {
+                        *z += y;
+                        reject |= (GAMMA1 - Self::BETA - 1 - z.abs()) >> 31;
+                    }
+                    reject
+                });
             }
             let mut weight = 0;
             for (((w, s2), t0), hint) in w
@@ -355,21 +456,12 @@ impl<
                 .zip(&private.t0)
                 .zip(hints.iter_mut())
             {
-                arith.multiply(&mut cs2, &c, s2);
-                arith.multiply(&mut ct0, &c, t0);
-                arith.inverse_product(&mut cs2);
-                arith.inverse_product(&mut ct0);
-                for (((hint, &w), &cs2), &ct0) in hint.iter_mut().zip(&w.0).zip(&cs2.0).zip(&ct0.0)
-                {
-                    let r = sub(w, cs2);
-                    let (high, low) = decompose(r);
-                    reject |= (GAMMA2 - Self::BETA - 1 - low.abs()) >> 31;
-                    reject |= (GAMMA2 - 1 - centered(ct0).abs()) >> 31;
-                    // MakeHint(-ct0, r + ct0).
-                    let diff = high ^ decompose(add(r, ct0)).0;
-                    *hint = (((diff | -diff) >> 31) & 1) as u8;
-                    weight += i32::from(*hint);
-                }
+                arith.product(&mut cs2, &c, s2);
+                arith.product(&mut ct0, &c, t0);
+                let (row_reject, row_weight) =
+                    arith.vectorize(|| make_hints(hint, w, &cs2, &ct0, Self::BETA));
+                reject |= row_reject;
+                weight += row_weight;
             }
             if (reject | ((OMEGA as i32 - weight) >> 31)) == 0 {
                 signature[..C].copy_from_slice(&commitment[..]);
@@ -391,15 +483,55 @@ impl<
     }
 
     /// Decodes a response polynomial and checks its FIPS 204 norm bound.
-    fn decode_response(poly: &mut Poly, bytes: &[u8; RESPONSE_POLY_BYTES]) -> bool {
-        unpack::<20, 2, 5>(poly, bytes, |x| GAMMA1 - x);
-        for x in &mut poly.0 {
-            if x.abs() >= GAMMA1 - Self::BETA {
-                return false;
+    fn decode_response(arith: Arith, poly: &mut Poly, bytes: &[u8; RESPONSE_POLY_BYTES]) -> bool {
+        arith.unpack20(poly, bytes);
+        let reject = arith.vectorize(|| {
+            let mut reject = 0;
+            for x in &mut poly.0 {
+                let z = GAMMA1 - *x;
+                reject |= (GAMMA1 - Self::BETA - 1 - z.abs()) >> 31;
+                *x = nonnegative(z);
             }
-            *x = nonnegative(*x);
+            reject
+        });
+        reject == 0
+    }
+
+    /// The commitment that a signature reproduces, from the response `z` and
+    /// the challenge `c` in the NTT domain: replaces the packed hints in
+    /// `high_rows` by the packed high digits of A*z - c*t1*2^d. Expands `R`
+    /// rows of the matrix at a time, taking `key_hash` along.
+    fn commitment_rows<const R: usize>(
+        arith: Arith,
+        rho: &[u8; 32],
+        encoded_t1: &[u8],
+        c: &Poly,
+        z: &[Poly; L],
+        high_rows: &mut [[u8; HIGH_POLY_BYTES]; K],
+        key_hash: &mut Chain<'_, RATE_256>,
+    ) {
+        assert!(K.is_multiple_of(R));
+        let mut t1 = Poly::zero();
+        let mut w = Poly::zero();
+        let mut rows = [const { [const { Poly::zero() }; L] }; R];
+        for (i, (encoded, hints)) in encoded_t1
+            .chunks_exact(R * PUBLIC_POLY_BYTES)
+            .zip(high_rows.as_chunks_mut::<R>().0)
+            .enumerate()
+        {
+            matrix_rows(arith, &mut rows, rho, R * i, Some(&mut *key_hash));
+            for ((row, encoded), hint) in rows
+                .iter()
+                .zip(encoded.as_chunks::<PUBLIC_POLY_BYTES>().0)
+                .zip(hints)
+            {
+                unpack::<10, 4, 5>(&mut t1, encoded, |x| x << D);
+                arith.forward(&mut t1);
+                arith.row_product(&mut w, row, z, Some((c, &t1)));
+                arith.inverse_product(&mut w);
+                arith.vectorize(|| use_hints(hint, &w));
+            }
         }
-        true
     }
 
     /// Pure ML-DSA.Verify and Verify_internal (FIPS 204 Algorithms 3 and 8).
@@ -432,7 +564,7 @@ impl<
             .iter_mut()
             .zip(response.as_chunks::<RESPONSE_POLY_BYTES>().0)
         {
-            if !Self::decode_response(out, bytes) {
+            if !Self::decode_response(arith, out, bytes) {
                 return false;
             }
             arith.forward(out);
@@ -446,29 +578,24 @@ impl<
         let parts = [&public_key[..]];
         let mut key_hash =
             Chain::<RATE_256>::new(DOMAIN_SHAKE, &parts, K * (3 * N).div_ceil(RATE_128));
-        let mut t1 = Poly::zero();
-        let mut w = Poly::zero();
-        let mut row = [const { Poly::zero() }; L];
-        for (i, (encoded, hint)) in encoded_t1
-            .as_chunks::<PUBLIC_POLY_BYTES>()
-            .0
-            .iter()
-            .zip(high_rows.iter_mut())
-            .enumerate()
-        {
-            unpack::<10, 4, 5>(&mut t1, encoded, |x| x << D);
-            arith.forward(&mut t1);
-            matrix_row(arith, &mut row, rho, i, Some(&mut key_hash));
-            arith.row_product(&mut w, &row, &z, Some((&c, &t1)));
-            arith.inverse_product(&mut w);
-            for (byte, &[a, b]) in hint.iter_mut().zip(w.0.as_chunks::<2>().0) {
-                let digit = |w, h: u8| {
-                    let (high, low) = decompose(w);
-                    ((high + i32::from(h) * if low > 0 { 1 } else { -1 }) & 15) as u8
-                };
-                *byte = digit(a, *byte & 1) | (digit(b, *byte >> 4) << 4);
-            }
-        }
+        #[cfg(feature = "alloc")]
+        let three_rows = sampling::three_rows::<L>();
+        #[cfg(not(feature = "alloc"))]
+        let three_rows = false;
+        let commitment_rows = if three_rows {
+            Self::commitment_rows::<3>
+        } else {
+            Self::commitment_rows::<1>
+        };
+        commitment_rows(
+            arith,
+            rho,
+            encoded_t1,
+            &c,
+            &z,
+            &mut high_rows,
+            &mut key_hash,
+        );
 
         let mut tr = Zeroizing::new([0; 64]);
         key_hash.finish(&mut tr[..]);

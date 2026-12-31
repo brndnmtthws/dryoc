@@ -3,7 +3,10 @@
 use zeroize::Zeroizing;
 
 use super::arith::{Arith, N, Poly, nonnegative};
-use crate::constant_time::ct_eq_u64;
+use super::compact::{compact, from_planes, shl, shr, to_planes};
+use crate::constant_time::ct_mask;
+#[cfg(feature = "alloc")]
+use crate::keccak::batch_lanes;
 use crate::keccak::{Companion, DOMAIN_SHAKE, ParSponge, RATE_128, RATE_256, ROUNDS_FULL, Sponge};
 use crate::utils::WideZeroizing;
 
@@ -14,58 +17,97 @@ fn start_shake256(sponge: &mut Sponge<RATE_256, ROUNDS_FULL>, parts: &[&[u8]]) {
     sponge.pad(DOMAIN_SHAKE);
 }
 
-/// ExpandA (FIPS 204 Algorithm 32), using parallel public SHAKE128 streams.
-pub(super) fn matrix_row<const L: usize>(
+/// Whether [`matrix_rows`] and a companion fill the multi-state permutations
+/// with three rows at a time but not with one: the case for five columns and
+/// four or eight states to a permutation. The rows are only as few as they
+/// are to bound the stack, so allocation-free builds never expand three.
+#[cfg(feature = "alloc")]
+pub(super) fn three_rows<const L: usize>() -> bool {
+    L == 5 && batch_lanes() >= 4
+}
+
+/// `R` rows of ExpandA (FIPS 204 Algorithm 32) from row `first` on, using
+/// parallel public SHAKE128 streams, whose permutations `companion`'s may
+/// join. `R` is 1, or 3 for five columns.
+pub(super) fn matrix_rows<const L: usize, const R: usize>(
     arith: Arith,
-    polys: &mut [Poly; L],
+    rows: &mut [[Poly; L]; R],
     rho: &[u8; 32],
-    row: usize,
-    mut companion: Option<&mut dyn Companion>,
+    first: usize,
+    companion: Option<&mut (dyn Companion + '_)>,
 ) {
-    let mut sponge = ParSponge::<RATE_128, ROUNDS_FULL, L>::new();
-    let coordinates: [[u8; 2]; L] = core::array::from_fn(|i| [i as u8, row as u8]);
-    sponge.absorb([rho; L]);
-    sponge.absorb(coordinates.each_ref().map(|index| &index[..]));
+    if let [row] = &mut rows[..] {
+        matrix_entries(arith, row, rho, entries(L, L * first), companion);
+    } else {
+        let polys: &mut [Poly; 15] = rows
+            .as_flattened_mut()
+            .try_into()
+            .expect("three rows of five");
+        matrix_entries(arith, polys, rho, entries(L, L * first), companion);
+    }
+}
+
+/// The columns and rows of `M` consecutive entries of a matrix with
+/// `columns` columns.
+fn entries<const M: usize>(columns: usize, first: usize) -> [[u8; 2]; M] {
+    core::array::from_fn(|i| {
+        let entry = first + i;
+        [(entry % columns) as u8, (entry / columns) as u8]
+    })
+}
+
+/// ExpandA for whole rows, the first ones of the matrix. The streams of
+/// different rows are independent, so they are sampled in batches of the
+/// width that suits the backend's multi-state permutations instead of `L`.
+#[cfg(feature = "alloc")]
+pub(super) fn sample_matrix<const L: usize>(arith: Arith, rows: &mut [[Poly; L]], rho: &[u8; 32]) {
+    fn batches<'a, const M: usize>(
+        arith: Arith,
+        polys: &'a mut [Poly],
+        first: &mut usize,
+        columns: usize,
+        rho: &[u8; 32],
+    ) -> &'a mut [Poly] {
+        let (batches, rest) = polys.as_chunks_mut::<M>();
+        for batch in batches {
+            matrix_entries(arith, batch, rho, entries(columns, *first), None);
+            *first += M;
+        }
+        rest
+    }
+    let first = &mut 0;
+    let mut rest = rows.as_flattened_mut();
+    if batch_lanes() == 3 {
+        rest = batches::<6>(arith, rest, first, L, rho);
+    }
+    rest = batches::<8>(arith, rest, first, L, rho);
+    rest = batches::<6>(arith, rest, first, L, rho);
+    rest = batches::<2>(arith, rest, first, L, rho);
+    batches::<1>(arith, rest, first, L, rho);
+}
+
+/// Samples the listed entries of the matrix, each given by its column and
+/// row.
+fn matrix_entries<const M: usize>(
+    arith: Arith,
+    polys: &mut [Poly; M],
+    rho: &[u8; 32],
+    entries: [[u8; 2]; M],
+    mut companion: Option<&mut (dyn Companion + '_)>,
+) {
+    let mut sponge = ParSponge::<RATE_128, ROUNDS_FULL, M>::new();
+    sponge.absorb([rho; M]);
+    sponge.absorb(entries.each_ref().map(|index| &index[..]));
     sponge.pad_with(DOMAIN_SHAKE, companion.as_deref_mut());
 
-    let mut filled = [0; L];
-    let mut blocks = [[0u8; RATE_128]; L];
+    let mut filled = [0; M];
+    let mut blocks = [[0u8; RATE_128]; M];
     while filled.iter().any(|&n| n < N) {
         sponge.squeeze_blocks(&mut blocks, companion.as_deref_mut());
         for ((poly, filled), block) in polys.iter_mut().zip(&mut filled).zip(&blocks) {
             *filled += arith.sample_matrix_block(&mut poly.0[*filled..], block);
         }
     }
-}
-
-/// Route each survivor left by the number of preceding rejections, least
-/// significant bit first. Its distance and payload share a 16-bit word.
-/// Rejections have no route. Return the count: slots beyond it need not
-/// carry a marker after the last pass.
-fn compact<const BITS: i32>(arith: Arith, keys: &mut [u16]) -> usize {
-    let skipped = arith.prepare_routes::<BITS>(keys);
-    let mut step = 1;
-    let mut bit = BITS;
-    while step < keys.len() {
-        // After each pass, a survivor's position is its final rank plus the
-        // unprocessed high bits of its distance. Both terms are monotone
-        // (rank strictly so): no two survivors ever land in the same slot.
-        // Scan forwards so the source `step` slots ahead is still intact.
-        let mask = |key: u16| 0u16.wrapping_sub((key >> bit) & 1);
-        let end = keys.len() - step;
-        for i in 0..end {
-            let a = keys[i];
-            let b = keys[i + step];
-            let stay = a & !mask(a);
-            keys[i] = stay ^ ((b ^ stay) & mask(b));
-        }
-        for a in &mut keys[end..] {
-            *a &= !mask(*a);
-        }
-        step *= 2;
-        bit += 1;
-    }
-    keys.len() - usize::from(skipped)
 }
 
 #[inline(always)]
@@ -75,6 +117,53 @@ fn bounded_value(nibble: i32, eta: i32) -> i32 {
     } else {
         eta - nibble
     }
+}
+
+/// The coefficients from the first [`N`] acceptable nibbles of `bytes`, in
+/// order and low nibble first; fewer if there are not as many. Returns the
+/// number of acceptable nibbles. Below 9 for `eta = 4` and 15 for `eta =
+/// 2`, a nibble is acceptable.
+#[inline(always)]
+fn select_secrets<const B: usize>(poly: &mut Poly, bytes: &[[u8; 32]; B], eta: i32) -> usize {
+    let mut words = Zeroizing::new([[0u64; 4]; B]);
+    for (word, bytes) in words
+        .as_flattened_mut()
+        .iter_mut()
+        .zip(bytes.as_flattened().as_chunks().0)
+    {
+        *word = u64::from_le_bytes(*bytes);
+    }
+    let mut planes = Zeroizing::new([[0; B]; 4]);
+    to_planes(&mut planes, &words);
+    let mut accepted = Zeroizing::new([0; B]);
+    for (b, accepted) in accepted.iter_mut().enumerate() {
+        let [p0, p1, p2, p3] = planes.each_ref().map(|plane| plane[b]);
+        *accepted = if eta == 2 {
+            !(p0 & p1 & p2 & p3)
+        } else {
+            !(p3 & (p0 | p1 | p2))
+        };
+    }
+    let mut selected = Zeroizing::new([[0; N / 64]; 4]);
+    let count = compact(&mut selected, &mut planes, &mut accepted);
+    let mut nibbles = Zeroizing::new([[0; 4]; N / 64]);
+    from_planes(&mut nibbles, &selected);
+    for (out, &word) in poly
+        .0
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip(nibbles.as_flattened())
+    {
+        let (low, high) = out.split_at_mut(8);
+        for (half, out) in [(word as u32, low), (((word >> 32) as u32), high)] {
+            for (i, x) in out.iter_mut().enumerate() {
+                let nibble = (half >> (4 * i)) & 15;
+                *x = nonnegative(bounded_value(nibble as i32, eta));
+            }
+        }
+    }
+    count
 }
 
 fn start_indexed<const M: usize>(
@@ -103,46 +192,34 @@ pub(super) fn secret_vector<const M: usize>(
     eta: i32,
 ) {
     if eta == 2 {
-        secret_vector_with_budget::<256, 512, M>(arith, polys, rho_prime, base, eta);
+        secret_vector_with_budget::<8, M>(arith, polys, rho_prime, base, eta);
     } else {
-        secret_vector_with_budget::<512, 1024, M>(arith, polys, rho_prime, base, eta);
+        secret_vector_with_budget::<16, M>(arith, polys, rho_prime, base, eta);
     }
 }
 
-fn secret_vector_with_budget<const BYTES: usize, const KEYS: usize, const M: usize>(
+/// `B` is the number of 64-candidate blocks in the budget.
+fn secret_vector_with_budget<const B: usize, const M: usize>(
     arith: Arith,
     polys: &mut [Poly; M],
     rho_prime: &[u8; 64],
     base: u16,
     eta: i32,
 ) {
-    const { assert!(KEYS == 2 * BYTES && KEYS >= N && KEYS.is_power_of_two() && KEYS <= 1 << 12) };
+    const { assert!(64 * B >= N) };
     let mut sponge = ParSponge::<RATE_256, ROUNDS_FULL, M>::new();
     start_indexed(&mut sponge, rho_prime, base);
-    let mut blocks = WideZeroizing::new([[0u8; BYTES]; M]);
+    let mut blocks = WideZeroizing::new([[[0u8; 32]; B]; M]);
     let mut counts = Zeroizing::new([0usize; M]);
-    let mut keys = Zeroizing::new([0; KEYS]);
-    sponge.squeeze(blocks.each_mut().map(|b| &mut b[..]));
+    sponge.squeeze(blocks.each_mut().map(|b| b.as_flattened_mut()));
     let limit = if eta == 2 { 15 } else { 9 };
     for ((poly, bytes), filled) in polys.iter_mut().zip(blocks.iter()).zip(counts.iter_mut()) {
-        // Each SHAKE byte produces two adjacent candidates, low nibble first.
-        // Split by byte so both shifts and the two output positions are fixed.
-        for (pair, &byte) in keys.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-            let candidate = |nibble: u8| {
-                let invalid = (limit - 1 - i32::from(nibble)) >> 31;
-                u16::from(nibble) | invalid as u16
-            };
-            *pair = [candidate(byte & 15), candidate(byte >> 4)];
-        }
-        *filled = compact::<4>(arith, &mut keys[..]);
-        for (out, &key) in poly.0.iter_mut().zip(keys.iter()) {
-            *out = nonnegative(bounded_value(i32::from(key & 15), eta));
-        }
+        *filled = arith.vectorize(|| select_secrets(poly, bytes, eta));
     }
     while counts.iter().any(|&n| n < N) {
-        sponge.squeeze(blocks.each_mut().map(|b| &mut b[..]));
+        sponge.squeeze(blocks.each_mut().map(|b| b.as_flattened_mut()));
         for ((poly, bytes), filled) in polys.iter_mut().zip(blocks.iter()).zip(counts.iter_mut()) {
-            for &byte in bytes {
+            for &byte in bytes.as_flattened() {
                 if *filled >= N {
                     break;
                 }
@@ -158,14 +235,25 @@ fn secret_vector_with_budget<const BYTES: usize, const KEYS: usize, const M: usi
     }
 }
 
-/// ExpandMask (FIPS 204 Algorithm 34). Both supported sets use 20-bit values.
-pub(super) fn mask_vector<const L: usize>(polys: &mut [Poly; L], rho_prime: &[u8; 64], base: u16) {
+/// ExpandMask (FIPS 204 Algorithm 34), with centered coefficients. Both
+/// supported sets use 20-bit values.
+pub(super) fn mask_vector<const L: usize>(
+    arith: Arith,
+    polys: &mut [Poly; L],
+    rho_prime: &[u8; 64],
+    base: u16,
+) {
     let mut sponge = ParSponge::<RATE_256, ROUNDS_FULL, L>::new();
     start_indexed(&mut sponge, rho_prime, base);
     let mut packed = WideZeroizing::new([[0; N * 20 / 8]; L]);
     sponge.squeeze(packed.each_mut().map(|p| &mut p[..]));
     for (poly, bytes) in polys.iter_mut().zip(packed.iter()) {
-        super::unpack::<20, 2, 5>(poly, bytes, |x| nonnegative(super::GAMMA1 - x));
+        arith.unpack20(poly, bytes);
+        arith.vectorize(|| {
+            for x in &mut poly.0 {
+                *x = super::GAMMA1 - *x;
+            }
+        });
     }
 }
 
@@ -198,79 +286,117 @@ pub(super) fn public_challenge(poly: &mut Poly, commitment: &[u8], tau: usize) {
 /// this path. The network selects the first acceptable candidates in order,
 /// then a masked scan performs each insertion without indexing by a candidate.
 pub(super) fn challenge(arith: Arith, poly: &mut Poly, seed: &[u8], tau: usize) {
-    challenge_with_budget::<N>(arith, poly, seed, tau);
+    challenge_with_budget::<4>(arith, poly, seed, tau);
 }
 
-fn challenge_with_budget<const BYTES: usize>(
-    arith: Arith,
-    poly: &mut Poly,
-    seed: &[u8],
-    tau: usize,
-) {
-    const { assert!(BYTES >= 8 && BYTES <= N && BYTES.is_power_of_two()) };
+/// `B` is the number of 64-candidate blocks in the budget.
+fn challenge_with_budget<const B: usize>(arith: Arith, poly: &mut Poly, seed: &[u8], tau: usize) {
     let mut sponge = Sponge::new();
     start_shake256(&mut sponge, &[seed]);
     let mut signs = Zeroizing::new([0u8; 8]);
-    let mut bytes = WideZeroizing::new([0u8; BYTES]);
-    let mut keys = Zeroizing::new([0; N]);
+    let mut bytes = WideZeroizing::new([[0u8; 64]; B]);
     sponge.squeeze(&mut signs[..]);
-    sponge.squeeze(&mut bytes[..]);
+    sponge.squeeze(bytes.as_flattened_mut());
 
+    // Coefficient `position` is the next to be inserted, and a candidate is
+    // acceptable if it is no larger. Once all are inserted every candidate
+    // is marked; only the first `tau` marks are used.
     let mut position = (N - tau) as i32;
-    for (&byte, key) in bytes.iter().zip(keys.iter_mut()) {
-        let b = i32::from(byte);
-        let take = ((b - position - 1) >> 31) & ((position - N as i32) >> 31);
-        *key = u16::from(byte) | !take as u16;
-        position -= take;
+    let mut accepted = Zeroizing::new([0u64; B]);
+    for (accepted, bytes) in accepted.iter_mut().zip(bytes.iter()) {
+        for (i, &byte) in bytes.iter().enumerate() {
+            let take = ((i32::from(byte) - position - 1) >> 31) & 1;
+            *accepted |= (take as u64) << i;
+            position += take;
+        }
     }
-    compact::<8>(arith, &mut keys[..BYTES]);
+    let mut chosen = Zeroizing::new([0u8; 64]);
+    arith.vectorize(|| select_bytes(&mut chosen, &bytes, &mut accepted));
     // At least 197/256 of candidates are accepted while there is space.
     // Exhausting the production buffer before 60 accepts is below 2^-240.
     if position < N as i32 {
         let mut filled = position as usize - (N - tau);
         while filled < tau {
-            sponge.squeeze(&mut bytes[..1]);
-            if usize::from(bytes[0]) <= N - tau + filled {
-                keys[filled] = u16::from(bytes[0]);
+            let byte = &mut bytes.as_flattened_mut()[..1];
+            sponge.squeeze(byte);
+            if usize::from(byte[0]) <= N - tau + filled {
+                chosen[filled] = byte[0];
                 filled += 1;
             }
         }
     }
+    arith.vectorize(|| insert_challenge(poly, &chosen[..tau], u64::from_le_bytes(*signs)));
+}
 
-    // Two bit planes encode the ternary coefficients. Scan every word at b;
+/// The first 64 bytes that are marked in `accepted`.
+#[inline(always)]
+fn select_bytes<const B: usize>(
+    chosen: &mut [u8; 64],
+    bytes: &[[u8; 64]; B],
+    accepted: &mut [u64; B],
+) {
+    let mut words = Zeroizing::new([[0u64; 8]; B]);
+    for (word, bytes) in words
+        .as_flattened_mut()
+        .iter_mut()
+        .zip(bytes.as_flattened().as_chunks().0)
+    {
+        *word = u64::from_le_bytes(*bytes);
+    }
+    let mut planes = Zeroizing::new([[0; B]; 8]);
+    to_planes(&mut planes, &words);
+    let mut selected = Zeroizing::new([[0; 1]; 8]);
+    compact(&mut selected, &mut planes, accepted);
+    let mut words = Zeroizing::new([[0; 8]; 1]);
+    from_planes(&mut words, &selected);
+    for (bytes, word) in chosen.as_chunks_mut().0.iter_mut().zip(&words[0]) {
+        *bytes = word.to_le_bytes();
+    }
+}
+
+/// The insertions of SampleInBall for the accepted candidates `chosen`, one
+/// for each of the last coefficients, with the signs from the low bits of
+/// `signs` on.
+#[inline(always)]
+fn insert_challenge(poly: &mut Poly, chosen: &[u8], mut signs: u64) {
+    // Two bit planes encode the ternary coefficients. Visit every word at b;
     // only the bit shift is secret. Index i is public and was zero before
     // this insertion. OR-ing the displaced bit also handles b == i.
-    const W: usize = usize::BITS as usize;
-    let mut planes = Zeroizing::new([[0usize; N / W]; 2]);
-    for (index, &key) in keys[..tau].iter().enumerate() {
-        let i = N - tau + index;
-        let b = key as u8 as usize;
-        let bit = 1usize << (b % W);
-        let sign = usize::from((signs[index / 8] >> (index % 8)) & 1);
-        let [present, negative] = &mut *planes;
-        let mut old_present = 0;
-        let mut old_negative = 0;
-        for (j, (p, n)) in present.iter_mut().zip(&mut *negative).enumerate() {
-            let mask = ct_eq_u64(j as u64, (b / W) as u64) as usize & bit;
-            old_present |= *p & mask;
-            old_negative |= *n & mask;
-            *p |= mask;
-            *n ^= (*n ^ 0usize.wrapping_sub(sign)) & mask;
+    let mut present = Zeroizing::new([0u64; N / 64]);
+    let mut negative = Zeroizing::new([0u64; N / 64]);
+    for (i, &b) in (N - chosen.len()..).zip(chosen) {
+        let shift = u32::from(b & 63);
+        // Masks for the two bits of b that choose its word.
+        let [low, high] = [ct_mask((b >> 6) & 1), ct_mask(b >> 7)];
+        let hits = [!high & !low, !high & low, high & !low, high & low];
+        let (bit, sign) = (shl(1, shift), shl(signs & 1, shift));
+        signs >>= 1;
+        let (mut old_present, mut old_negative) = (0, 0);
+        for ((p, n), hit) in present.iter_mut().zip(&mut *negative).zip(hits) {
+            let (bit, sign) = (hit & bit, hit & sign);
+            old_present |= *p & bit;
+            old_negative |= *n & bit;
+            *p |= bit;
+            *n = (*n & !bit) | sign;
         }
-        present[i / W] |= (old_present >> (b % W)) << (i % W);
-        negative[i / W] |= (old_negative >> (b % W)) << (i % W);
+        present[i / 64] |= shr(old_present, shift) << (i % 64);
+        negative[i / 64] |= shr(old_negative, shift) << (i % 64);
     }
     for ((out, &present), &negative) in poly
         .0
-        .as_chunks_mut::<W>()
+        .as_chunks_mut::<64>()
         .0
         .iter_mut()
-        .zip(&planes[0])
-        .zip(&planes[1])
+        .zip(&*present)
+        .zip(&*negative)
     {
-        for (j, coefficient) in out.iter_mut().enumerate() {
-            *coefficient =
-                nonnegative(((present >> j) & 1) as i32 - 2 * ((negative >> j) & 1) as i32);
+        for (half, out) in out.as_chunks_mut::<32>().0.iter_mut().enumerate() {
+            let present = (present >> (32 * half)) as u32;
+            let negative = (negative >> (32 * half)) as u32;
+            for (i, x) in out.iter_mut().enumerate() {
+                let (present, negative) = ((present >> i) & 1, (negative >> i) & 1);
+                *x = nonnegative(present as i32 - 2 * negative as i32);
+            }
         }
     }
 }
@@ -284,67 +410,21 @@ mod tests {
     use crate::keccak::hash;
 
     #[test]
-    fn compact_preserves_order_across_rejection_patterns() {
-        for mask in 0u16..256 {
-            // A fully rejected first vector sets a nonzero incoming carry;
-            // the third vector observes the carry from every middle mask.
-            let accepted = |i: usize| i >= 16 || (i >= 8 && mask & (1 << (i % 8)) == 0);
-            let input: [u16; 32] = core::array::from_fn(|i| {
-                if accepted(i) {
-                    (i % 16) as u16
-                } else {
-                    u16::MAX
-                }
-            });
-            for arith in [Arith::Soft, Arith::detect()] {
-                for src in [&input[8..16], &input[..]] {
-                    let mut buf = [0u16; 32];
-                    let keys = &mut buf[..src.len()];
-                    keys.copy_from_slice(src);
-                    let count = compact::<4>(arith, keys);
-                    assert!(
-                        keys[..count]
-                            .iter()
-                            .map(|x| x & 15)
-                            .eq(src.iter().copied().filter(|&x| x != u16::MAX))
-                    );
-                }
-            }
-        }
-
-        // The sole surviving challenge byte has both the maximum 8-bit
-        // distance and maximum payload: neither field can serve as a sentinel.
-        for arith in [Arith::Soft, Arith::detect()] {
-            let mut keys = [u16::MAX; N];
-            keys[N - 1] = 255;
-            assert_eq!(compact::<8>(arith, &mut keys), 1);
-            assert_eq!(keys[0] & 255, 255);
-        }
-    }
-
-    #[test]
     fn short_prefix_preserves_secret_sample_order() {
         let seed = [0xab; 64];
-        fn check<const BYTES: usize, const KEYS: usize>(
-            seed: &[u8; 64],
-            base: u16,
-            eta: i32,
-            refill: [bool; 3],
-        ) {
-            let mut polys = [const { Poly::zero() }; 3];
-            secret_vector_with_budget::<BYTES, KEYS, 3>(
-                Arith::detect(),
-                &mut polys,
-                seed,
-                base,
-                eta,
-            );
-            for (j, poly) in polys.iter().enumerate() {
+        fn check<const B: usize>(seed: &[u8; 64], base: u16, eta: i32, refill: [bool; 3]) {
+            for (arith, j) in Arith::all()
+                .into_iter()
+                .flat_map(|arith| [0, 1, 2].map(|j| (arith, j)))
+            {
+                let mut polys = [const { Poly::zero() }; 3];
+                secret_vector_with_budget::<B, 3>(arith, &mut polys, seed, base, eta);
+                let poly = &polys[j];
                 let nonce = (base + j as u16).to_le_bytes();
                 let mut stream = [0; 1024];
                 hash::<RATE_256>(&mut stream, DOMAIN_SHAKE, &[seed, &nonce]);
                 let limit = if eta == 2 { 15 } else { 9 };
-                let accepted = stream[..BYTES]
+                let accepted = stream[..32 * B]
                     .iter()
                     .flat_map(|b| [b & 15, b >> 4])
                     .filter(|&b| b < limit)
@@ -368,11 +448,11 @@ mod tests {
         }
         // All lanes continue across the nonce byte boundary for both etas.
         for eta in [2, 4] {
-            check::<128, 256>(&seed, 255, eta, [true; 3]);
+            check::<4>(&seed, 255, eta, [true; 3]);
         }
         // Only the middle lane refills: its neighbors already have 289 and
         // 294 accepted samples whereas nonce 117 is one short.
-        check::<256, 512>(&seed, 116, 4, [false, true, false]);
+        check::<8>(&seed, 116, 4, [false, true, false]);
     }
 
     #[test]
@@ -394,10 +474,15 @@ mod tests {
                 };
                 signs >>= 1;
             }
-            let mut poly = Poly::zero();
-            // Both parameter sets require more than 32 accepted candidates.
-            challenge_with_budget::<32>(Arith::detect(), &mut poly, seed, tau);
-            assert_eq!(poly.0, expected);
+            for arith in Arith::all() {
+                let mut poly = Poly::zero();
+                // The first block holds fewer acceptable candidates than
+                // either parameter set needs.
+                challenge_with_budget::<1>(arith, &mut poly, seed, tau);
+                assert_eq!(poly.0, expected);
+                challenge(arith, &mut poly, seed, tau);
+                assert_eq!(poly.0, expected);
+            }
         }
     }
 }
