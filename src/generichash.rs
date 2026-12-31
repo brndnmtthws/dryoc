@@ -279,7 +279,7 @@ mod tests {
     fn test_generichash_clone_mid_stream() {
         let key = Key::from(&[0x5au8; CRYPTO_GENERICHASH_KEYBYTES]);
         // Split inside the first block, on a block boundary, and after it.
-        let message: Vec<u8> = (0..300u16).map(|i| (i * 31 % 251) as u8).collect();
+        let message = crate::utils::test_util::pattern(300);
         for key in [None, Some(&key)] {
             for split in [0, 5, 128, 129, 300] {
                 let expected: Hash =
