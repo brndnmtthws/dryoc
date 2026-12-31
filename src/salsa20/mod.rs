@@ -83,10 +83,7 @@ macro_rules! salsa20_double_round {
 pub(crate) use salsa20_double_round;
 
 /// A vector kernel producing several keystream blocks per run.
-#[cfg(any(
-    dryoc_stream_kernel,
-    all(feature = "simd_backend", feature = "nightly")
-))]
+#[cfg(dryoc_salsa20_kernel)]
 trait Kernel: Copy + core::fmt::Debug {
     /// Blocks produced per run.
     fn blocks(self) -> usize;
@@ -316,15 +313,9 @@ impl XSalsa20 {
 
     fn apply_with_head<S: Sink>(&mut self, head: &mut [u8; 64], sink: S) {
         debug_assert_eq!(self.pos, 64, "the head must start a block");
-        #[cfg(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        ))]
+        #[cfg(dryoc_salsa20_kernel)]
         self.apply_with_head_using(vector::detect(), head, sink);
-        #[cfg(not(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        )))]
+        #[cfg(not(dryoc_salsa20_kernel))]
         {
             self.apply_head(head);
             self.apply_scalar(sink);
@@ -343,10 +334,7 @@ impl XSalsa20 {
     /// the first run when the kernel fuses one and the data spans more than
     /// one block, otherwise a scalar block; the data then follows the normal
     /// driver.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn apply_with_head_using<K: Kernel, S: Sink>(
         &mut self,
         kernel: Option<K>,
@@ -399,10 +387,7 @@ impl XSalsa20 {
     /// block so the kernel sees contiguous whole blocks, and a trailing
     /// partial block is filled through the partial slot into the buffer, as
     /// in [`run_chunk`](Self::run_chunk).
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn apply_with_head_staged<K: Kernel, S: Sink>(
         &mut self,
         kernel: K,
@@ -440,15 +425,9 @@ impl XSalsa20 {
     }
 
     fn apply<S: Sink>(&mut self, sink: S) {
-        #[cfg(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        ))]
+        #[cfg(dryoc_salsa20_kernel)]
         self.apply_using(vector::detect(), sink);
-        #[cfg(not(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        )))]
+        #[cfg(not(dryoc_salsa20_kernel))]
         self.apply_scalar(sink);
     }
 
@@ -456,10 +435,7 @@ impl XSalsa20 {
     /// blocks only): the buffered partial block first, then whole chunks
     /// through the kernel while enough blocks remain, the rest through
     /// scalar blocks.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn apply_using<K: Kernel, S: Sink>(&mut self, kernel: Option<K>, mut sink: S) {
         let Some(kernel) = kernel else {
             return self.apply_scalar(sink);
@@ -471,10 +447,7 @@ impl XSalsa20 {
 
     /// Whole chunks through the kernel while enough blocks remain (see
     /// [`run_chunk`](Self::run_chunk)); requires the buffer to be exhausted.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn run_chunks<K: Kernel, S: Sink>(&mut self, kernel: K, sink: &mut S) {
         // The kernel's cost is the latency of one block's rounds whatever
         // the number of blocks it is asked for, so even a partly used
@@ -489,10 +462,7 @@ impl XSalsa20 {
     /// block, straight into the zero-filled buffer. With `extra`, the run
     /// also produces the raw keystream of that unrelated block (XORed into
     /// its zero-filled buffer). Requires the buffer to be exhausted.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn run_chunk<K: Kernel, S: Sink>(
         &mut self,
         kernel: K,
@@ -731,10 +701,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     mod vector_path {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         use wasm_bindgen_test::wasm_bindgen_test as test;

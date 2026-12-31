@@ -96,10 +96,7 @@ pub(crate) struct BufferToBuffer<'a> {
 /// the `zip` are out of line at opt-level `z` and `s`, which adds no copy:
 /// they only get `state` (the cipher's own, wiped on drop), `extra` and the
 /// scratch `ks`, which is wiped here.
-#[cfg(any(
-    dryoc_stream_kernel,
-    all(feature = "simd_backend", feature = "nightly")
-))]
+#[cfg(dryoc_salsa20_kernel)]
 pub(crate) fn xor_scalar_block(
     state: &[u32; 16],
     counter: u64,
@@ -229,10 +226,7 @@ impl<'a> Dest<'a> {
 /// Reference checks shared by the ChaCha20 and Salsa20 kernel tests.
 #[cfg(test)]
 pub(crate) mod test_util {
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     use crate::test_prelude::*;
 
     /// A scalar block function: writes keystream block `counter` of `state`.
@@ -264,10 +258,7 @@ pub(crate) mod test_util {
     /// `xor_chunk(counter, input, output, partial)` is the kernel's
     /// `xor_chunk` over `state`, producing `blocks` blocks per run; `kernel`
     /// names it in failure messages.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     pub(crate) fn check_kernel_chunk(
         kernel: &dyn core::fmt::Debug,
         blocks: usize,
