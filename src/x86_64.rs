@@ -354,6 +354,19 @@ pub(crate) fn load128(bytes: &[u8; 16]) -> __m128i {
     unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
 }
 
+/// The first and the last sixteen of the bytes `$bytes: &[u8; L]` as the low
+/// and high half of a vector, so that a group of 20 or 24 bytes is read
+/// without touching its neighbors.
+macro_rules! load_halves {
+    ($bytes:expr) => {{
+        use ::core::arch::x86_64::{_mm256_castsi128_si256, _mm256_inserti128_si256};
+        let low = $crate::x86_64::load128($bytes.first_chunk().expect("sixteen bytes"));
+        let high = $crate::x86_64::load128($bytes.last_chunk().expect("sixteen bytes"));
+        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high)
+    }};
+}
+pub(crate) use load_halves;
+
 /// Stores a vector as sixteen bytes.
 #[inline]
 #[target_feature(enable = "avx2")]

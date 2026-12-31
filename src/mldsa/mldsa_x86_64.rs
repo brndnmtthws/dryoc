@@ -205,9 +205,31 @@ impl<const W: usize, const M: usize> Roots<W, M> {
 /// Everything that does not depend on the vector width: expects a vector
 /// type `V` of `W` lanes, its intrinsics under the names both `ymm` and
 /// `zmm` import them as, the macros `odd_to_even` and `join`, and the
-/// functions `load`, `store` and `opaque`, in scope.
+/// functions `load` and `store`, in scope. `$reg` is the register class of
+/// `V`.
 macro_rules! kernels {
-    ($token:ty, $features:literal) => {
+    ($token:ty, $features:literal, $reg:ident) => {
+        /// `x`, hidden from the optimizer. LLVM would narrow a product whose
+        /// low halves alone are used to 32 bits, and then extend it again for
+        /// the next product with two shifts.
+        #[inline]
+        #[target_feature(enable = $features)]
+        #[cfg_attr(miri, allow(unused_mut))]
+        fn opaque(mut x: V) -> V {
+            // SAFETY: the template is a comment, so it executes nothing and
+            // leaves `x` as it is; the function's target features enable the
+            // register class.
+            #[cfg(not(miri))]
+            unsafe {
+                core::arch::asm!(
+                    "/* {0} */",
+                    inout($reg) x,
+                    options(pure, nomem, nostack, preserves_flags),
+                );
+            }
+            x
+        }
+
         /// A multiplier for the even and for the odd lanes, each with its
         /// `* q^-1` companion.
         #[derive(Clone, Copy)]
@@ -485,8 +507,6 @@ macro_rules! layer {
 // The macros' index arithmetic starts from literal zeros.
 #[allow(clippy::identity_op)]
 mod ymm {
-    #[cfg(not(miri))]
-    use core::arch::asm;
     use core::arch::x86_64::{
         _mm256_add_epi32 as add, _mm256_add_epi64 as add_wide, _mm256_min_epu32 as min_unsigned,
         _mm256_mul_epi32 as mul_even, _mm256_mullo_epi32 as mul_low, _mm256_set1_epi32 as splat,
@@ -495,7 +515,7 @@ mod ymm {
     };
 
     use super::*;
-    use crate::x86_64::{load_i32s as load, load128, store_i32s as store};
+    use crate::x86_64::{load_halves, load_i32s as load, store_i32s as store};
 
     const W: usize = 8;
     type V = __m256i;
@@ -514,24 +534,7 @@ mod ymm {
         };
     }
 
-    /// `x`, hidden from the optimizer. LLVM would narrow a product whose low
-    /// halves alone are used to 32 bits, and then extend it again for the next
-    /// product with two shifts.
-    #[inline]
-    #[target_feature(enable = "avx2")]
-    #[cfg_attr(miri, allow(unused_mut))]
-    fn opaque(mut x: V) -> V {
-        // SAFETY: the template is a comment, so it executes nothing and leaves
-        // `x` as it is; the function's target feature enables the register
-        // class.
-        #[cfg(not(miri))]
-        unsafe {
-            asm!("/* {0} */", inout(ymm_reg) x, options(pure, nomem, nostack, preserves_flags));
-        }
-        x
-    }
-
-    kernels!(Avx2, "avx2");
+    kernels!(Avx2, "avx2", ymm_reg);
 
     // The butterfly groups of the lanes after `spread!` for each span.
     const GROUPS4: [usize; W] = [0, 0, 0, 0, 1, 1, 1, 1];
@@ -579,34 +582,49 @@ mod ymm {
         }};
     }
 
+    /// The vectors `$j, $j + 4, ..` of the rows, which combine only among
+    /// themselves in the layers of spans 128, 64 and 32. Spelled out like
+    /// `layer!`.
+    macro_rules! load_strided {
+        ($rows:ident, $j:ident) => {
+            [
+                load(&$rows[$j]),
+                load(&$rows[$j + 4]),
+                load(&$rows[$j + 8]),
+                load(&$rows[$j + 12]),
+                load(&$rows[$j + 16]),
+                load(&$rows[$j + 20]),
+                load(&$rows[$j + 24]),
+                load(&$rows[$j + 28]),
+            ]
+        };
+    }
+
+    /// The reverse of `load_strided!`.
+    macro_rules! store_strided {
+        ($rows:ident, $j:ident, $v:expr) => {
+            let [v0, v1, v2, v3, v4, v5, v6, v7]: [V; 8] = $v;
+            store(&mut $rows[$j], v0);
+            store(&mut $rows[$j + 4], v1);
+            store(&mut $rows[$j + 8], v2);
+            store(&mut $rows[$j + 12], v3);
+            store(&mut $rows[$j + 16], v4);
+            store(&mut $rows[$j + 20], v5);
+            store(&mut $rows[$j + 24], v6);
+            store(&mut $rows[$j + 28], v7);
+        };
+    }
+
     #[target_feature(enable = "avx2")]
     fn forward_unchecked(poly: &mut Poly) {
         let rows = rows_mut(poly);
-        // Spans 128, 64 and 32: the vectors `j, j + 4, ..` combine only
-        // among themselves.
+        // Spans 128, 64 and 32.
         for j in 0..4 {
-            let mut v: [V; 8] = [
-                load(&rows[j]),
-                load(&rows[j + 4]),
-                load(&rows[j + 8]),
-                load(&rows[j + 12]),
-                load(&rows[j + 16]),
-                load(&rows[j + 20]),
-                load(&rows[j + 24]),
-                load(&rows[j + 28]),
-            ];
+            let mut v: [V; 8] = load_strided!(rows, j);
             layer!(ct, v, 4, 1 +, 0: [0 1 2 3]);
             layer!(ct, v, 2, 2 +, 0: [0 1] 1: [4 5]);
             layer!(ct, v, 1, 4 +, 0: [0] 1: [2] 2: [4] 3: [6]);
-            let [v0, v1, v2, v3, v4, v5, v6, v7] = v;
-            store(&mut rows[j], v0);
-            store(&mut rows[j + 4], v1);
-            store(&mut rows[j + 8], v2);
-            store(&mut rows[j + 12], v3);
-            store(&mut rows[j + 16], v4);
-            store(&mut rows[j + 20], v5);
-            store(&mut rows[j + 24], v6);
-            store(&mut rows[j + 28], v7);
+            store_strided!(rows, j, v);
         }
         // Spans 16 to 1 within each four vectors.
         for (m, [r0, r1, r2, r3]) in rows.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -671,40 +689,14 @@ mod ymm {
         let scale = uniform!(INVERSE_SCALE, const { with_qinv(INVERSE_SCALE) });
         let last = uniform!(LAST_ROOT, const { with_qinv(LAST_ROOT) });
         for j in 0..4 {
-            let mut v: [V; 8] = [
-                load(&rows[j]),
-                load(&rows[j + 4]),
-                load(&rows[j + 8]),
-                load(&rows[j + 12]),
-                load(&rows[j + 16]),
-                load(&rows[j + 20]),
-                load(&rows[j + 24]),
-                load(&rows[j + 28]),
-            ];
+            let mut v: [V; 8] = load_strided!(rows, j);
             layer!(gs, v, 1, 7 -, 0: [0] 1: [2] 2: [4] 3: [6]);
             layer!(gs, v, 2, 3 -, 0: [0 1] 1: [4 5]);
-            let [
-                mut v0,
-                mut v1,
-                mut v2,
-                mut v3,
-                mut v4,
-                mut v5,
-                mut v6,
-                mut v7,
-            ] = v;
-            gs_last!(CENTERED, v0, v4, scale, last);
-            gs_last!(CENTERED, v1, v5, scale, last);
-            gs_last!(CENTERED, v2, v6, scale, last);
-            gs_last!(CENTERED, v3, v7, scale, last);
-            store(&mut rows[j], v0);
-            store(&mut rows[j + 4], v1);
-            store(&mut rows[j + 8], v2);
-            store(&mut rows[j + 12], v3);
-            store(&mut rows[j + 16], v4);
-            store(&mut rows[j + 20], v5);
-            store(&mut rows[j + 24], v6);
-            store(&mut rows[j + 28], v7);
+            gs_last!(CENTERED, v[0], v[4], scale, last);
+            gs_last!(CENTERED, v[1], v[5], scale, last);
+            gs_last!(CENTERED, v[2], v[6], scale, last);
+            gs_last!(CENTERED, v[3], v[7], scale, last);
+            store_strided!(rows, j, v);
         }
     }
 
@@ -720,10 +712,8 @@ mod ymm {
         let shift = _mm256_setr_epi32(0, 4, 0, 4, 0, 4, 0, 4);
         let field = _mm256_set1_epi32(0xf_ffff);
         for (row, group) in rows_mut(poly).iter_mut().zip(bytes.as_chunks::<20>().0) {
-            let low = load128(group.first_chunk().expect("sixteen bytes"));
-            let high = load128(group.last_chunk().expect("sixteen bytes"));
-            let x = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high);
-            let x = _mm256_srlv_epi32(_mm256_shuffle_epi8(x, spread), shift);
+            let x = _mm256_shuffle_epi8(load_halves!(group), spread);
+            let x = _mm256_srlv_epi32(x, shift);
             store(row, _mm256_and_si256(x, field));
         }
     }
@@ -744,10 +734,8 @@ mod ymm {
         for group in bytes.as_chunks::<24>().0 {
             let tail = &mut out[used..];
             if let Some(slots) = tail.first_chunk_mut() {
-                let low = load128(group.first_chunk().expect("sixteen bytes"));
-                let high = load128(group.last_chunk().expect("sixteen bytes"));
-                let x = _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high);
-                let x = _mm256_and_si256(_mm256_shuffle_epi8(x, spread), field);
+                let x = _mm256_shuffle_epi8(load_halves!(group), spread);
+                let x = _mm256_and_si256(x, field);
                 if _mm256_movemask_epi8(_mm256_cmpgt_epi32(q, x)) == -1 {
                     store(slots, x);
                     used += 8;
@@ -763,8 +751,6 @@ mod ymm {
 // The macros' index arithmetic starts from literal zeros.
 #[allow(clippy::identity_op)]
 mod zmm {
-    #[cfg(not(miri))]
-    use core::arch::asm;
     use core::arch::x86_64::{
         _mm512_add_epi32 as add, _mm512_add_epi64 as add_wide, _mm512_min_epu32 as min_unsigned,
         _mm512_mul_epi32 as mul_even, _mm512_mullo_epi32 as mul_low, _mm512_set1_epi32 as splat,
@@ -794,24 +780,11 @@ mod zmm {
         };
     }
 
-    /// `x`, hidden from the optimizer. LLVM would narrow a product whose low
-    /// halves alone are used to 32 bits, and then extend it again for the next
-    /// product with two shifts.
-    #[inline]
-    #[target_feature(enable = "avx512f")]
-    #[cfg_attr(miri, allow(unused_mut))]
-    fn opaque(mut x: V) -> V {
-        // SAFETY: the template is a comment, so it executes nothing and leaves
-        // `x` as it is; the function's target feature enables the register
-        // class.
-        #[cfg(not(miri))]
-        unsafe {
-            asm!("/* {0} */", inout(zmm_reg) x, options(pure, nomem, nostack, preserves_flags));
-        }
-        x
-    }
-
-    kernels!(Avx512Vbmi2, "avx2,avx512f,avx512bw,avx512vbmi,avx512vbmi2");
+    kernels!(
+        Avx512Vbmi2,
+        "avx2,avx512f,avx512bw,avx512vbmi,avx512vbmi2",
+        zmm_reg
+    );
 
     // The butterfly groups of the lanes after `spread!` for each span.
     const GROUPS8: [usize; W] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
