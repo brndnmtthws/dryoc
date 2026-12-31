@@ -34,7 +34,7 @@
 use zeroize::Zeroize;
 
 use super::crypto_core::{
-    decompress_canonical_ed25519_point, decompress_prime_order_ed25519_point,
+    decompress_canonical_ed25519_point_pair, decompress_prime_order_ed25519_point,
 };
 use crate::constants::{
     CRYPTO_HASH_SHA512_BYTES, CRYPTO_SCALARMULT_CURVE25519_BYTES,
@@ -42,7 +42,7 @@ use crate::constants::{
     CRYPTO_SIGN_ED25519_PUBLICKEYBYTES, CRYPTO_SIGN_ED25519_SECRETKEYBYTES,
     CRYPTO_SIGN_ED25519_SEEDBYTES,
 };
-use crate::edwards25519::{mul_base, scalar};
+use crate::edwards25519::{mul_base, scalar, verify_equation_vartime};
 use crate::error::Error;
 use crate::scalarmult_curve25519::clamp_scalar;
 use crate::sha512::Sha512;
@@ -309,19 +309,12 @@ fn crypto_sign_ed25519_verify_detached_impl(
     if !scalar::is_canonical(s) {
         return Err(Error::AuthenticationFailed);
     }
-    // `R` is not decompressed on the accepting path (see the final check);
-    // when `A` is rejected it is, so that an invalid or small-order `R` is
-    // still reported first.
-    let Some(pk) = decompress_canonical_ed25519_point(public_key).filter(|pk| !pk.is_small_order())
-    else {
-        let r_valid =
-            decompress_canonical_ed25519_point(r_bytes).is_some_and(|r| !r.is_small_order());
-        return Err(if r_valid {
-            Error::invalid_key(crate::ErrorContext::Ed25519PublicKey)
-        } else {
-            Error::AuthenticationFailed
-        });
-    };
+    // Both must be the canonical encodings of points of an order above 8. An
+    // invalid `R` is reported first.
+    let [r, a] = decompress_canonical_ed25519_point_pair([r_bytes, public_key])
+        .map(|point| point.filter(|point| !point.is_small_order()));
+    let r = r.ok_or(Error::AuthenticationFailed)?;
+    let a = a.ok_or(Error::invalid_key(crate::ErrorContext::Ed25519PublicKey))?;
 
     let mut hasher = Sha512::new();
     if prehashed {
@@ -335,15 +328,9 @@ fn crypto_sign_ed25519_verify_detached_impl(
     let mut k = [0u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES];
     scalar::reduce_wide(&mut k, &h);
 
-    // R' = [k](-A) + [s]B must equal R; both sides are public.
-    let sig_r = pk.neg().double_scalar_mul_basepoint_vartime(&k, s);
-
-    // `R` must be the canonical encoding of a point of order above 8 equal
-    // to `R'`. The canonical encoding of `R'` is `R`'s bytes exactly when they
-    // decompress canonically to `R'`, so comparing encodings is that check
-    // without `R`'s square root (an inversion is much cheaper), and `R'` has
-    // the order of `R`.
-    if sig_r.compress() == *r_bytes && !sig_r.is_small_order() {
+    // The equation without the cofactor, as in libsodium: a torsion component
+    // in `R` or `A` counts.
+    if verify_equation_vartime(&a, &r, &k, s) {
         Ok(())
     } else {
         Err(Error::AuthenticationFailed)
@@ -763,8 +750,8 @@ mod vector_tests {
     }
 
     /// A non-canonical or small-order `R` fails authentication; the same
-    /// encodings as `A` are rejected as an invalid key, before any curve
-    /// arithmetic.
+    /// encodings as `A` are rejected as an invalid key before checking the
+    /// signature equation.
     #[test]
     fn verification_rejects_noncanonical_and_small_order_points() {
         let message = b"point encoding policy";
@@ -912,6 +899,7 @@ mod vector_tests {
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose;
+    use curve25519_dalek::scalar::Scalar;
 
     use super::*;
     use crate::edwards25519::test_vectors::{IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point};
@@ -1073,6 +1061,15 @@ mod tests {
         }
     }
 
+    /// The challenge `H(R, A, M) mod L`.
+    fn challenge(big_r: &[u8; 32], key: &[u8; 32], message: &[u8]) -> Scalar {
+        let mut hasher = Sha512::new();
+        hasher.update(big_r);
+        hasher.update(key);
+        hasher.update(message);
+        Scalar::from_bytes_mod_order_wide(&hasher.finalize())
+    }
+
     /// Verification checks `A` for small order but, like libsodium, not for
     /// membership in the prime-order subgroup: a signature made for the
     /// mixed-order key `A + T` (`T` of order 8) verifies whenever the
@@ -1082,7 +1079,6 @@ mod tests {
     fn test_mixed_order_points_match_libsodium() {
         use curve25519_dalek::constants::{ED25519_BASEPOINT_TABLE, EIGHT_TORSION};
         use curve25519_dalek::edwards::CompressedEdwardsY;
-        use curve25519_dalek::scalar::Scalar;
 
         let seed = [16u8; 32];
         let (public_key, _) = crypto_sign_ed25519_seed_keypair(&seed);
@@ -1132,6 +1128,48 @@ mod tests {
         assert!(!sodium_verify_detached(&signature, &message, &public_key));
     }
 
+    /// Signatures whose key and `R` have any torsion component are accepted
+    /// exactly when libsodium accepts them: when the components cancel, which
+    /// depends on the challenge modulo 8.
+    #[test]
+    fn test_all_torsion_components_match_libsodium() {
+        use curve25519_dalek::constants::{ED25519_BASEPOINT_TABLE, EIGHT_TORSION};
+
+        let a = Scalar::from_bytes_mod_order([0x35; 32]);
+        let r = Scalar::from_bytes_mod_order([0x57; 32]);
+        let mut accepted = 0;
+        for (i, key_torsion) in EIGHT_TORSION.iter().enumerate() {
+            let public_key = ((ED25519_BASEPOINT_TABLE * &a) + key_torsion)
+                .compress()
+                .to_bytes();
+            for (j, r_torsion) in EIGHT_TORSION.iter().enumerate() {
+                let big_r = ((ED25519_BASEPOINT_TABLE * &r) + r_torsion)
+                    .compress()
+                    .to_bytes();
+                for n in 0..8u8 {
+                    let message = [i as u8, j as u8, n];
+                    let k = challenge(&big_r, &public_key, &message);
+                    let mut signature = [0u8; CRYPTO_SIGN_ED25519_BYTES];
+                    signature[..32].copy_from_slice(&big_r);
+                    signature[32..].copy_from_slice((r + k * a).as_bytes());
+
+                    let cancels = *r_torsion == -(key_torsion * k);
+                    let ours =
+                        crypto_sign_ed25519_verify_detached(&signature, &message, &public_key)
+                            .is_ok();
+                    assert_eq!(ours, cancels, "key {i}, R {j}, message {n}");
+                    assert_eq!(
+                        ours,
+                        sodium_verify_detached(&signature, &message, &public_key),
+                        "key {i}, R {j}, message {n}"
+                    );
+                    accepted += usize::from(ours);
+                }
+            }
+        }
+        assert!(accepted > 8 && accepted < 256, "{accepted}");
+    }
+
     #[test]
     fn test_secret_key_extraction() {
         use libsodium_sys::{
@@ -1160,5 +1198,72 @@ mod tests {
             assert_eq!(extracted_pk, pk);
             assert_eq!(extracted_pk, so_pk);
         }
+    }
+}
+
+#[cfg(all(test, feature = "nightly", dryoc_native_tests))]
+mod benches {
+    extern crate test;
+
+    use core::hint::black_box;
+
+    use super::*;
+    use crate::native_test_util as sodium;
+
+    const MESSAGE: [u8; 64] = [0x5a; 64];
+
+    fn bench_sign(b: &mut test::Bencher, sign: impl Fn(&[u8], &SecretKey) -> Signature) {
+        let (_, secret_key) = crypto_sign_ed25519_seed_keypair(&[7; 32]);
+        let mut expected = [0; CRYPTO_SIGN_ED25519_BYTES];
+        crypto_sign_ed25519_detached(&mut expected, &MESSAGE, &secret_key);
+        assert_eq!(sign(&MESSAGE, &secret_key), expected);
+        b.iter(|| sign(black_box(&MESSAGE), black_box(&secret_key)));
+    }
+
+    /// Verification takes a different path for every signature, so this goes
+    /// through many: the branch predictor learns the path of a single one.
+    fn bench_verify(b: &mut test::Bencher, verify: impl Fn(&Signature, &[u8], &PublicKey) -> bool) {
+        let cases: [_; 256] = core::array::from_fn(|i| {
+            let (public_key, secret_key) = crypto_sign_ed25519_seed_keypair(&[i as u8; 32]);
+            let mut signature = [0; CRYPTO_SIGN_ED25519_BYTES];
+            crypto_sign_ed25519_detached(&mut signature, &MESSAGE, &secret_key);
+            assert!(verify(&signature, &MESSAGE, &public_key));
+            (signature, public_key)
+        });
+        let mut next = cases.iter().cycle();
+        b.iter(|| {
+            let (signature, public_key) = next.next().unwrap();
+            verify(black_box(signature), black_box(&MESSAGE), public_key)
+        });
+    }
+
+    #[bench]
+    fn ed25519_sign_bench(b: &mut test::Bencher) {
+        bench_sign(b, |message, secret_key| {
+            let mut signature = [0; CRYPTO_SIGN_ED25519_BYTES];
+            crypto_sign_ed25519_detached(&mut signature, message, secret_key);
+            signature
+        });
+    }
+
+    #[bench]
+    fn libsodium_ed25519_sign_bench(b: &mut test::Bencher) {
+        bench_sign(b, |message, secret_key| {
+            sodium::sign_ed25519_detached(message, secret_key)
+        });
+    }
+
+    #[bench]
+    fn ed25519_verify_bench(b: &mut test::Bencher) {
+        bench_verify(b, |signature, message, public_key| {
+            crypto_sign_ed25519_verify_detached(signature, message, public_key).is_ok()
+        });
+    }
+
+    #[bench]
+    fn libsodium_ed25519_verify_bench(b: &mut test::Bencher) {
+        bench_verify(b, |signature, message, public_key| {
+            sodium::sign_ed25519_verify_detached(signature, message, public_key)
+        });
     }
 }

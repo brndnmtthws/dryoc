@@ -281,15 +281,16 @@ jobs:
       - uses: ./.github/actions/setup-mbx
         with:
           cache-generation: docs
-      - run: mbx test --doc --all-features
+      # The SLH-DSA example signs a message, which takes minutes at opt-level 0.
+      - run: mbx test --profile ci --doc --all-features
         env:
           RUSTDOCFLAGS: -D warnings
       # The feature-matrix jobs run nextest, which skips doctests: check the
       # examples also build and pass without `std`, gated on what they need.
-      - run: mbx test --doc --no-default-features
+      - run: mbx test --profile ci --doc --no-default-features
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: mbx test --doc --no-default-features --features alloc
+      - run: mbx test --profile ci --doc --no-default-features --features alloc
         env:
           RUSTDOCFLAGS: -D warnings
       - run: mbx doc --features nightly,wincode_0_6 --no-deps

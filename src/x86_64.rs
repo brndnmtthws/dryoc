@@ -7,10 +7,10 @@
 //!
 //! # Feature tokens
 //!
-//! [`Avx2`], [`Avx512`], [`Avx512Vl`], [`Avx512Ifma`] and [`Bmi2`] are
-//! zero-sized proofs of CPU feature detection: their field is private to
-//! this module and their only constructors are the `new` functions, which
-//! return a token only when `has_x86_feature!` reports every feature it
+//! [`Avx2`], [`Avx512`], [`Avx512Vl`], [`Avx512Ifma`], [`Avx512IfmaVl`] and
+//! [`Bmi2`] are zero-sized proofs of CPU feature detection: their field is
+//! private to this module and their only constructors are the `new` functions,
+//! which return a token only when `has_x86_feature!` reports every feature it
 //! names (detected at runtime with `std`, taken from the compile-time target
 //! features without it), and the `avx512vl` refinements, which detect the
 //! features an [`Avx512Vl`] adds to the token they are called on. A kernel
@@ -174,6 +174,23 @@ impl Avx512Ifma {
     pub(crate) fn new() -> Option<Self> {
         (has_x86_feature!("avx512f") && has_x86_feature!("avx2") && has_x86_feature!("avx512ifma"))
             .then_some(Self(()))
+    }
+}
+
+/// Proof that the running CPU supports AVX-512F with AVX-512IFMA and
+/// AVX-512VL, and AVX2: the 52-bit multiply-adds on `ymm` registers (see the
+/// module docs). Its kernels are compiled out under Miri.
+#[cfg(not(miri))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Avx512IfmaVl(());
+
+#[cfg(not(miri))]
+impl Avx512IfmaVl {
+    /// The token, if the CPU has the features of [`Avx512Ifma`] and
+    /// `avx512vl`.
+    #[inline]
+    pub(crate) fn new() -> Option<Self> {
+        (Avx512Ifma::new().is_some() && has_x86_feature!("avx512vl")).then_some(Self(()))
     }
 }
 

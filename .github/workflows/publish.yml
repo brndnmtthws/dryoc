@@ -75,7 +75,7 @@ jobs:
       - run: mbx nextest run --cargo-profile ci --all-targets --no-default-features --features alloc
       - run: mbx nextest run --cargo-profile ci --all-targets --no-default-features --features std,serde,base64,wincode_0_6
       - run: mbx nextest run --cargo-profile ci --all-targets --no-default-features --features serde,protected
-      - run: mbx test --doc
+      - run: mbx test --profile ci --doc
       - run: mbx doc --features wincode_0_6 --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
@@ -83,7 +83,7 @@ jobs:
       - name: Install nightly validation toolchain
         run: rustup toolchain install nightly --profile minimal --component clippy
       - run: mbx +nightly nextest run --cargo-profile ci --all-targets --all-features
-      - run: mbx +nightly test --doc --all-features
+      - run: mbx +nightly test --profile ci --doc --all-features
       - run: mbx +nightly clippy --all-targets --all-features -- -D warnings
       # Verify the package with plain Cargo in a fresh target directory.
       # CI mbx outputs in the restored tree can be read-only hard links.

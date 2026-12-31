@@ -276,7 +276,7 @@ annotated tag, which starts `publish.yml`.
 - `src/neon.rs`: AArch64 NEON load/store/transpose/XOR helpers shared by the
   `*_neon.rs` kernels.
 - `src/x86_64.rs`: the x86-64 CPU feature tokens (`Avx2`, `Avx512`,
-  `Avx512Vl`, `Avx512Ifma`, `Bmi2`) and the AVX2/AVX-512
+  `Avx512Vl`, `Avx512Ifma`, `Avx512IfmaVl`, `Bmi2`) and the AVX2/AVX-512
   load/store/transpose/XOR helpers shared by the `*_x86_64.rs` kernels.
 - `src/x86.rs`: the CPU feature tokens (`Sha`, `Bmi`) of the kernels that
   32-bit x86 also has.
@@ -338,7 +338,10 @@ annotated tag, which starts `publish.yml`.
   four-limb field (`Fe64`) for the X25519 ladder and the Edwards scalar
   multiplications, beside the five-limb `fe25519_aarch64.rs`, and
   `fe25519/safegcd.rs` is the constant-time Bernstein-Yang inversion used
-  on AArch64.
+  on AArch64. Ed25519 verification halves its scalars with
+  `edwards25519/half_size.rs`; with AVX-512IFMA and AVX-512VL its ladder is
+  `edwards25519/verify_ifma.rs` and its field arithmetic
+  `fe25519/lanes_ifma.rs`, both for public values only.
 - `BENCHMARKS.md` and `benchmarks/`: libsodium comparison results per machine
   (`results-<arch>.dat`) and the gnuplot script that renders the charts.
 - `src/native_test_util.rs`: safe wrappers over the libsodium FFI calls

@@ -1113,7 +1113,7 @@ pub(crate) fn sign_ed25519_open(signed: &[u8], pk: &[u8]) -> Result<Vec<u8>, ()>
 }
 
 /// `crypto_sign_ed25519_detached`.
-#[cfg(feature = "alloc")]
+#[cfg(any(feature = "alloc", feature = "nightly"))]
 pub(crate) fn sign_ed25519_detached(message: &[u8], sk: &[u8]) -> [u8; 64] {
     init();
     let sk = fixed::<64>(sk);

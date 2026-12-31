@@ -23,7 +23,7 @@
 use crate::constant_time::ct_mask;
 
 /// `L = 2^252 + 27742317777372353535851937790883648493`.
-const L: [u64; 4] = [
+pub(super) const L: [u64; 4] = [
     0x5812_631a_5cf5_d3ed,
     0x14de_f9de_a2f7_9cd6,
     0,
@@ -139,7 +139,7 @@ fn reduce(x: [u64; 8]) -> [u64; 4] {
 }
 
 #[inline(always)]
-fn load(bytes: &[u8; 32]) -> [u64; 4] {
+pub(super) fn load(bytes: &[u8; 32]) -> [u64; 4] {
     let words = bytes.as_chunks::<8>().0;
     [
         u64::from_le_bytes(words[0]),
@@ -150,7 +150,7 @@ fn load(bytes: &[u8; 32]) -> [u64; 4] {
 }
 
 #[inline(always)]
-fn store(out: &mut [u8; 32], x: [u64; 4]) {
+pub(super) fn store(out: &mut [u8; 32], x: [u64; 4]) {
     let words = out.as_chunks_mut::<8>().0;
     words[0] = x[0].to_le_bytes();
     words[1] = x[1].to_le_bytes();
