@@ -45,6 +45,25 @@ pub(crate) fn load_u32_le(bytes: &[u8]) -> u32 {
         | ((bytes[3] as u32) << 24)
 }
 
+/// Full 64x64-bit product from four 32x32-bit products. On wasm32 a plain
+/// `u128` multiply calls `__multi3`, which writes its result to linear
+/// memory. Keep the intermediate products in WebAssembly locals instead.
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline(always)]
+pub(crate) fn wasm_mul_wide(x: u64, y: u64) -> u128 {
+    let (xl, xh) = (x & 0xffff_ffff, x >> 32);
+    let (yl, yh) = (y & 0xffff_ffff, y >> 32);
+    let ll = xl * yl;
+    let lh = xl * yh;
+    let hl = xh * yl;
+    let hh = xh * yh;
+    // At most `3 * (2^32 - 1)`, so no overflow.
+    let mid = (ll >> 32) + (lh & 0xffff_ffff) + (hl & 0xffff_ffff);
+    let lo = (ll & 0xffff_ffff) | (mid << 32);
+    let hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+    (u128::from(hi) << 64) | u128::from(lo)
+}
+
 #[inline]
 pub(crate) fn pad16(n: usize) -> usize {
     (0x10 - (n % 16)) & 0xf
@@ -252,7 +271,42 @@ fn zeroize_wide<T: zeroize::DefaultIsZeroes>(head: &mut [T], words: &mut [u128],
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     use super::*;
+
+    /// Check limb and carry boundaries and pseudo-random words.
+    #[test]
+    fn wasm_mul_wide_matches_u128_product() {
+        use crate::test_prelude::*;
+
+        let edges = [
+            0,
+            1,
+            u64::from(u32::MAX),
+            1 << 32,
+            (1 << 33) - 1, // Squaring this carries 2 out of the middle word.
+            (1 << 44) - 1,
+            (1 << 49) - 1,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let mut rng = test_util::XorShift64::new(0x243f_6a88_85a3_08d3);
+        let words: Vec<u64> = edges
+            .into_iter()
+            .chain((0..64).map(|_| rng.next_u64()))
+            .collect();
+        for &x in &words {
+            for &y in &words {
+                assert_eq!(
+                    wasm_mul_wide(x, y),
+                    u128::from(x) * u128::from(y),
+                    "{x:#x} * {y:#x}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_zeroize_u64s_covers_unaligned_ends_and_odd_lengths() {

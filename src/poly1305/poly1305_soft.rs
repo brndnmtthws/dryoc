@@ -3,6 +3,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use super::{BLOCK_SIZE, pad_partial_block};
 use crate::types::*;
 use crate::utils::load_u64_le;
+// In simd128 builds, calls to `__multi3` made scalar blocks (short messages
+// and tails) measurably slower in V8. Keep the wide product inline.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use crate::utils::wasm_mul_wide as mul;
 
 #[derive(Default, Zeroize, ZeroizeOnDrop)]
 pub struct Poly1305 {
@@ -40,28 +44,6 @@ const WASM_MIN_BYTES: usize = 128;
 #[inline]
 fn mul(x: u64, y: u64) -> u128 {
     u128::from(x) * u128::from(y)
-}
-
-/// `x * y` from four 32x32-bit products. WebAssembly has no 64x64 -> 128-bit
-/// multiply, so the plain `u128` product is a call to compiler-rt's
-/// `__multi3`; in `simd128` builds those calls made the scalar blocks (every
-/// message under `WASM_MIN_BYTES`, and every tail) measurably slower in V8
-/// than in builds without `simd128`, and the inline form is faster than the
-/// call in both engines.
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[inline(always)]
-fn mul(x: u64, y: u64) -> u128 {
-    let (xl, xh) = (x & 0xffff_ffff, x >> 32);
-    let (yl, yh) = (y & 0xffff_ffff, y >> 32);
-    let ll = xl * yl;
-    let lh = xl * yh;
-    let hl = xh * yl;
-    let hh = xh * yh;
-    // At most `3 * (2^32 - 1)`, so no overflow.
-    let mid = (ll >> 32) + (lh & 0xffff_ffff) + (hl & 0xffff_ffff);
-    let lo = (ll & 0xffff_ffff) | (mid << 32);
-    let hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
-    (u128::from(hi) << 64) | u128::from(lo)
 }
 
 #[cfg_attr(
@@ -797,36 +779,6 @@ mod tests {
         use super::super::poly1305_wasm32::{CHUNK, blocks};
 
         check_bulk_matches_scalar("simd128", CHUNK, &[1, 2, 3, 4, 8, 16, 25, 32], blocks);
-    }
-
-    /// The four-product `mul` of `simd128` builds equals the full 128-bit
-    /// product, at the limb and carry boundaries and on pseudo-random words.
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    #[test]
-    fn simd128_mul_matches_u128_product() {
-        let edges = [
-            0,
-            1,
-            u64::from(u32::MAX),
-            1 << 32,
-            (1 << 44) - 1,
-            (1 << 49) - 1,
-            u64::MAX - 1,
-            u64::MAX,
-        ];
-        let mut seed = 0x243f_6a88_85a3_08d3u64;
-        let random = core::iter::repeat_with(|| {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            seed
-        });
-        let words: Vec<u64> = edges.into_iter().chain(random.take(64)).collect();
-        for &x in &words {
-            for &y in &words {
-                assert_eq!(mul(x, y), u128::from(x) * u128::from(y), "{x:#x} * {y:#x}");
-            }
-        }
     }
 
     /// The production driver must match the scalar block loop at every

@@ -16,7 +16,9 @@
 //! registers and compiler spill slots, which Rust cannot reliably wipe; wiping
 //! them would only force them into memory. For the same reason there are no
 //! loops over them: at opt-level `z` and `s` those stay loops, which need the
-//! words in an array in memory.
+//! words in an array in memory. On wasm32, [`mac`] multiplies 32-bit halves
+//! inline to avoid `__multi3` returning each wide product through an unwiped
+//! slot in linear memory.
 
 use subtle::Choice;
 
@@ -45,7 +47,11 @@ const MASK60: u64 = (1 << 60) - 1;
 /// `acc + a * b + carry`, as `(low, high)`. Cannot overflow 128 bits.
 #[inline(always)]
 fn mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
-    let t = u128::from(a) * u128::from(b) + u128::from(acc) + u128::from(carry);
+    #[cfg(target_arch = "wasm32")]
+    let product = crate::utils::wasm_mul_wide(a, b);
+    #[cfg(not(target_arch = "wasm32"))]
+    let product = u128::from(a) * u128::from(b);
+    let t = product + u128::from(acc) + u128::from(carry);
     (t as u64, (t >> 64) as u64)
 }
 
