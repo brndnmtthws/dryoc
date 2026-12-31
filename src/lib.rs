@@ -174,6 +174,7 @@ mod blake2b;
 #[cfg(feature = "serde")]
 mod bytes_serde;
 mod chacha20;
+mod constant_time;
 mod edwards25519;
 mod fe25519;
 mod keccak;

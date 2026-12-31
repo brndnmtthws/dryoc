@@ -102,42 +102,6 @@ pub(crate) fn split_suffix(
     }
 }
 
-/// Compares `expected` against `computed` in constant time, returning
-/// [`Error::AuthenticationFailed`] on mismatch.
-///
-/// Shared by the Classic verify paths, which all performed this exact
-/// [`subtle::ConstantTimeEq`] comparison inline. Both slices must have the
-/// same length; every caller compares fixed-size tags or hashes.
-pub(crate) fn verify_ct(expected: &[u8], computed: &[u8]) -> Result<(), Error> {
-    use subtle::ConstantTimeEq;
-
-    if expected.ct_eq(computed).unwrap_u8() == 1 {
-        Ok(())
-    } else {
-        Err(Error::AuthenticationFailed)
-    }
-}
-
-/// Compares `a` and `b` in constant time, returning `true` when equal.
-///
-/// Shared by the constant-time [`PartialEq`] impls of the byte-container
-/// types. Both slices must have the same length; every caller compares
-/// fixed-size values.
-pub(crate) fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    use subtle::ConstantTimeEq;
-
-    a.ct_eq(b).unwrap_u8() == 1
-}
-
-/// Byte equality with subtle's `Choice` barrier and operands passed by value.
-/// This avoids an unwiped stack slot for secret operands when optimizing for
-/// size.
-#[inline(always)]
-pub(crate) fn ct_eq_u8(a: u8, b: u8) -> subtle::Choice {
-    let diff = a ^ b;
-    subtle::Choice::from(((diff | diff.wrapping_neg()) >> 7) ^ 1)
-}
-
 /// Zeroizes `bytes` with volatile stores like [`zeroize::Zeroize`], but
 /// sixteen bytes at a time. The `zeroize` crate issues one volatile store per
 /// byte, which dominates the cost of small-message operations whose state

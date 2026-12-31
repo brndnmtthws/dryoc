@@ -76,12 +76,13 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_SECRETBOX_KEYBYTES, CRYPTO_SECRETBOX_MACBYTES, CRYPTO_SECRETBOX_NONCEBYTES,
 };
 use crate::error::{Error, ErrorContext};
 use crate::types::*;
-use crate::utils::{ct_eq_bytes, split_prefix};
+use crate::utils::split_prefix;
 
 /// Stack-allocated secret for authenticated secret box.
 pub type Key = StackByteArray<CRYPTO_SECRETBOX_KEYBYTES>;

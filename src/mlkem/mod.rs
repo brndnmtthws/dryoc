@@ -32,8 +32,7 @@
 //! the `array::map` calls left in `gen_matrix` and `cbd2` map references,
 //! not secret values.
 
-use subtle::{ConditionallySelectable, ConstantTimeEq};
-
+use crate::constant_time::ct_eq_u64;
 use crate::constants::{
     CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES, CRYPTO_KEM_MLKEM768_ENCSEEDBYTES,
     CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES, CRYPTO_KEM_MLKEM768_SECRETKEYBYTES,
@@ -790,9 +789,9 @@ fn decaps_with(
             reject
         }
     };
-    let matches = ct_eq_ciphertext(ct, &ct_prime);
+    let matches = ct_eq_ciphertext(ct, &ct_prime) as u8;
     for ((out, &k), &reject) in ss.iter_mut().zip(k).zip(reject.iter()) {
-        *out = u8::conditional_select(&reject, &k, matches);
+        *out = reject ^ (matches & (reject ^ k));
     }
     zeroize_bytes(&mut ct_prime);
 }
@@ -891,16 +890,15 @@ pub(crate) fn decapsulate_seed(
     );
 }
 
-/// `a == b` in constant time: the XORs of the 136 eight-byte words are ORed
-/// together without a branch and only the total goes through `subtle`,
-/// whose slice comparison passes each of the 1,088 bytes through its
-/// optimization barrier (measured at 8% of a decapsulation).
-fn ct_eq_ciphertext(a: &[u8; CIPHERTEXTBYTES], b: &[u8; CIPHERTEXTBYTES]) -> subtle::Choice {
+/// All ones when `a == b` and zero otherwise, in constant time: the XORs of
+/// the 136 eight-byte words are ORed together without a branch before the one
+/// test of the total.
+fn ct_eq_ciphertext(a: &[u8; CIPHERTEXTBYTES], b: &[u8; CIPHERTEXTBYTES]) -> u64 {
     let (a, b) = (a.as_chunks::<8>().0, b.as_chunks::<8>().0);
     let diff = a.iter().zip(b).fold(0u64, |diff, (x, y)| {
         diff | (u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y))
     });
-    diff.ct_eq(&0)
+    ct_eq_u64(diff, 0)
 }
 
 #[cfg(test)]

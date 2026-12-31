@@ -221,7 +221,10 @@ annotated tag, which starts `publish.yml`.
   function semantics in `src/classic/`.
 - Avoid data-dependent branches or memory access patterns in code that handles
   secrets.
-- Use `subtle` or existing constant-time helpers for equality and selection.
+- Use the constant-time helpers in `src/constant_time.rs` for equality
+  (`ct_eq_bytes`, `verify_ct`) and for selection masks (`ct_eq_u64`,
+  `ct_gt_u8`, `ct_mask`). Masks pass through their optimization barrier, so do
+  not build one from a secret comparison by hand.
 - Ensure secret material is zeroized where existing types expect that behavior.
 - Kernels (portable, SIMD, intrinsics, `asm!`) zeroize, once per call rather
   than per block, every working copy of key-, keystream-, or key-derived state
@@ -261,6 +264,8 @@ annotated tag, which starts `publish.yml`.
   inventory (its own rustdoc page, kept off the crate root).
 - `src/types.rs`: fixed-size byte-array traits and helper types.
 - `src/rng.rs`: random byte generation.
+- `src/constant_time.rs`: constant-time equality and selection masks, with the
+  optimization barrier they pass through.
 - `src/protected.rs`: protected memory allocation, locking, guard pages, and
   locked bytes, including the `Allocator` implementation on Rust 1.100+.
 - `src/stream.rs`: keystream sinks shared by the ChaCha20 and Salsa20 drivers

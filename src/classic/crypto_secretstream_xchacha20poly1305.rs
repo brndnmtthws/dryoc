@@ -86,11 +86,11 @@
 //! assert_eq!(tag3, CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL);
 //! ```
 
-use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::chacha20::ChaCha20;
 use crate::classic::crypto_core::crypto_core_hchacha20;
+use crate::constant_time::{ct_eq_bytes, verify_ct};
 use crate::constants::{
     CRYPTO_CORE_HCHACHA20_INPUTBYTES, CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES,
     CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_COUNTERBYTES,
@@ -105,7 +105,7 @@ use crate::error::*;
 use crate::poly1305::Poly1305;
 use crate::rng::copy_randombytes;
 use crate::types::*;
-use crate::utils::{WideZeroizing, increment_bytes, pad16, verify_ct, xor_buf, zeroize_bytes};
+use crate::utils::{WideZeroizing, increment_bytes, pad16, xor_buf, zeroize_bytes};
 
 /// A secret for authenticated secret streams.
 pub type Key = [u8; CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_KEYBYTES];
@@ -142,7 +142,7 @@ impl ZeroizeOnDrop for State {}
 
 impl PartialEq for State {
     fn eq(&self, other: &Self) -> bool {
-        (self.k.ct_eq(&other.k) & self.nonce.ct_eq(&other.nonce)).into()
+        ct_eq_bytes(&self.k, &other.k) & ct_eq_bytes(&self.nonce, &other.nonce)
     }
 }
 
@@ -249,10 +249,10 @@ fn secretstream_advance(state: &mut State, mac: &[u8], tag: u8) {
 
     if tag & CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_REKEY
         == CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_REKEY
-        || state_counter(&mut state.nonce)
-            .ct_eq(&[0u8; CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_COUNTERBYTES])
-            .unwrap_u8()
-            == 1
+        || ct_eq_bytes(
+            state_counter(&mut state.nonce),
+            &[0u8; CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_COUNTERBYTES],
+        )
     {
         crypto_secretstream_xchacha20poly1305_rekey(state);
     }

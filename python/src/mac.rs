@@ -8,7 +8,6 @@ use dryoc::constants::{
 use dryoc::types::{NewByteArray, StackByteArray};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
-use subtle::ConstantTimeEq;
 
 use crate::util::{Buf, CryptoError, DryocError, Locked, fixed, maybe_detach};
 
@@ -123,8 +122,8 @@ macro_rules! mac_class {
             /// Raises `CryptoError` if it does not match.
             fn verify(&self, py: Python<'_>, tag: Buf<'_>) -> PyResult<()> {
                 let computed = self.finish(py)?;
-                let computed: &[u8] = computed.as_ref();
-                if bool::from(computed.ct_eq(tag.as_slice())) {
+                // `StackByteArray`'s `==` is constant time. The length is public.
+                if StackByteArray::try_from(tag.as_slice()).is_ok_and(|tag| tag == computed) {
                     Ok(())
                 } else {
                     Err(CryptoError::new_err(concat!($display, " tag verification failed")))

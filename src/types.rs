@@ -3,9 +3,9 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
-use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::constant_time::ct_eq_bytes;
 use crate::rng::copy_randombytes;
 use crate::utils::zeroize_bytes;
 
@@ -39,7 +39,7 @@ impl<const LENGTH: usize> fmt::Debug for StackByteArray<LENGTH> {
 
 impl<const LENGTH: usize> PartialEq for StackByteArray<LENGTH> {
     fn eq(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
+        ct_eq_bytes(&self.0, &other.0)
     }
 }
 

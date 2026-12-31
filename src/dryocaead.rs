@@ -84,6 +84,7 @@ use core::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES, CRYPTO_AEAD_CHACHA20POLY1305_IETF_KEYBYTES,
     CRYPTO_AEAD_CHACHA20POLY1305_IETF_MESSAGEBYTES_MAX,
@@ -94,7 +95,7 @@ use crate::constants::{
 };
 use crate::error::{Error, ErrorContext};
 use crate::types::*;
-use crate::utils::{ct_eq_bytes, split_suffix};
+use crate::utils::split_suffix;
 
 mod sealed {
     /// The construction's nonce and tag sizes, private to dryoc. `AeadBox`

@@ -246,11 +246,13 @@ pub(crate) fn short_hex(data: &[u8]) -> String {
     out
 }
 
-/// Compares both key-pair components in constant time.
-pub(crate) fn ct_eq_pair(lhs: (&[u8], &[u8]), rhs: (&[u8], &[u8])) -> bool {
-    use subtle::ConstantTimeEq;
-
-    bool::from(lhs.0.ct_eq(rhs.0) & lhs.1.ct_eq(rhs.1))
+/// Compares two pairs in constant time: `StackByteArray`'s `==` is, and `&`
+/// always compares both halves.
+pub(crate) fn ct_eq_pair<const A: usize, const B: usize>(
+    lhs: (&StackByteArray<A>, &StackByteArray<B>),
+    rhs: (&StackByteArray<A>, &StackByteArray<B>),
+) -> bool {
+    (lhs.0 == rhs.0) & (lhs.1 == rhs.1)
 }
 
 /// Formats a key-pair repr with its public key shown and secret key redacted.
@@ -321,10 +323,8 @@ macro_rules! secret_key_class {
 
             /// Compares two keys in constant time.
             fn __eq__(&self, other: &pyo3::Bound<'_, Self>) -> bool {
-                use subtle::ConstantTimeEq;
-                let this: &[u8] = self.key.as_ref();
-                let that: &[u8] = other.get().key.as_ref();
-                this.ct_eq(that).into()
+                // `StackByteArray`'s `==` is constant time.
+                self.key == other.get().key
             }
 
             fn __repr__(&self) -> String {

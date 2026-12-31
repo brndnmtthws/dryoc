@@ -52,6 +52,7 @@
 //! // This should not be valid
 //! crypto_onetimeauth_verify(&mac, b"Invalid data", &key).expect_err("should not authenticate");
 //! ```
+use crate::constant_time::verify_ct;
 use crate::constants::{
     CRYPTO_ONETIMEAUTH_BYTES, CRYPTO_ONETIMEAUTH_KEYBYTES, CRYPTO_ONETIMEAUTH_POLY1305_BYTES,
     CRYPTO_ONETIMEAUTH_POLY1305_KEYBYTES,
@@ -59,7 +60,7 @@ use crate::constants::{
 use crate::error::Error;
 use crate::poly1305::Poly1305;
 use crate::types::*;
-use crate::utils::{verify_ct, zeroize_bytes};
+use crate::utils::zeroize_bytes;
 struct OnetimeauthPoly1305State {
     mac: Poly1305,
 }

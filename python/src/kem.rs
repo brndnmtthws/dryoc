@@ -91,9 +91,8 @@ macro_rules! kem_classes {
 
             /// Compares two keys in constant time.
             fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
-                use subtle::ConstantTimeEq;
-                let this: &[u8] = self.key.as_ref();
-                this.ct_eq(other.get().key.as_ref()).into()
+                // `StackByteArray`'s `==` is constant time.
+                self.key == other.get().key
             }
 
             fn __repr__(&self) -> &'static str {
@@ -192,8 +191,8 @@ macro_rules! kem_classes {
             fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
                 let other = &other.get().pair;
                 crate::util::ct_eq_pair(
-                    (self.pair.public_key.as_ref(), self.pair.secret_key.as_ref()),
-                    (other.public_key.as_ref(), other.secret_key.as_ref()),
+                    (&self.pair.public_key, &self.pair.secret_key),
+                    (&other.public_key, &other.secret_key),
                 )
             }
 

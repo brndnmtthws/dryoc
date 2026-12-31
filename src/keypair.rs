@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::classic::crypto_box::crypto_box_seed_keypair_inplace;
+use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_BOX_BEFORENMBYTES, CRYPTO_BOX_PUBLICKEYBYTES, CRYPTO_BOX_SECRETKEYBYTES,
     CRYPTO_BOX_SEEDBYTES,
@@ -38,7 +39,6 @@ use crate::constants::{
 use crate::error::Error;
 use crate::precalc::PrecalcSecretKey;
 use crate::types::*;
-use crate::utils::ct_eq_bytes;
 
 /// Stack-allocated public key type alias.
 pub type PublicKey = StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES>;

@@ -63,10 +63,10 @@ use crate::classic::crypto_auth::{
     AuthState, crypto_auth, crypto_auth_final, crypto_auth_init, crypto_auth_update,
     crypto_auth_verify,
 };
+use crate::constant_time::verify_ct;
 use crate::constants::{CRYPTO_AUTH_BYTES, CRYPTO_AUTH_KEYBYTES};
 use crate::error::Error;
 use crate::types::*;
-use crate::utils::verify_ct;
 
 /// Stack-allocated key for secret-key authentication.
 pub type Key = StackByteArray<CRYPTO_AUTH_KEYBYTES>;

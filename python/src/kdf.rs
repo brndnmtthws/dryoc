@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 use zeroize::Zeroizing;
 
-use crate::util::{Buf, OrRaise, fixed, secret_bytes, secret_key_class};
+use crate::util::{Buf, OrRaise, ct_eq_pair, fixed, secret_bytes, secret_key_class};
 
 /// Derives many independent subkeys from one master key (libsodium's
 /// `crypto_kdf`, BLAKE2b-based).
@@ -90,11 +90,8 @@ impl Kdf {
 
     /// Compares master key and context in constant time.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
-        use subtle::ConstantTimeEq;
         let other = other.get();
-        let key: &[u8] = self.key.as_ref();
-        let context: &[u8] = self.context.as_ref();
-        bool::from(key.ct_eq(other.key.as_ref()) & context.ct_eq(other.context.as_ref()))
+        ct_eq_pair((&self.key, &self.context), (&other.key, &other.context))
     }
 
     fn __repr__(&self) -> String {

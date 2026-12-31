@@ -95,7 +95,6 @@ use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
 use std::sync::LazyLock;
 
-use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::error;
@@ -1161,7 +1160,7 @@ impl fmt::Debug for ProtectedBuffer {
 
 impl PartialEq for ProtectedBuffer {
     fn eq(&self, other: &Self) -> bool {
-        self.as_slice().ct_eq(other.as_slice()).into()
+        crate::constant_time::ct_eq_bytes(self.as_slice(), other.as_slice())
     }
 }
 

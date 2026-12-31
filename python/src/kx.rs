@@ -54,10 +54,7 @@ impl SessionKeys {
     /// Compares both keys in constant time.
     fn __eq__(&self, other: &Bound<'_, Self>) -> bool {
         let other = other.get();
-        crate::util::ct_eq_pair(
-            (self.rx.as_ref(), self.tx.as_ref()),
-            (other.rx.as_ref(), other.tx.as_ref()),
-        )
+        crate::util::ct_eq_pair((&self.rx, &self.tx), (&other.rx, &other.tx))
     }
 
     fn __repr__(&self) -> &'static str {

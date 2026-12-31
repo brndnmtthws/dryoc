@@ -10,10 +10,11 @@
 use zeroize::Zeroize;
 
 use crate::chacha20::ChaCha20;
+use crate::constant_time::verify_ct;
 use crate::constants::{CRYPTO_ONETIMEAUTH_POLY1305_BYTES, CRYPTO_ONETIMEAUTH_POLY1305_KEYBYTES};
 use crate::error::Error;
 use crate::poly1305::{Key as Poly1305Key, Poly1305};
-use crate::utils::{pad16, verify_ct, zeroize_bytes};
+use crate::utils::{pad16, zeroize_bytes};
 
 /// Poly1305 tag; the `Mac` of every ChaCha20-Poly1305 construction.
 pub(crate) type Tag = [u8; CRYPTO_ONETIMEAUTH_POLY1305_BYTES];

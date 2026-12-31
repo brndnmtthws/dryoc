@@ -412,13 +412,12 @@ impl Fe {
     }
 
     /// All-ones on equality with an already canonical field element. Combine
-    /// differences across every word before passing the result through subtle.
+    /// differences across every word before the one test of the total.
     #[inline(always)]
     fn equal_to_words(&self, other: &[u64; 4]) -> u64 {
         let [a, b, c, d] = self.canonical_words();
         let diff = (a ^ other[0]) | (b ^ other[1]) | (c ^ other[2]) | (d ^ other[3]);
-        let equal = subtle::Choice::from(1 ^ ((diff | diff.wrapping_neg()) >> 63) as u8);
-        0u64.wrapping_sub(u64::from(equal.unwrap_u8()))
+        crate::constant_time::ct_eq_u64(diff, 0)
     }
 
     /// Whether every limb is below 2^54, the multiply and square input bound.

@@ -29,9 +29,9 @@
 mod algorithm;
 
 use algorithm::{Message, N, Node, SEED_BYTES, key_root};
-use subtle::ConstantTimeEq;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
+use crate::constant_time::ct_eq_bytes;
 use crate::error::{Error, ErrorContext};
 use crate::rng::try_copy_randombytes;
 use crate::types::{ByteArray, MutByteArray, StackByteArray};
@@ -83,7 +83,7 @@ impl KeyPair {
         validate_length!(exact SECRET_KEY_BYTES, bytes.len(), ErrorContext::SecretKey);
         let mut root = Zeroizing::new([0; N]);
         key_root(&mut root, node(bytes, 0), node(bytes, 2));
-        if !bool::from(root.ct_eq(node(bytes, 3))) {
+        if !ct_eq_bytes(&root[..], node(bytes, 3)) {
             return Err(Error::invalid_key(ErrorContext::SecretKey));
         }
         Ok(Self(StackByteArray::from(
