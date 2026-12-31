@@ -648,6 +648,11 @@ pub(crate) mod test_util {
         );
     }
 
+    /// `len` bytes with no short period, for inputs whose value is irrelevant.
+    pub(crate) fn pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
     /// Deterministic xorshift64 generator for reproducible random test inputs.
     pub(crate) struct XorShift64(u64);
 
