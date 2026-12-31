@@ -359,8 +359,9 @@ annotated tag, which starts `publish.yml`.
   (`fe25519/avx2.rs`). With AVX-512IFMA and AVX-512VL the verification ladder is
   `edwards25519/verify_ifma.rs` and its field arithmetic
   `fe25519/lanes_ifma.rs`, both for public values only.
-- `BENCHMARKS.md` and `benchmarks/`: libsodium comparison results per machine
-  (`results-<arch>.dat`) and the gnuplot script that renders the charts.
+- `BENCHMARKS.md` and `benchmarks/`: a short libsodium comparison, its chart's
+  data (`results.dat`) and the gnuplot script that renders the chart. Keep the
+  page to high-level results. `README.md` repeats some of them.
 - `src/native_test_util.rs`: safe wrappers over the libsodium FFI calls
   (from the `libsodium-sys-stable` dev-dependency, currently libsodium
   1.0.23) shared by the `dryoc_native_tests` compatibility tests.
