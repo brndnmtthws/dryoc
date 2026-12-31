@@ -32,7 +32,7 @@
 //! assert_eq!(sender_secret, recipient_secret);
 //! ```
 
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::classic::crypto_core::{crypto_scalarmult_and_base, crypto_scalarmult_base};
 use crate::constants::{
@@ -46,7 +46,7 @@ use crate::error::Error;
 use crate::keccak::{DOMAIN_SHA3, DOMAIN_SHAKE, RATE_256, ROUNDS_FULL, Sponge, hash};
 use crate::mlkem::{self, Arith};
 use crate::rng::copy_randombytes;
-use crate::utils::zeroize_bytes;
+use crate::utils::WideZeroizing;
 
 /// X-Wing public key: the ML-KEM-768 public key, then the X25519 public key.
 pub type PublicKey = [u8; CRYPTO_KEM_XWING_PUBLICKEYBYTES];
@@ -65,61 +65,6 @@ pub type EncSeed = [u8; CRYPTO_KEM_XWING_ENCSEEDBYTES];
 
 /// The combiner's domain-separation label, `\.//^\`.
 const LABEL: &[u8; 6] = b"\\.//^\\";
-
-/// The expanded secret key: the ML-KEM-768 key pair, and the X25519 secret
-/// and public keys. Wiped on drop, sixteen bytes per store (a derived wipe
-/// stores each of its 3.6 KB separately); [`Expanded::derive`] fills it in
-/// place so no secret is copied out of it.
-struct Expanded {
-    mlkem_public_key: [u8; CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES],
-    mlkem_secret_key: [u8; CRYPTO_KEM_MLKEM768_SECRETKEYBYTES],
-    x25519_secret_key: [u8; CRYPTO_SCALARMULT_BYTES],
-    x25519_public_key: [u8; CRYPTO_SCALARMULT_BYTES],
-}
-
-impl Zeroize for Expanded {
-    fn zeroize(&mut self) {
-        zeroize_bytes(&mut self.mlkem_public_key);
-        zeroize_bytes(&mut self.mlkem_secret_key);
-        zeroize_bytes(&mut self.x25519_secret_key);
-        zeroize_bytes(&mut self.x25519_public_key);
-    }
-}
-
-impl Drop for Expanded {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
-
-impl ZeroizeOnDrop for Expanded {}
-
-impl Expanded {
-    fn zeroed() -> Self {
-        Self {
-            mlkem_public_key: [0u8; CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES],
-            mlkem_secret_key: [0u8; CRYPTO_KEM_MLKEM768_SECRETKEYBYTES],
-            x25519_secret_key: [0u8; CRYPTO_SCALARMULT_BYTES],
-            x25519_public_key: [0u8; CRYPTO_SCALARMULT_BYTES],
-        }
-    }
-
-    /// Expands `seed` with SHAKE256 into the ML-KEM-768 seed `d || z` and the
-    /// X25519 secret key, then derives both key pairs into `self`, with
-    /// ML-KEM arithmetic from `arith`.
-    fn derive(&mut self, arith: Arith, seed: &SecretKey) {
-        let keys = self;
-        let mut mlkem_seed = Zeroizing::new([0u8; 64]);
-        expand(seed, &mut mlkem_seed, &mut keys.x25519_secret_key);
-        mlkem::keypair(
-            arith,
-            &mut keys.mlkem_public_key,
-            &mut keys.mlkem_secret_key,
-            &mlkem_seed,
-        );
-        crypto_scalarmult_base(&mut keys.x25519_public_key, &keys.x25519_secret_key);
-    }
-}
 
 /// Expands `seed` with SHAKE256 into the ML-KEM-768 seed `d || z` and the
 /// X25519 secret key.
@@ -162,12 +107,19 @@ pub fn crypto_kem_xwing_seed_keypair_inplace(
     secret_key: &mut SecretKey,
     seed: &Seed,
 ) {
-    let mut keys = Expanded::zeroed();
-    keys.derive(Arith::detect(), seed);
+    let mut mlkem_seed = WideZeroizing::new([0u8; 64]);
+    let mut x25519_secret_key = WideZeroizing::new([0u8; CRYPTO_SCALARMULT_BYTES]);
+    expand(seed, &mut mlkem_seed, &mut x25519_secret_key);
     let (mlkem_public_key, x25519_public_key) =
-        public_key.split_at_mut(CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES);
-    mlkem_public_key.copy_from_slice(&keys.mlkem_public_key);
-    x25519_public_key.copy_from_slice(&keys.x25519_public_key);
+        public_key.split_last_chunk_mut().expect("sized public key");
+    let mut mlkem_secret_key = WideZeroizing::new([0u8; CRYPTO_KEM_MLKEM768_SECRETKEYBYTES]);
+    mlkem::keypair(
+        Arith::detect(),
+        mlkem_public_key.try_into().expect("sized public key"),
+        &mut mlkem_secret_key,
+        &mlkem_seed,
+    );
+    crypto_scalarmult_base(x25519_public_key, &x25519_secret_key);
     secret_key.copy_from_slice(seed);
 }
 
@@ -430,7 +382,7 @@ mod tests {
     }
 }
 
-/// Cross-checks against libsodium 1.0.22's X-Wing.
+/// Cross-checks against libsodium's X-Wing.
 #[cfg(all(test, dryoc_native_tests))]
 mod native_tests {
     use super::*;

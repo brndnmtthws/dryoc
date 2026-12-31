@@ -100,7 +100,7 @@ pub fn crypto_kem_dec(
     crypto_kem_xwing_dec(shared_secret, ciphertext, secret_key)
 }
 
-/// Cross-checks against libsodium 1.0.22's generic `crypto_kem_*`.
+/// Cross-checks against libsodium's generic `crypto_kem_*`.
 #[cfg(all(test, dryoc_native_tests))]
 mod native_tests {
     use super::*;
