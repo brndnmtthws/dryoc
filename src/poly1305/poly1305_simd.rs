@@ -254,6 +254,8 @@ fn sum_lanes(v: Fe4) -> Fe {
 }
 
 impl Poly1305 {
+    super::buffered_update!();
+
     pub fn new<K>(key: &K) -> Self
     where
         K: ByteArray<32>,
@@ -276,37 +278,9 @@ impl Poly1305 {
         }
     }
 
-    pub fn update(&mut self, input: &[u8]) {
-        let mut m = input;
-        if self.buflen > 0 {
-            let input_block_end = core::cmp::min(BLOCK_SIZE - self.buflen, input.len());
-            let mut block = self.buffer.to_le_bytes();
-            block[self.buflen..self.buflen + input_block_end]
-                .copy_from_slice(&m[..input_block_end]);
-            self.buflen += input_block_end;
-
-            if self.buflen < BLOCK_SIZE {
-                self.buffer = u128::from_le_bytes(block);
-                return;
-            }
-
-            self.buffer = 0;
-            self.buflen = 0;
-            self.blocks(&block, false);
-
-            m = &m[input_block_end..];
-        }
-
-        let full_blocks_end = m.len() - (m.len() % BLOCK_SIZE);
-        self.blocks(&m[..full_blocks_end], false);
-
-        if full_blocks_end < m.len() {
-            let rest = &m[full_blocks_end..];
-            let mut block = [0u8; BLOCK_SIZE];
-            block[..rest.len()].copy_from_slice(rest);
-            self.buffer = u128::from_le_bytes(block);
-            self.buflen = rest.len();
-        }
+    /// Processes a whole number of full blocks.
+    fn full_blocks(&mut self, input: &[u8]) {
+        self.blocks(input, false);
     }
 
     fn blocks_scalar(&mut self, input: &[u8], hibit: u64) {
@@ -359,13 +333,6 @@ impl Poly1305 {
         ];
 
         self.h = sum_lanes(fe4_mul(t, powers));
-    }
-
-    #[cfg(test)]
-    pub fn finalize_to_array(&mut self) -> [u8; BLOCK_SIZE] {
-        let mut mac = [0u8; 16];
-        self.finalize(&mut mac);
-        mac
     }
 
     pub fn finalize(&mut self, output: &mut [u8]) {
@@ -598,42 +565,5 @@ mod tests {
     }
 
     #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    fn bench_poly1305(b: &mut test::Bencher, len: usize) {
-        use crate::rng::copy_randombytes;
-
-        let key = Key::generate();
-        let mut input = vec![0u8; len];
-        copy_randombytes(&mut input);
-        b.bytes = len as u64;
-
-        b.iter(|| {
-            let mut mac = Poly1305::new(test::black_box(&key));
-            mac.update(test::black_box(&input));
-            test::black_box(mac.finalize_to_array());
-        });
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_64b_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::BYTES_64);
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_1k_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::KIB_1);
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_16k_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::KIB_16);
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_1m_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::MIB_1);
-    }
+    crate::poly1305::backend_benches!();
 }

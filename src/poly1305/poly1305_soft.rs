@@ -70,6 +70,8 @@ impl Drop for StitchKey {
 }
 
 impl Poly1305 {
+    super::buffered_update!();
+
     pub fn new<K>(key: &K) -> Self
     where
         K: ByteArray<32>,
@@ -81,7 +83,6 @@ impl Poly1305 {
             load_u64_le(&key.as_array()[8..16]),
         );
 
-        // wiped after finalization
         state.r[0] = t0 & 0xffc0fffffff;
         state.r[1] = ((t0 >> 44) | (t1 << 20)) & 0xfffffc0ffff;
         state.r[2] = (t1 >> 24) & 0x00ffffffc0f;
@@ -129,14 +130,6 @@ impl Poly1305 {
         super::poly1305_aarch64::blocks_with_powers(&mut self.h, &self.r, chunk, &key.powers);
     }
 
-    /// The state as a single stitched lane (radix 2^64); the state must be
-    /// at a block boundary (nothing buffered).
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    pub(crate) fn stitch_lane(&self) -> [u64; 3] {
-        debug_assert_eq!(self.buflen, 0);
-        self.h
-    }
-
     /// Borrows the live accumulator for a single stitched lane so the
     /// caller neither copies nor wipes a second copy after each chunk.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -149,7 +142,8 @@ impl Poly1305 {
     /// second. The state must be at a block boundary (nothing buffered).
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn stitch_lanes(&self) -> [[u64; 3]; 2] {
-        [self.stitch_lane(), [0; 3]]
+        debug_assert_eq!(self.buflen, 0);
+        [self.h, [0; 3]]
     }
 
     /// Takes the lanes after one stitched chunk: the state becomes `a r^16 +
@@ -157,46 +151,6 @@ impl Poly1305 {
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn stitch_join(&mut self, lanes: &[[u64; 3]; 2], key: &StitchKey) {
         self.h = super::mul_add_64(&lanes[0], &key.r16, &lanes[1]);
-    }
-
-    pub fn update(&mut self, input: &[u8]) {
-        // At opt-level `z` and `s` the slice index and `copy_from_slice`
-        // helpers here are out of line, which adds no key-derived copy: they
-        // only see message bytes and the partial-block buffer.
-        let mut m = input;
-        if self.buflen > 0 {
-            let input_block_end = core::cmp::min(BLOCK_SIZE - self.buflen, input.len());
-            // copy start of incoming block into previous block
-            let mut block = self.buffer.to_le_bytes();
-            block[self.buflen..self.buflen + input_block_end]
-                .copy_from_slice(&m[..input_block_end]);
-            self.buflen += input_block_end;
-
-            if self.buflen < BLOCK_SIZE {
-                // don't have enough data yet, do nothing
-                self.buffer = u128::from_le_bytes(block);
-                return;
-            }
-
-            self.buffer = 0;
-            self.buflen = 0;
-            self.blocks(&block, false);
-
-            m = &m[input_block_end..];
-        }
-
-        // process all full blocks
-        let full_blocks_end = m.len() - (m.len() % BLOCK_SIZE);
-        self.full_blocks(&m[..full_blocks_end]);
-
-        if full_blocks_end < m.len() {
-            // copy leftover into buffer
-            let rest = &m[full_blocks_end..];
-            let mut block = [0u8; BLOCK_SIZE];
-            block[..rest.len()].copy_from_slice(rest);
-            self.buffer = u128::from_le_bytes(block);
-            self.buflen = rest.len();
-        }
     }
 
     /// Processes a whole number of full blocks, using the four-lane AArch64,
@@ -274,15 +228,6 @@ impl Poly1305 {
         self.h = [h as u64, (h >> 64) as u64, h2];
     }
 
-    #[cfg(test)]
-    pub fn finalize_to_array(&mut self) -> [u8; BLOCK_SIZE] {
-        let mut mac = [0u8; 16];
-
-        self.finalize(&mut mac);
-
-        mac
-    }
-
     pub fn finalize(&mut self, output: &mut [u8]) {
         // The tag words go straight into `output` as array stores: at
         // opt-level `z` and `s` `copy_from_slice` stays out of line and took
@@ -333,6 +278,7 @@ mod tests {
     use super::super::with_limbs44;
     use super::*;
     use crate::test_prelude::*;
+    use crate::utils::test_util::hex_array;
 
     #[cfg(all(feature = "nightly", not(tarpaulin)))]
     extern crate test;
@@ -345,122 +291,44 @@ mod tests {
         assert!(core::mem::needs_drop::<Poly1305>());
     }
 
+    /// RFC 8439 section 2.5.2 and appendix A.3 test vectors #1 to #4: key,
+    /// message and tag.
     #[test]
-    fn test_example_vector() {
-        // from https://tools.ietf.org/html/rfc7539#section-2.5.2
-        let key = Key::from(&[
-            0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33, 0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5,
-            0x06, 0xa8, 0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd, 0x4a, 0xbf, 0xf6, 0xaf,
-            0x41, 0x49, 0xf5, 0x1b,
-        ]);
-        let text = b"Cryptographic Forum Research Group";
-
-        let mut mac = Poly1305::new(&key);
-        mac.update(text);
-        let mac = mac.finalize_to_array();
-
-        assert_eq!(
-            mac,
-            [
-                0xa8, 0x06, 0x1d, 0xc1, 0x30, 0x51, 0x36, 0xc6, 0xc2, 0x2b, 0x8b, 0xaf, 0x0c, 0x01,
-                0x27, 0xa9,
-            ]
-        );
-    }
-
-    #[test]
-    fn test_vector_1() {
-        // from https://tools.ietf.org/html/rfc7539#appendix-A.3
-        let key = Key::default();
-        let text = [0u8; 64];
-
-        let mut mac = Poly1305::new(&key);
-        mac.update(&text);
-        let mac = mac.finalize_to_array();
-
-        assert_eq!(mac, [0u8; 16]);
-    }
-
-    #[test]
-    fn test_vector_2() {
-        // from https://tools.ietf.org/html/rfc7539#appendix-A.3
-        let key = Key::from(&[
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x36, 0xe5, 0xf6, 0xb5, 0xc5, 0xe0, 0x60, 0x70, 0xf0, 0xef, 0xca, 0x96,
-            0x22, 0x7a, 0x86, 0x3e,
-        ]);
-        let text = b"Any submission to the IETF intended by the Contributor for publication as all or part of an IETF Internet-Draft or RFC and any statement made within the context of an IETF activity is considered an \"IETF Contribution\". Such statements include oral statements in IETF sessions, as well as written and electronic communications made at any time or place, which are addressed to";
-
-        let mut mac = Poly1305::new(&key);
-        mac.update(text);
-        let mac = mac.finalize_to_array();
-
-        assert_eq!(
-            mac,
-            [
-                0x36, 0xe5, 0xf6, 0xb5, 0xc5, 0xe0, 0x60, 0x70, 0xf0, 0xef, 0xca, 0x96, 0x22, 0x7a,
-                0x86, 0x3e,
-            ]
-        );
-    }
-
-    #[test]
-    fn test_vector_3() {
-        // from https://tools.ietf.org/html/rfc7539#appendix-A.3
-        let key = Key::from(&[
-            0x36, 0xe5, 0xf6, 0xb5, 0xc5, 0xe0, 0x60, 0x70, 0xf0, 0xef, 0xca, 0x96, 0x22, 0x7a,
-            0x86, 0x3e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00,
-        ]);
-        let text = b"Any submission to the IETF intended by the Contributor for publication as all or part of an IETF Internet-Draft or RFC and any statement made within the context of an IETF activity is considered an \"IETF Contribution\". Such statements include oral statements in IETF sessions, as well as written and electronic communications made at any time or place, which are addressed to";
-
-        let mut mac = Poly1305::new(&key);
-        mac.update(text);
-        let mac = mac.finalize_to_array();
-
-        assert_eq!(
-            mac,
-            [
-                0xf3, 0x47, 0x7e, 0x7c, 0xd9, 0x54, 0x17, 0xaf, 0x89, 0xa6, 0xb8, 0x79, 0x4c, 0x31,
-                0x0c, 0xf0,
-            ]
-        );
-    }
-
-    #[test]
-    fn test_vector_4() {
-        // from https://tools.ietf.org/html/rfc7539#appendix-A.3
-        let key = Key::from(&[
-            0x1c, 0x92, 0x40, 0xa5, 0xeb, 0x55, 0xd3, 0x8a, 0xf3, 0x33, 0x88, 0x86, 0x04, 0xf6,
-            0xb5, 0xf0, 0x47, 0x39, 0x17, 0xc1, 0x40, 0x2b, 0x80, 0x09, 0x9d, 0xca, 0x5c, 0xbc,
-            0x20, 0x70, 0x75, 0xc0,
-        ]);
-        let text = [
-            0x27u8, 0x54u8, 0x77u8, 0x61u8, 0x73u8, 0x20u8, 0x62u8, 0x72u8, 0x69u8, 0x6cu8, 0x6cu8,
-            0x69u8, 0x67u8, 0x2cu8, 0x20u8, 0x61u8, 0x6eu8, 0x64u8, 0x20u8, 0x74u8, 0x68u8, 0x65u8,
-            0x20u8, 0x73u8, 0x6cu8, 0x69u8, 0x74u8, 0x68u8, 0x79u8, 0x20u8, 0x74u8, 0x6fu8, 0x76u8,
-            0x65u8, 0x73u8, 0x0au8, 0x44u8, 0x69u8, 0x64u8, 0x20u8, 0x67u8, 0x79u8, 0x72u8, 0x65u8,
-            0x20u8, 0x61u8, 0x6eu8, 0x64u8, 0x20u8, 0x67u8, 0x69u8, 0x6du8, 0x62u8, 0x6cu8, 0x65u8,
-            0x20u8, 0x69u8, 0x6eu8, 0x20u8, 0x74u8, 0x68u8, 0x65u8, 0x20u8, 0x77u8, 0x61u8, 0x62u8,
-            0x65u8, 0x3au8, 0x0au8, 0x41u8, 0x6cu8, 0x6cu8, 0x20u8, 0x6du8, 0x69u8, 0x6du8, 0x73u8,
-            0x79u8, 0x20u8, 0x77u8, 0x65u8, 0x72u8, 0x65u8, 0x20u8, 0x74u8, 0x68u8, 0x65u8, 0x20u8,
-            0x62u8, 0x6fu8, 0x72u8, 0x6fu8, 0x67u8, 0x6fu8, 0x76u8, 0x65u8, 0x73u8, 0x2cu8, 0x0au8,
-            0x41u8, 0x6eu8, 0x64u8, 0x20u8, 0x74u8, 0x68u8, 0x65u8, 0x20u8, 0x6du8, 0x6fu8, 0x6du8,
-            0x65u8, 0x20u8, 0x72u8, 0x61u8, 0x74u8, 0x68u8, 0x73u8, 0x20u8, 0x6fu8, 0x75u8, 0x74u8,
-            0x67u8, 0x72u8, 0x61u8, 0x62u8, 0x65u8, 0x2eu8,
+    fn rfc8439_vectors() {
+        const IETF: &[u8] = b"Any submission to the IETF intended by the Contributor for publication as all or part of an IETF Internet-Draft or RFC and any statement made within the context of an IETF activity is considered an \"IETF Contribution\". Such statements include oral statements in IETF sessions, as well as written and electronic communications made at any time or place, which are addressed to";
+        const JABBERWOCKY: &[u8] = b"'Twas brillig, and the slithy toves\nDid gyre and gimble in the wabe:\nAll mimsy were the borogoves,\nAnd the mome raths outgrabe.";
+        let vectors: [(&str, &[u8], &str); 5] = [
+            (
+                "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b",
+                b"Cryptographic Forum Research Group",
+                "a8061dc1305136c6c22b8baf0c0127a9",
+            ),
+            (
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                &[0; 64],
+                "00000000000000000000000000000000",
+            ),
+            (
+                "0000000000000000000000000000000036e5f6b5c5e06070f0efca96227a863e",
+                IETF,
+                "36e5f6b5c5e06070f0efca96227a863e",
+            ),
+            (
+                "36e5f6b5c5e06070f0efca96227a863e00000000000000000000000000000000",
+                IETF,
+                "f3477e7cd95417af89a6b8794c310cf0",
+            ),
+            (
+                "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0",
+                JABBERWOCKY,
+                "4541669a7eaaee61e708dc7cbcc5eb62",
+            ),
         ];
-
-        let mut mac = Poly1305::new(&key);
-        mac.update(&text);
-        let mac = mac.finalize_to_array();
-
-        assert_eq!(
-            mac,
-            [
-                0x45, 0x41, 0x66, 0x9a, 0x7e, 0xaa, 0xee, 0x61, 0xe7, 0x08, 0xdc, 0x7c, 0xbc, 0xc5,
-                0xeb, 0x62,
-            ]
-        );
+        for (key, message, tag) in vectors {
+            let mut mac = Poly1305::new(&Key::from(&hex_array(key)));
+            mac.update(message);
+            assert_eq!(mac.finalize_to_array(), hex_array(tag), "key {key}");
+        }
     }
 
     /// `finalize` gives `((h mod p) + pad) mod 2^128` for states at the
@@ -733,7 +601,7 @@ mod tests {
 
     /// The production driver must match the scalar block loop at every
     /// length around the bulk-path thresholds (384 bytes on AArch64; 256,
-    /// 512, 1024 and 2048 on x86-64; 128 with `simd128`) and their 64-, 128-
+    /// 768, 1024 and 2048 on x86-64; 128 with `simd128`) and their 64-, 128-
     /// and 256-byte chunk residues (including a 128-byte chunk left over from
     /// the two-chain run), one-shot and split so a partial block is pending
     /// before and after the bulk run.
@@ -785,9 +653,9 @@ mod tests {
         proptest! {
             #![proptest_config(crate::utils::test_util::proptest_config(128))]
 
-            /// The production driver (buffering, and the NEON bulk path for
-            /// long full-block runs on AArch64) must match the scalar block
-            /// loop for any key, message and chunking.
+            /// The production driver (buffering, and this target's bulk path
+            /// for long full-block runs) must match the scalar block loop for
+            /// any key, message and chunking.
             #[test]
             fn proptest_update_matches_scalar_blocks(
                 key in any::<[u8; 32]>(),
@@ -816,44 +684,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    fn bench_poly1305(b: &mut test::Bencher, len: usize) {
-        use crate::rng::copy_randombytes;
-
-        let key = Key::generate();
-        let mut input = vec![0u8; len];
-        copy_randombytes(&mut input);
-        b.bytes = len as u64;
-
-        b.iter(|| {
-            let mut mac = Poly1305::new(test::black_box(&key));
-            mac.update(test::black_box(&input));
-            test::black_box(mac.finalize_to_array());
-        });
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_64b_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::BYTES_64);
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_1k_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::KIB_1);
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_16k_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::KIB_16);
-    }
-
-    #[cfg(all(feature = "nightly", not(tarpaulin)))]
-    #[bench]
-    fn poly1305_1m_bench(b: &mut test::Bencher) {
-        bench_poly1305(b, crate::poly1305::bench_inputs::MIB_1);
-    }
+    crate::poly1305::backend_benches!();
 
     #[cfg(dryoc_native_tests)]
     mod native_tests {
@@ -898,7 +729,7 @@ mod tests {
 
             let mut keys = vec![Key::generate(), Key::generate()];
             // All-ones key (maximal clamped r and pad) and all-ones message
-            // stress every carry in the 5x26 representation.
+            // stress every carry.
             keys.push(Key::from(&[0xffu8; 32]));
 
             for key in &keys {

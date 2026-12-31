@@ -1,8 +1,58 @@
+/// The backends' `update`, over the `buffer` and `buflen` fields and a
+/// `full_blocks` method, and the tests' `finalize_to_array`.
+macro_rules! buffered_update {
+    () => {
+        pub fn update(&mut self, input: &[u8]) {
+            // At opt-level `z` and `s` the slice index and `copy_from_slice`
+            // helpers here are out of line, which adds no key-derived copy:
+            // they only see message bytes and the partial-block buffer.
+            let mut m = input;
+            if self.buflen > 0 {
+                let input_block_end = core::cmp::min(BLOCK_SIZE - self.buflen, input.len());
+                let mut block = self.buffer.to_le_bytes();
+                block[self.buflen..self.buflen + input_block_end]
+                    .copy_from_slice(&m[..input_block_end]);
+                self.buflen += input_block_end;
+
+                if self.buflen < BLOCK_SIZE {
+                    self.buffer = u128::from_le_bytes(block);
+                    return;
+                }
+
+                self.buffer = 0;
+                self.buflen = 0;
+                self.blocks(&block, false);
+
+                m = &m[input_block_end..];
+            }
+
+            let full_blocks_end = m.len() - (m.len() % BLOCK_SIZE);
+            self.full_blocks(&m[..full_blocks_end]);
+
+            if full_blocks_end < m.len() {
+                let rest = &m[full_blocks_end..];
+                let mut block = [0u8; BLOCK_SIZE];
+                block[..rest.len()].copy_from_slice(rest);
+                self.buffer = u128::from_le_bytes(block);
+                self.buflen = rest.len();
+            }
+        }
+
+        #[cfg(test)]
+        pub fn finalize_to_array(&mut self) -> [u8; BLOCK_SIZE] {
+            let mut mac = [0u8; BLOCK_SIZE];
+            self.finalize(&mut mac);
+            mac
+        }
+    };
+}
+use buffered_update;
+
 // On AArch64, x86-64 and WebAssembly with `simd128` the portable-SIMD
-// backend is slower than the u128 3-limb implementation with its NEON, AVX2
-// or `simd128` bulk path, so the soft backend is used there even with
-// `simd_backend`; the portable backend is still compiled for tests there so
-// every backend is checked against the others.
+// backend is slower than the u128 3-limb implementation with its AArch64
+// `asm!`, AVX2, AVX-512 or `simd128` bulk path, so the soft backend is used
+// there even with `simd_backend`; the portable backend is still compiled for
+// tests there so every backend is checked against the others.
 #[cfg(all(
     feature = "simd_backend",
     feature = "nightly",
@@ -60,23 +110,14 @@ const M42: u64 = (1 << 42) - 1;
 // stack slots nothing wipes. Inlined, they cost nothing at opt-level 3, where
 // LLVM inlines them anyway.
 
-/// Multiplies two 3x44-bit limb values modulo `2^130 - 5`, returning a
-/// partially reduced result (limbs `< 2^44`, `< 2^44 + small`, `< 2^42 +
-/// small`).
+/// Carries the column sums of a 3x44-bit product into partially reduced limbs
+/// (`< 2^44`, `< 2^44 + small`, `< 2^42 + small`).
 #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little", not(miri)),
     target_arch = "x86_64"
 ))]
 #[inline(always)]
-fn mul_mod_p(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
-    let mul = |x: u64, y: u64| u128::from(x) * u128::from(y);
-    let s1 = b[1] * (5 << 2);
-    let s2 = b[2] * (5 << 2);
-
-    let d0 = mul(a[0], b[0]) + mul(a[1], s2) + mul(a[2], s1);
-    let mut d1 = mul(a[0], b[1]) + mul(a[1], b[0]) + mul(a[2], s2);
-    let mut d2 = mul(a[0], b[2]) + mul(a[1], b[1]) + mul(a[2], b[0]);
-
+fn reduce44(d0: u128, mut d1: u128, mut d2: u128) -> [u64; 3] {
     let mut c = (d0 >> 44) as u64;
     let mut h0 = (d0 as u64) & M44;
     d1 += u128::from(c);
@@ -93,6 +134,26 @@ fn mul_mod_p(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
     [h0, h1, h2]
 }
 
+/// Multiplies two 3x44-bit limb values modulo `2^130 - 5`, returning a
+/// partially reduced result (limbs `< 2^44`, `< 2^44 + small`, `< 2^42 +
+/// small`).
+#[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little", not(miri)),
+    target_arch = "x86_64"
+))]
+#[inline(always)]
+fn mul_mod_p(a: &[u64; 3], b: &[u64; 3]) -> [u64; 3] {
+    let mul = |x: u64, y: u64| u128::from(x) * u128::from(y);
+    let s1 = b[1] * (5 << 2);
+    let s2 = b[2] * (5 << 2);
+
+    let d0 = mul(a[0], b[0]) + mul(a[1], s2) + mul(a[2], s1);
+    let d1 = mul(a[0], b[1]) + mul(a[1], b[0]) + mul(a[2], s2);
+    let d2 = mul(a[0], b[2]) + mul(a[1], b[1]) + mul(a[2], b[0]);
+
+    reduce44(d0, d1, d2)
+}
+
 /// [`mul_mod_p`] of `a` by itself with six products instead of nine (the
 /// cross products doubled), for the power chains of the AArch64 lanes.
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
@@ -103,23 +164,10 @@ fn sq_mod_p(a: &[u64; 3]) -> [u64; 3] {
     let (a0x2, a1x2) = (a[0] << 1, a[1] << 1);
 
     let d0 = mul(a[0], a[0]) + mul(a1x2, s2);
-    let mut d1 = mul(a0x2, a[1]) + mul(a[2], s2);
-    let mut d2 = mul(a0x2, a[2]) + mul(a[1], a[1]);
+    let d1 = mul(a0x2, a[1]) + mul(a[2], s2);
+    let d2 = mul(a0x2, a[2]) + mul(a[1], a[1]);
 
-    let mut c = (d0 >> 44) as u64;
-    let mut h0 = (d0 as u64) & M44;
-    d1 += u128::from(c);
-    c = (d1 >> 44) as u64;
-    let mut h1 = (d1 as u64) & M44;
-    d2 += u128::from(c);
-    c = (d2 >> 42) as u64;
-    let h2 = (d2 as u64) & M42;
-    h0 += c * 5;
-    c = h0 >> 44;
-    h0 &= M44;
-    h1 += c;
-
-    [h0, h1, h2]
+    reduce44(d0, d1, d2)
 }
 
 /// Fully reduces a partially reduced 3x44-bit value to its canonical
@@ -578,6 +626,48 @@ mod bench_inputs {
     pub(super) const MIB_1: usize = 1024 * 1024;
 }
 
+/// The benchmarks of the `Poly1305` in scope, one set per backend.
+#[cfg(all(test, feature = "nightly", not(tarpaulin)))]
+macro_rules! backend_benches {
+    () => {
+        fn bench_poly1305(b: &mut test::Bencher, len: usize) {
+            use crate::rng::copy_randombytes;
+
+            let key = Key::generate();
+            let mut input = vec![0u8; len];
+            copy_randombytes(&mut input);
+            b.bytes = len as u64;
+
+            b.iter(|| {
+                let mut mac = Poly1305::new(test::black_box(&key));
+                mac.update(test::black_box(&input));
+                test::black_box(mac.finalize_to_array());
+            });
+        }
+
+        #[bench]
+        fn poly1305_64b_bench(b: &mut test::Bencher) {
+            bench_poly1305(b, crate::poly1305::bench_inputs::BYTES_64);
+        }
+
+        #[bench]
+        fn poly1305_1k_bench(b: &mut test::Bencher) {
+            bench_poly1305(b, crate::poly1305::bench_inputs::KIB_1);
+        }
+
+        #[bench]
+        fn poly1305_16k_bench(b: &mut test::Bencher) {
+            bench_poly1305(b, crate::poly1305::bench_inputs::KIB_16);
+        }
+
+        #[bench]
+        fn poly1305_1m_bench(b: &mut test::Bencher) {
+            bench_poly1305(b, crate::poly1305::bench_inputs::MIB_1);
+        }
+    };
+}
+#[cfg(all(test, feature = "nightly", not(tarpaulin)))]
+use backend_benches;
 #[cfg(all(
     feature = "simd_backend",
     feature = "nightly",
@@ -822,7 +912,15 @@ mod tests {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
         const CHUNKS: &[usize] = &[crate::poly1305::poly1305_aarch64::CHUNK];
         #[cfg(target_arch = "x86_64")]
-        const THRESHOLDS: &[usize] = &[256, 512, 1024, 2048];
+        const THRESHOLDS: &[usize] = {
+            use crate::poly1305::poly1305_x86_64::*;
+            &[
+                IFMA_MIN_BYTES,
+                AVX2_MIN_BYTES,
+                IFMA2_MIN_BYTES,
+                AVX512_MIN_BYTES,
+            ]
+        };
         #[cfg(target_arch = "x86_64")]
         const CHUNKS: &[usize] = &[128, 256];
         #[cfg(not(any(

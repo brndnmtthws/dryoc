@@ -8,9 +8,9 @@
 //! `r1` are clear, so a block is ten `mul`/`umulh` and about twenty additions
 //! (a 3x44-bit block takes eighteen multiplies). One lane is bound by its
 //! Horner step's latency (about fifteen cycles on Neoverse V3); four overlap
-//! to the multipliers' throughput, about 7.5 cycles per block, which the
-//! NEON kernel's 5x26-bit lanes only match with a key-power setup that
-//! costs more than the join here.
+//! to the multipliers' throughput, about 7.5 cycles per block, which NEON
+//! lanes of 5x26-bit limbs only match with a key-power setup that costs more
+//! than the join here.
 //!
 //! The lanes, the radix-2^64 key and the join power are locals: they live
 //! only in registers and compiler spill slots, which Rust cannot reliably
