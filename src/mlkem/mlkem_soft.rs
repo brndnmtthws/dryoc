@@ -183,6 +183,7 @@ pub(super) fn basemul_acc<const K: usize>(r: &mut Poly, a: &[Poly; K], b: &[Poly
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::test_util::XorShift64;
 
     #[test]
     fn test_constants() {
@@ -239,16 +240,11 @@ mod tests {
     #[test]
     fn test_ntt_multiply_matches_schoolbook() {
         let q = i64::from(Q);
-        let mut seed = 0x2545_f491_4f6c_dd1du64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
+        let mut rng = XorShift64::new(0x2545_f491_4f6c_dd1d);
+        let mut random = || (rng.next_u64() % 6657) as i16 - 3328;
         for round in 0..8 {
-            let mut a: Poly = core::array::from_fn(|_| (next() % 6657) as i16 - 3328);
-            let mut b: Poly = core::array::from_fn(|_| (next() % 6657) as i16 - 3328);
+            let mut a: Poly = core::array::from_fn(|_| random());
+            let mut b: Poly = core::array::from_fn(|_| random());
             if round == 0 {
                 a = [3328; N];
                 b = [-3328; N];
