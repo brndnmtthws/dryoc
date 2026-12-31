@@ -5,7 +5,8 @@ the same buffers. Two machines: an Intel Xeon 6975P-C (Granite Rapids,
 AVX-512/IFMA) and an Arm Neoverse V3 (NEON, SVE2, SHA-2/SHA-3 extensions), both
 against libsodium 1.0.22. The [environment table](#environment) covers the
 original comparisons; the [Intel tuning results](#x25519-and-secretstream-on-intel)
-use a newer build. The timings are not portable performance guarantees.
+use a newer build, and the [SHA-3 results](#sha-3-on-apple-silicon) are from
+an Apple M3 Max. The timings are not portable performance guarantees.
 
 The [SLH-DSA-SHAKE-128s benchmark](benchmarks/slh-dsa/README.md) compares
 key generation, hedged signing, and verification against OpenSSL in a
@@ -313,6 +314,34 @@ throughput of libsodium’s `ref` implementation with native flags.
 The portable-SIMD backend took `792,792.70 ns/iter` with native flags and
 `1,402,285.20 ns/iter` without. That is 1.89× and 3.37× the time of the
 respective default builds; the default is faster on this CPU.
+
+## SHA-3 on Apple silicon
+
+SHA-3, SHAKE and TurboSHAKE permute one Keccak state at a time. On an Apple
+M3 Max the SHA3-extension kernel does that faster than the scalar permutation
+even with its second half idle, so Apple targets use it. Neoverse V3 is the
+other way around and keeps the scalar permutation. ML-KEM and ML-DSA gain where
+they hash or sample a single state; their batched sampling is unchanged.
+
+Medians of three alternating runs per revision, `RUSTFLAGS` unset, without CPU
+affinity. Before is `769cbf2`; after is `5272548` (`src/` tree `b63cb086a958`). macOS
+27.3.1, `rustc 1.102.0-nightly (5989b83b1)`, bundled libsodium 1.0.23
+(`libsodium-sys-stable` 1.25.0), which uses its own SHA3-extension Keccak here.
+All spreads were below 1.5%.
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SHA3-256, 64 B | 230.39 ns | 141.40 ns | 1.63× | 144.19 ns | 1.02× |
+| SHA3-256, 16 KiB | 26,452.76 ns | 16,625.62 ns | 1.59× | 16,800.64 ns | 1.01× |
+| ML-KEM-768 key generation | 6,627.46 ns | 5,787.98 ns | 1.15× | 9,948.02 ns | 1.72× |
+| ML-KEM-768 encapsulation | 6,005.96 ns | 5,800.60 ns | 1.04× | 11,568.44 ns | 1.99× |
+| ML-KEM-768 decapsulation | 6,498.67 ns | 6,372.40 ns | 1.02× | 12,986.46 ns | 2.04× |
+| ML-DSA-65 signing, 16 cases | 1,077.43 µs | 999.68 µs | 1.08× | – | – |
+| ML-DSA-87 signing, 16 cases | 1,576.92 µs | 1,416.28 µs | 1.11× | – | – |
+
+```sh
+cargo +nightly bench --lib --features nightly -- sha3::benches crypto_kem_mlkem768 mldsa::bench
+```
 
 ## Key Encapsulation: ML-KEM-768 and X-Wing
 

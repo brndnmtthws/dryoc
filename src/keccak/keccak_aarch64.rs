@@ -1,9 +1,10 @@
 //! AArch64 Keccak-p[1600] on the SHA3 extension (`EOR3`, `RAX1`, `XAR`,
-//! `BCAX`), two states per call; a single state goes to the scalar
-//! permutation in `keccak_soft.rs`, which is faster than this kernel with a
-//! wasted second half. With 24 rounds, [`Kernel::permute_selected`] runs
-//! three states per call through `keccak3_aarch64.rs` (this kernel's round
-//! beside a scalar state on the integer registers).
+//! `BCAX`), two states per call. A single state goes through
+//! [`permute1`](super::permute1), which picks this kernel with its second
+//! half idle on Apple CPUs and the scalar permutation in `keccak_soft.rs`
+//! elsewhere. With 24 rounds, [`Kernel::permute_selected`] runs three states
+//! per call through `keccak3_aarch64.rs` (this kernel's round beside a scalar
+//! state on the integer registers).
 //!
 //! Vector `i` holds lane `i` (`x + 5 * y`) of both states, one state per
 //! 64-bit half. The round is the `keccak` crate's AArch64 backend's (after
@@ -49,6 +50,17 @@ impl Kernel {
     #[cfg(test)]
     pub(super) fn all() -> alloc::vec::Vec<Kernel> {
         detect().into_iter().collect()
+    }
+
+    /// Keccak-p[1600, `ROUNDS`] on one state, in place, then XORs the whole
+    /// little-endian words of `block` into the first lanes, like
+    /// `keccak_soft::permute_xor`.
+    #[cfg(any(target_vendor = "apple", test))]
+    #[inline]
+    pub(super) fn permute1_xor<const ROUNDS: usize>(self, state: &mut [u64; 25], block: &[u8]) {
+        match self {
+            Kernel::Sha3(sha3) => permute1_xor_sha3::<ROUNDS>(sha3, state, block),
+        }
     }
 
     /// Keccak-p[1600, `ROUNDS`] on two states, in place.
@@ -101,7 +113,7 @@ impl Kernel {
                 self.permute2::<ROUNDS>(a, b);
             }
             if let &[lane] = rest {
-                super::keccak_soft::permute::<ROUNDS>(&mut states[lane]);
+                super::permute1::<ROUNDS>(&mut states[lane]);
             }
             return;
         }
@@ -120,8 +132,8 @@ impl Kernel {
         let (mut left, mut next) = (count + take, 0);
         for call in 0..calls {
             // Three states a call and the rest in the last one: a single
-            // state alone (scalar) costs less than splitting the last four
-            // into two pairs.
+            // state alone costs no more than splitting the last four into
+            // two pairs.
             let size = left.min(3);
             left -= size;
             let with_companion = call < take;
@@ -163,8 +175,8 @@ impl Kernel {
                 self.permute2::<ROUNDS_FULL>(a, b);
             }
             (&[x], Some(b)) => self.permute2::<ROUNDS_FULL>(&mut states[x], b),
-            (&[x], None) => super::keccak_soft::permute::<ROUNDS_FULL>(&mut states[x]),
-            (&[], Some(a)) => super::keccak_soft::permute::<ROUNDS_FULL>(a),
+            (&[x], None) => super::permute1::<ROUNDS_FULL>(&mut states[x]),
+            (&[], Some(a)) => super::permute1::<ROUNDS_FULL>(a),
             // A call reserved for the companion alone, which had no
             // permutation left.
             (&[], None) => {}
@@ -336,6 +348,38 @@ fn permute2_sha3<const ROUNDS: usize>(_: Sha3, a: &mut [u64; 25], b: &mut [u64; 
     // SAFETY: a `Sha3` token exists only after detection of `sha3`, which
     // implies the `neon` the kernel is also compiled for.
     unsafe { permute2_sha3_unchecked::<ROUNDS>(a, b) }
+}
+
+/// Keccak-p[1600, `ROUNDS`] on one state in the low halves, the high halves
+/// computing a public all-zero state, then XORs the whole little-endian
+/// words of `block` into the first lanes.
+#[cfg(any(target_vendor = "apple", test))]
+#[target_feature(enable = "neon,sha3")]
+fn permute1_xor_sha3_unchecked<const ROUNDS: usize>(state: &mut [u64; 25], block: &[u8]) {
+    const { assert!(ROUNDS <= 24 && ROUNDS.is_multiple_of(2)) };
+    macro_rules! load {
+        ($i:literal) => {
+            vcombine_u64(vcreate_u64(state[$i]), vcreate_u64(0))
+        };
+    }
+    macro_rules! store {
+        ($i:literal, $v:ident) => {
+            state[$i] = vgetq_lane_u64::<0>($v);
+        };
+    }
+    permute!(ROUNDS, load, store);
+    for (lane, word) in state.iter_mut().zip(block.as_chunks::<8>().0) {
+        *lane ^= u64::from_le_bytes(*word);
+    }
+}
+
+/// [`permute1_xor_sha3_unchecked`], safe to call with a [`Sha3`] token.
+#[cfg(any(target_vendor = "apple", test))]
+#[inline(always)]
+fn permute1_xor_sha3<const ROUNDS: usize>(_: Sha3, state: &mut [u64; 25], block: &[u8]) {
+    // SAFETY: a `Sha3` token exists only after detection of `sha3`, which
+    // implies the `neon` the kernel is also compiled for.
+    unsafe { permute1_xor_sha3_unchecked::<ROUNDS>(state, block) }
 }
 
 /// Fixed-size SHAKE256 for the final two WOTS chains. Only the eight input
