@@ -200,9 +200,9 @@ pub(crate) fn crypto_sign_ed25519(
         crate::ErrorContext::SignedMessage
     );
 
-    let (sig, sm) = signed_message.split_at_mut(CRYPTO_SIGN_ED25519_BYTES);
-    let sig: &mut [u8; CRYPTO_SIGN_ED25519_BYTES] =
-        <&mut [u8; CRYPTO_SIGN_ED25519_BYTES]>::try_from(sig).unwrap();
+    let (sig, sm) = signed_message
+        .split_first_chunk_mut::<CRYPTO_SIGN_ED25519_BYTES>()
+        .expect("validated signed message length");
     sm.copy_from_slice(message);
     crypto_sign_ed25519_detached(sig, message, secret_key);
     Ok(())
@@ -228,11 +228,8 @@ pub(crate) fn crypto_sign_ed25519_detached_seed(
 
 /// Splits `(seed, public_key)`.
 fn split_secret_key(secret_key: &SecretKey) -> (&[u8; CRYPTO_SIGN_ED25519_SEEDBYTES], &PublicKey) {
-    let (seed, public_key) = secret_key.split_at(CRYPTO_SIGN_ED25519_SEEDBYTES);
-    (
-        seed.try_into().expect("32-byte seed"),
-        public_key.try_into().expect("32-byte public key"),
-    )
+    let halves = secret_key.as_chunks().0;
+    (&halves[0], &halves[1])
 }
 
 /// `None` derives the public key.
@@ -353,9 +350,9 @@ pub(crate) fn crypto_sign_ed25519_open(
         crate::ErrorContext::Message
     );
 
-    let (sig, sm) = signed_message.split_at(CRYPTO_SIGN_ED25519_BYTES);
-    let sig: &[u8; CRYPTO_SIGN_ED25519_BYTES] =
-        <&[u8; CRYPTO_SIGN_ED25519_BYTES]>::try_from(sig).unwrap();
+    let (sig, sm) = signed_message
+        .split_first_chunk::<CRYPTO_SIGN_ED25519_BYTES>()
+        .expect("validated signed message length");
     crypto_sign_ed25519_verify_detached(sig, sm, public_key)?;
     message.copy_from_slice(sm);
     Ok(())
@@ -418,9 +415,7 @@ pub(crate) fn crypto_sign_ed25519ph_final_verify(
 #[cfg(test)]
 mod regression_tests {
     use super::*;
-    use crate::classic::crypto_core::{
-        decompress_canonical_ed25519_point, ed25519_is_torsion_free,
-    };
+    use crate::classic::crypto_core::decompress_canonical_ed25519_point;
     use crate::edwards25519::test_vectors::{
         GROUP_ORDER, IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point,
     };
@@ -479,7 +474,7 @@ mod regression_tests {
         let mixed_order = mixed_order_point().compress().to_bytes();
         let mixed_point = decompress_canonical_ed25519_point(&mixed_order).unwrap();
         assert!(!mixed_point.is_small_order());
-        assert!(!ed25519_is_torsion_free(&mixed_point));
+        assert!(!mixed_point.is_torsion_free());
 
         for invalid_key in [IDENTITY, NONCANONICAL_IDENTITY, mixed_order] {
             let mut output = [0xa5; CRYPTO_SCALARMULT_CURVE25519_BYTES];

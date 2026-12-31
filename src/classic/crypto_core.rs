@@ -13,7 +13,6 @@ use crate::salsa20::{detect_hsalsa20, hsalsa20_avx512vl};
 use crate::scalarmult_curve25519::{
     crypto_scalarmult_curve25519, crypto_scalarmult_curve25519_base,
 };
-use crate::types::*;
 use crate::utils::{SIGMA, load_u32_le};
 
 /// Stack-allocated HChaCha20 input.
@@ -57,6 +56,12 @@ pub fn crypto_scalarmult(
 ) -> Result<(), Error> {
     crypto_scalarmult_curve25519(q, n, p);
 
+    reject_zero_secret(q)
+}
+
+/// Rejects the all-zero shared secret of a low-order public key.
+#[inline(always)]
+fn reject_zero_secret(q: &[u8; CRYPTO_SCALARMULT_BYTES]) -> Result<(), Error> {
     if ct_eq_bytes(q, &[0u8; CRYPTO_SCALARMULT_BYTES]) {
         Err(Error::invalid_key(crate::ErrorContext::Curve25519PublicKey))
     } else {
@@ -79,11 +84,7 @@ pub(crate) fn crypto_scalarmult_and_base(
 ) -> Result<(), Error> {
     crate::scalarmult_curve25519::crypto_scalarmult_curve25519_and_base(q, public, n, p);
 
-    if ct_eq_bytes(q, &[0u8; CRYPTO_SCALARMULT_BYTES]) {
-        Err(Error::invalid_key(crate::ErrorContext::Curve25519PublicKey))
-    } else {
-        Ok(())
-    }
+    reject_zero_secret(q)
 }
 
 /// Implements the HChaCha20 function.
@@ -95,8 +96,7 @@ pub fn crypto_core_hchacha20(
     key: &HChaCha20Key,
     constants: Option<(u32, u32, u32, u32)>,
 ) {
-    let constants = constants.map_or(SIGMA, |(c0, c1, c2, c3)| [c0, c1, c2, c3]);
-    ChaCha20::hchacha20(constants, key, input, output.as_mut_array());
+    ChaCha20::hchacha20(constants.map_or(SIGMA, Into::into), key, input, output);
 }
 
 /// Checks whether `p` is a valid prime-order Ed25519 point.
@@ -130,13 +130,7 @@ pub fn crypto_core_ed25519_is_valid_point(p: &Ed25519Point) -> bool {
 /// prime-order subgroup: not small order and torsion free.
 pub(crate) fn decompress_prime_order_ed25519_point(p: &Ed25519Point) -> Option<Point> {
     decompress_canonical_ed25519_point(p)
-        .filter(|point| !point.is_small_order() && ed25519_is_torsion_free(point))
-}
-
-/// Whether `point` lies in the prime-order subgroup, i.e. `[L]P` is the
-/// identity for the basepoint order `L`. See [`Point::is_torsion_free`].
-pub(crate) fn ed25519_is_torsion_free(point: &Point) -> bool {
-    point.is_torsion_free()
+        .filter(|point| !point.is_small_order() && point.is_torsion_free())
 }
 
 /// Decompresses an Ed25519 point only if its encoding is canonical.
@@ -201,8 +195,13 @@ pub fn crypto_core_hsalsa20(
 ) {
     #[cfg(target_arch = "x86_64")]
     if let Some(token) = detect_hsalsa20() {
-        let constants = constants.map_or(SIGMA, |(a, b, c, d)| [a, b, c, d]);
-        return hsalsa20_avx512vl(token, constants, key, input, output);
+        return hsalsa20_avx512vl(
+            token,
+            constants.map_or(SIGMA, Into::into),
+            key,
+            input,
+            output,
+        );
     }
     let [x0, x5, x10, x15, x6, x7, x8, x9] = hsalsa20_words(input, key, constants);
     // Array chunk stores: at opt-level `z` and `s` `copy_from_slice` is out
@@ -355,8 +354,8 @@ mod tests {
         }
     }
 
-    /// The variable-time subgroup check must agree with dalek's constant-time
-    /// one on prime-order, small-order and mixed-order points.
+    /// The subgroup check must agree with dalek's on prime-order, small-order
+    /// and mixed-order points.
     #[test]
     fn test_torsion_check_matches_dalek() {
         let mut points = vec![curve25519_dalek::constants::ED25519_BASEPOINT_POINT];
@@ -375,7 +374,7 @@ mod tests {
         }
         for point in points {
             let ours = Point::decompress(&point.compress().to_bytes()).unwrap();
-            assert_eq!(ed25519_is_torsion_free(&ours), point.is_torsion_free());
+            assert_eq!(ours.is_torsion_free(), point.is_torsion_free());
         }
     }
 
@@ -442,7 +441,7 @@ mod tests {
             let decoded = decompress_canonical_ed25519_point(&point)
                 .expect("regression vector must be a canonical curve point");
             assert!(!decoded.is_small_order());
-            assert!(!ed25519_is_torsion_free(&decoded));
+            assert!(!decoded.is_torsion_free());
             assert!(!crypto_core_ed25519_is_valid_point(&point));
         }
     }

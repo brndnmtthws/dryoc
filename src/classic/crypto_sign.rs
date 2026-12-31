@@ -135,7 +135,7 @@ pub fn crypto_sign_open(
 }
 
 /// Signs `message`, placing the signature into `signature` upon success.
-/// Detached variant of [`crypto_sign_open`].
+/// Detached variant of [`crypto_sign`].
 ///
 /// The public half of `secret_key` must match its seed. This is not validated;
 /// use [`crate::sign::SigningKeyPair`] when importing untrusted key material.
