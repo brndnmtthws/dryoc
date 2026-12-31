@@ -16,15 +16,17 @@
 
 use core::arch::asm;
 use core::arch::x86_64::{
-    _mm256_add_epi32, _mm256_or_si256, _mm256_rol_epi32, _mm256_slli_epi32, _mm256_srli_epi32,
-    _mm256_xor_si256, _mm512_add_epi32, _mm512_rol_epi32, _mm512_xor_si512,
+    _mm_add_epi32, _mm_rol_epi32, _mm_setr_epi32, _mm_shuffle_epi32, _mm_unpacklo_epi32,
+    _mm_unpacklo_epi64, _mm_xor_si128, _mm256_add_epi32, _mm256_or_si256, _mm256_rol_epi32,
+    _mm256_slli_epi32, _mm256_srli_epi32, _mm256_xor_si256, _mm512_add_epi32, _mm512_rol_epi32,
+    _mm512_xor_si512,
 };
 
 use zeroize::Zeroize;
 
 use crate::x86_64::{
     Avx2, Avx512, Avx512Vl, Dest, LANES, LANES512, LaneSet, finish_lanes, finish_lanes512,
-    input_lanes, input_lanes512, xor_scalar_words,
+    input_lanes, input_lanes512, store128, xor_scalar_words,
 };
 
 /// The x86-64 kernel: the [`LaneSet`] variant its runs use.
@@ -247,6 +249,77 @@ fn xor_chunk_avx512vl(
     // `avx2`, `avx512f` and `avx512vl`, the features the kernel is compiled
     // for.
     unsafe { xor_chunk_avx512vl_unchecked(state, counter, input, output, partial) }
+}
+
+/// The token for [`hsalsa20_avx512vl`], if that is faster than the portable
+/// code on the running CPU. Without AVX-512VL a rotation takes two steps, which
+/// makes the rows slower.
+#[inline]
+pub(crate) fn detect_hsalsa20() -> Option<Avx512Vl> {
+    Avx2::new()?
+        .avx512vl()
+        .filter(|avx512vl| !avx512vl.slow_vector_arithmetic())
+}
+
+/// HSalsa20 on `xmm` rows: writes words 0, 5, 10, 15, 6, 7, 8 and 9 of the
+/// permuted state to `output`.
+///
+/// Each row holds a diagonal of the state, so that both kinds of round are the
+/// same four steps on whole rows: a row round only finds the second and fourth
+/// row in each other's place and its columns one, two and three lanes away. The
+/// lane moves are not on the longest path, which has one addition, rotation and
+/// XOR per step. The rows stay in registers.
+#[target_feature(enable = "avx2,avx512f,avx512vl")]
+fn hsalsa20_avx512vl_unchecked(
+    constants: [u32; 4],
+    key: &[u8; 32],
+    input: &[u8; 16],
+    output: &mut [u8; 32],
+) {
+    let constants = constants.map(|word| word as i32);
+    let key = key.as_chunks::<4>().0;
+    let input = input.as_chunks::<4>().0;
+    let (key, input) = (
+        |i: usize| i32::from_le_bytes(key[i]),
+        |i: usize| i32::from_le_bytes(input[i]),
+    );
+    // Words 0, 5, 10, 15; 4, 9, 14, 3; 8, 13, 2, 7; and 12, 1, 6, 11.
+    let mut a = _mm_setr_epi32(constants[0], constants[1], constants[2], constants[3]);
+    let mut b = _mm_setr_epi32(key(3), input(3), key(7), key(2));
+    let mut c = _mm_setr_epi32(input(2), key(6), key(1), input(1));
+    let mut d = _mm_setr_epi32(key(5), key(0), input(0), key(4));
+    for _ in 0..20 {
+        b = _mm_xor_si128(b, _mm_rol_epi32::<7>(_mm_add_epi32(a, d)));
+        c = _mm_xor_si128(c, _mm_rol_epi32::<9>(_mm_add_epi32(b, a)));
+        d = _mm_xor_si128(d, _mm_rol_epi32::<13>(_mm_add_epi32(c, b)));
+        a = _mm_xor_si128(a, _mm_rol_epi32::<18>(_mm_add_epi32(d, c)));
+        (b, c, d) = (
+            _mm_shuffle_epi32::<0x39>(d),
+            _mm_shuffle_epi32::<0x4e>(c),
+            _mm_shuffle_epi32::<0x93>(b),
+        );
+    }
+    // Words 6 and 7 are the third lane of `d` and the fourth of `c`, words 8
+    // and 9 the first lane of `c` and the second of `b`.
+    let words6_7 = _mm_unpacklo_epi32(_mm_shuffle_epi32::<0xaa>(d), _mm_shuffle_epi32::<0xff>(c));
+    let words8_9 = _mm_unpacklo_epi32(c, _mm_shuffle_epi32::<0x55>(b));
+    let output = output.as_chunks_mut::<16>().0;
+    store128(&mut output[0], a);
+    store128(&mut output[1], _mm_unpacklo_epi64(words6_7, words8_9));
+}
+
+/// [`hsalsa20_avx512vl_unchecked`], safe to call with an [`Avx512Vl`] token.
+#[inline(always)]
+pub(crate) fn hsalsa20_avx512vl(
+    _: Avx512Vl,
+    constants: [u32; 4],
+    key: &[u8; 32],
+    input: &[u8; 16],
+    output: &mut [u8; 32],
+) {
+    // SAFETY: an `Avx512Vl` token exists only after detection of `avx2`,
+    // `avx512f` and `avx512vl`, the features the kernel is compiled for.
+    unsafe { hsalsa20_avx512vl_unchecked(constants, key, input, output) }
 }
 
 /// One Salsa20 quarter-round step `x[$b] ^= (x[$a] + x[$c]) <<< $r` with an

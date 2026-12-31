@@ -8,6 +8,8 @@ use crate::constants::{
 };
 use crate::edwards25519::Point;
 use crate::error::Error;
+#[cfg(target_arch = "x86_64")]
+use crate::salsa20::{detect_hsalsa20, hsalsa20_avx512vl};
 use crate::scalarmult_curve25519::{
     crypto_scalarmult_curve25519, crypto_scalarmult_curve25519_base,
 };
@@ -197,6 +199,11 @@ pub fn crypto_core_hsalsa20(
     key: &HSalsa20Key,
     constants: Option<(u32, u32, u32, u32)>,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(token) = detect_hsalsa20() {
+        let constants = constants.map_or(SIGMA, |(a, b, c, d)| [a, b, c, d]);
+        return hsalsa20_avx512vl(token, constants, key, input, output);
+    }
     let [x0, x5, x10, x15, x6, x7, x8, x9] = hsalsa20_words(input, key, constants);
     // Array chunk stores: at opt-level `z` and `s` `copy_from_slice` is out
     // of line and took each subkey word through a stack temporary.
@@ -211,8 +218,9 @@ pub fn crypto_core_hsalsa20(
     out[7] = x9.to_le_bytes();
 }
 
-/// Keep the subkey words in the caller's registers, whether the caller
-/// serializes them or constructs the XSalsa20 state from them directly.
+/// HSalsa20 in portable code. The subkey words stay in the caller's registers,
+/// whether the caller serializes them or constructs the XSalsa20 state from
+/// them directly.
 #[inline(always)]
 pub(crate) fn hsalsa20_words(
     input: &HSalsa20Input,
@@ -510,6 +518,26 @@ mod tests {
             let mut output = HChaCha20Output::default();
             crypto_core_hchacha20(&mut output, &input, &key, constants);
             assert_eq!(hex::encode(output), expected, "{constants:x?}");
+        }
+    }
+
+    /// Whichever kernel the CPU gets agrees with the portable code, with the
+    /// default and with other constants.
+    #[test]
+    fn test_crypto_core_hsalsa20_matches_portable() {
+        let mut key: HSalsa20Key = core::array::from_fn(|i| i as u8);
+        let mut input: HSalsa20Input = core::array::from_fn(|i| !(i as u8));
+        for round in 0..100u32 {
+            let constants = (round % 2 == 1).then(|| {
+                let word = |i: usize| load_u32_le(&key[4 * i..4 * i + 4]);
+                (word(0), word(1), word(2), word(3))
+            });
+            let mut output = HSalsa20Output::default();
+            crypto_core_hsalsa20(&mut output, &input, &key, constants);
+            let expected = hsalsa20_words(&input, &key, constants);
+            assert_eq!(output.as_chunks::<4>().0, expected.map(u32::to_le_bytes));
+            input.copy_from_slice(&key[16..]);
+            key = output;
         }
     }
 
