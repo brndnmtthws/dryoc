@@ -11,14 +11,16 @@
 //!   scalar is consumed as 64 signed radix-16 digits; every digit selects a
 //!   table entry with constant-time compares and conditional moves, so the
 //!   sequence of operations and memory accesses does not depend on the scalar.
-//! - [`Point::double_scalar_mul_basepoint_vartime`]: `[a]A + [b]B` for *public*
-//!   scalars (signature verification) by Straus's method over width-5 / width-8
-//!   non-adjacent forms, with branches on the digits.
+//! - [`verify_equation_vartime`]: whether `[s]B = R + [k]A` for *public*
+//!   scalars (signature verification). It halves the scalars ([`half_size`])
+//!   and then uses Straus's method over width-5 / width-8 non-adjacent forms,
+//!   with branches on the digits.
 //!
-//! [`Point::is_torsion_free`] checks subgroup membership without one.
+//! [`Point::is_torsion_free`] checks subgroup membership without a scalar
+//! multiplication.
 //! [`scalar`] is the arithmetic modulo the basepoint order.
 //!
-//! Both tables are precomputed constants in [`tables`].
+//! The basepoint tables are precomputed constants in [`tables`].
 
 use subtle::ConditionallySelectable;
 use zeroize::Zeroize;
@@ -33,8 +35,11 @@ mod edwards25519_neon;
 mod edwards25519_x86_64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 mod fixed_base_ifma;
+mod half_size;
 pub(crate) mod scalar;
 mod tables;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+mod verify_ifma;
 
 use tables::TABLES;
 
@@ -71,7 +76,7 @@ const SQRT_M32D: Fe = Fe([
 
 /// The field arithmetic of the point formulas: [`Fe`], or on AArch64 the
 /// four-limb [`Fe64`], whose products take about a quarter fewer multiplies
-/// (the basepoint and double-scalar multiplications are bound by the
+/// (the basepoint and verification multiplications are bound by the
 /// multipliers there). Radix 2^51 needs its documented limb bounds on
 /// multiply inputs and reduced subtrahends, which the formulas keep; four
 /// limbs take any value below `2^256`.
@@ -198,12 +203,10 @@ impl Field for Fe64 {
     }
 }
 
-/// The field of [`mul_base`] and
-/// [`Point::double_scalar_mul_basepoint_vartime`].
+/// The field of [`mul_base`] and [`verify_equation_vartime`].
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 type ScalarMulField = Fe64;
-/// The field of [`mul_base`] and
-/// [`Point::double_scalar_mul_basepoint_vartime`].
+/// The field of [`mul_base`] and [`verify_equation_vartime`].
 #[cfg(not(all(target_arch = "aarch64", not(miri))))]
 type ScalarMulField = Fe;
 
@@ -228,13 +231,45 @@ struct Niels<F = Fe> {
 }
 
 /// Point in projective coordinates `(X : Y : Z)`, an extended point with its
-/// `T` dropped. Used between consecutive doublings in the variable-time
-/// double-scalar multiplication, where `T` is only needed by an addition.
+/// `T` dropped. A doubling does not need `T`, only an addition does.
 #[derive(Clone, Copy)]
 struct Projective<F = Fe> {
     x: F,
     y: F,
     z: F,
+}
+
+/// The factors of a sum or a double: `X = E F`, `Y = G H`, `Z = F G` and `T = E
+/// H`. Kept in this form until it is known whether `T` is needed.
+#[derive(Clone, Copy)]
+struct Completed<F = Fe> {
+    e: F,
+    f: F,
+    g: F,
+    h: F,
+}
+
+impl<F: Field> Completed<F> {
+    /// The point without `T` (3M).
+    #[inline(always)]
+    fn to_projective(self) -> Projective<F> {
+        Projective {
+            x: self.e.mul(&self.f),
+            y: self.g.mul(&self.h),
+            z: self.f.mul(&self.g),
+        }
+    }
+
+    /// The point in extended coordinates (4M).
+    #[inline(always)]
+    fn to_extended(self) -> Point<F> {
+        Point {
+            x: self.e.mul(&self.f),
+            y: self.g.mul(&self.h),
+            z: self.f.mul(&self.g),
+            t: self.e.mul(&self.h),
+        }
+    }
 }
 
 /// Extended point cached for repeated variable-base mixed addition:
@@ -272,12 +307,11 @@ impl<F: Field> Projective<F> {
         z: F::ONE,
     };
 
-    /// `E, F, G, H` of dbl-2008-hwcd with `a = -1`, all negated (the same
-    /// projective point): `X3 = E F`, `Y3 = G H`, `Z3 = F G`, `T3 = E H`.
-    /// Subtrahends are reduced squares and every multiply input is below
-    /// 2^54 per limb.
+    /// `2 * self` by dbl-2008-hwcd with `a = -1` (4S), with all factors
+    /// negated (the same projective point). Subtrahends are reduced squares
+    /// and every multiply input is below 2^54 per limb.
     #[inline(always)]
-    fn double_parts(&self) -> (F, F, F, F) {
+    fn double_completed(&self) -> Completed<F> {
         let a = self.x.square();
         let b = self.y.square();
         let zz = self.z.square();
@@ -287,30 +321,27 @@ impl<F: Field> Projective<F> {
         let e = h.sub(&s);
         let g = a.sub(&b);
         let f = c.add(&g);
-        (e, f, g, h)
+        Completed { e, f, g, h }
     }
 
     /// `2 * self` without `T` (3M + 4S).
+    #[cfg(any(test, all(target_arch = "x86_64", not(miri))))]
     #[inline(always)]
     fn double(&self) -> Projective<F> {
-        let (e, f, g, h) = self.double_parts();
-        Projective {
-            x: e.mul(&f),
-            y: g.mul(&h),
-            z: f.mul(&g),
-        }
+        self.double_completed().to_projective()
     }
 
     /// `2 * self` in extended coordinates (4M + 4S).
     #[inline(always)]
     fn double_extended(&self) -> Point<F> {
-        let (e, f, g, h) = self.double_parts();
-        Point {
-            x: e.mul(&f),
-            y: g.mul(&h),
-            z: f.mul(&g),
-            t: e.mul(&h),
-        }
+        self.double_completed().to_extended()
+    }
+
+    /// Whether this is the neutral element: `x = 0` and `y = z`. Not constant
+    /// time; used on public points only.
+    fn is_identity(&self) -> bool {
+        let [x, y, z] = [self.x.to_fe(), self.y.to_fe(), self.z.to_fe()];
+        x.equal(&Fe::ZERO) & y.equal(&z) != 0
     }
 }
 
@@ -391,6 +422,7 @@ impl<F: Field> Niels<F> {
 }
 
 impl<F: Field> Point<F> {
+    #[cfg_attr(dryoc_edwards_neon, allow(dead_code))]
     const IDENTITY: Point<F> = Point {
         x: F::ZERO,
         y: F::ONE,
@@ -419,30 +451,28 @@ impl<F: Field> Point<F> {
         }
     }
 
-    /// `self + n` (add-2008-hwcd-3 with the cached Niels operand). Every
-    /// subtrahend is reduced and every multiply input is below 2^54 per limb.
-    #[inline(always)]
+    #[cfg(test)]
     fn add_niels(&self, n: &Niels<F>) -> Point<F> {
-        self.add_niels_scaled::<false>(n)
+        self.add_niels_completed::<false>(n).to_extended()
     }
 
-    /// Halving the cached affine coordinates halves all four intermediates
-    /// when `zz` is Z rather than 2Z. Every output then scales by 1/4.
+    /// `self + n` (add-2008-hwcd-3 with the cached Niels operand, 3M before
+    /// completion). Every subtrahend is reduced and every multiply input is
+    /// below 2^54 per limb.
+    ///
+    /// Halving the cached affine coordinates halves all four factors when
+    /// `zz` is Z rather than 2Z. Every coordinate then scales by 1/4.
     #[inline(always)]
-    fn add_niels_scaled<const HALF: bool>(&self, n: &Niels<F>) -> Point<F> {
+    fn add_niels_completed<const HALF: bool>(&self, n: &Niels<F>) -> Completed<F> {
         let pp = self.y.add(&self.x).mul(&n.y_plus_x);
         let mm = self.y.sub(&self.x).mul(&n.y_minus_x);
         let tt = self.t.mul(&n.xy2d);
         let zz = if HALF { self.z } else { self.z.add(&self.z) };
-        let e = pp.sub(&mm);
-        let h = pp.add(&mm);
-        let f = zz.sub(&tt);
-        let g = zz.add(&tt);
-        Point {
-            x: e.mul(&f),
-            y: g.mul(&h),
-            z: f.mul(&g),
-            t: e.mul(&h),
+        Completed {
+            e: pp.sub(&mm),
+            f: zz.sub(&tt),
+            g: zz.add(&tt),
+            h: pp.add(&mm),
         }
     }
 
@@ -451,19 +481,21 @@ impl<F: Field> Point<F> {
     /// reduced multiply outputs and every multiply input is below 2^54.
     #[inline(always)]
     fn add_projective_niels(&self, n: &ProjectiveNiels<F>) -> Point<F> {
+        self.add_projective_niels_completed(n).to_extended()
+    }
+
+    /// [`Point::add_projective_niels`] before its last multiplications (4M).
+    #[inline(always)]
+    fn add_projective_niels_completed(&self, n: &ProjectiveNiels<F>) -> Completed<F> {
         let pp = self.y.add(&self.x).mul(&n.y_plus_x);
         let mm = self.y.sub(&self.x).mul(&n.y_minus_x);
         let tt = self.t.mul(&n.t2d);
         let zz = self.z.mul(&n.z2);
-        let e = pp.sub(&mm);
-        let h = pp.add(&mm);
-        let f = zz.sub(&tt);
-        let g = zz.add(&tt);
-        Point {
-            x: e.mul(&f),
-            y: g.mul(&h),
-            z: f.mul(&g),
-            t: e.mul(&h),
+        Completed {
+            e: pp.sub(&mm),
+            f: zz.sub(&tt),
+            g: zz.add(&tt),
+            h: pp.add(&mm),
         }
     }
 
@@ -513,8 +545,8 @@ impl<F: Field> Point<F> {
         odd
     }
 
-    /// `p + da * A + db * B` for NAF digits `da`, `db` (odd or zero) and the
-    /// odd multiples `odd[j] = (2 j + 1) A`.
+    /// `p` plus the multiples of points that the digits at one position of
+    /// their scalars select. The digits are odd or zero.
     ///
     /// Not `#[inline(always)]` in unoptimized builds, like
     /// [`Point::odd_multiples_niels`]: the debug build must not merge its
@@ -522,56 +554,128 @@ impl<F: Field> Point<F> {
     /// 50,000 locals). Release builds force the inline so the BMI2 copy of
     /// the ladder keeps `mulx` codegen for these additions.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn add_digits(mut p: Point<F>, odd: &[ProjectiveNiels<F>; 8], da: i8, db: i8) -> Point<F> {
-        if da > 0 {
-            p = p.add_projective_niels(&odd[da as usize / 2]);
-        } else if da < 0 {
-            p = p.add_projective_niels(&odd[(-da) as usize / 2].neg());
+    fn add_digits(
+        mut p: Completed<F>,
+        variable: [(&[ProjectiveNiels<F>; 8], i8); 2],
+        fixed: [(&[Niels; 64], i8); 2],
+    ) -> Completed<F> {
+        for (odd, digit) in variable {
+            if digit != 0 {
+                let entry = &odd[usize::from(digit.unsigned_abs()) / 2];
+                let entry = if digit < 0 { entry.neg() } else { *entry };
+                p = p.to_extended().add_projective_niels_completed(&entry);
+            }
         }
-        if db != 0 {
-            let n = &TABLES.odd[db.unsigned_abs() as usize / 2];
-            let negate = if db < 0 { u64::MAX } else { 0 };
-            p = p.add_niels(&Niels::from_table(n, negate));
+        for (odd, digit) in fixed {
+            if digit != 0 {
+                let entry = &odd[usize::from(digit.unsigned_abs()) / 2];
+                let entry = Niels::from_table(entry, if digit < 0 { u64::MAX } else { 0 });
+                p = p.to_extended().add_niels_completed::<false>(&entry);
+            }
         }
         p
     }
 
-    /// `[a]A + [b]B` for the point `A` in the field `F`, as
-    /// [`Point::double_scalar_mul_basepoint_vartime`] describes.
+    /// Whether `sum` is the neutral element, in the field `F`.
     #[inline(always)]
-    fn double_scalar_mul_basepoint_vartime_in(
-        a_point: &Point,
-        a: &[u8; 32],
-        b: &[u8; 32],
-    ) -> Point {
-        let a_naf = naf::<5>(a);
-        let b_naf = naf::<8>(b);
+    fn is_identity_vartime_in(sum: &VerifySum) -> bool {
+        let odd_a = Point::<F>::from_public(&sum.a).odd_multiples_niels();
+        let odd_r = Point::<F>::from_public(&sum.r).odd_multiples_niels();
+        let a = Naf::new::<5>(&sum.a_scalar);
+        let r = Naf::new::<5>(&sum.r_scalar);
+        let b = Naf::new::<8>(&sum.b_scalar);
+        let b_high = Naf::new::<8>(&sum.b_high_scalar);
 
-        let odd = Point::<F>::from_public(a_point).odd_multiples_niels();
-        let top = (0..256).rev().find(|&i| a_naf[i] != 0 || b_naf[i] != 0);
-        let Some(top) = top else {
-            return Point::IDENTITY;
-        };
-        let mut r = Projective::<F>::IDENTITY;
-        for i in (1..=top).rev() {
-            let da = a_naf[i];
-            let db = b_naf[i];
-            if da == 0 && db == 0 {
-                r = r.double();
-                continue;
-            }
-            r = Self::add_digits(r.double_extended(), &odd, da, db).to_projective();
+        let len = a.len.max(r.len).max(b.len).max(b_high.len);
+        let mut p = Projective::<F>::IDENTITY;
+        for i in (0..len).rev() {
+            p = Self::add_digits(
+                p.double_completed(),
+                [(&odd_a, a.digits[i]), (&odd_r, r.digits[i])],
+                [
+                    (&TABLES.odd, b.digits[i]),
+                    (&TABLES.odd_high, b_high.digits[i]),
+                ],
+            )
+            .to_projective();
         }
-        // The final doubling always yields the extended result. When `top`
-        // is 0 this is `double(identity) + digits[0]`, which is also correct.
-        Self::add_digits(r.double_extended(), &odd, a_naf[0], b_naf[0]).to_fe()
+        p.is_identity()
+    }
+}
+
+/// `[a_scalar]a + [r_scalar]r + [b_scalar + 2^128 b_high_scalar]B`, all public.
+struct VerifySum {
+    a: Point,
+    r: Point,
+    a_scalar: [u8; 32],
+    r_scalar: [u8; 32],
+    b_scalar: [u8; 32],
+    b_high_scalar: [u8; 32],
+}
+
+/// Whether `[s]B = R + [k]A`, the equation of an Ed25519 signature `(R, s)`,
+/// for any two points on the curve. Variable time; all inputs are public.
+///
+/// Multiplying the equation by a number coprime to `8 L` preserves its
+/// solutions and usually halves the scalar lengths: see [`half_size`].
+/// All four scalars are then used in one Straus ladder.
+///
+/// On x86-64 the ladder prefers AVX-512IFMA with AVX-512VL. The BMI2
+/// fallback compiles the portable code for `mulx`.
+pub(crate) fn verify_equation_vartime(a: &Point, r: &Point, k: &[u8; 32], s: &[u8; 32]) -> bool {
+    let half = half_size::half_size(k);
+    let mut vs = [0; 32];
+    scalar::mul_add(&mut vs, &half.v, s, &[0; 32]);
+    let mut sum = VerifySum {
+        // `-[v k]A`, where `v k` is `u` or `-u`.
+        a: if half.negative { *a } else { a.neg() },
+        r: r.neg(),
+        a_scalar: half.u,
+        r_scalar: half.v,
+        b_scalar: [0; 32],
+        b_high_scalar: [0; 32],
+    };
+    sum.b_scalar[..16].copy_from_slice(&vs[..16]);
+    sum.b_high_scalar[..16].copy_from_slice(&vs[16..]);
+
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let Some(ifma) = crate::x86_64::Avx512IfmaVl::new() {
+        return verify_ifma::is_identity(ifma, &sum);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(bmi2) = crate::x86_64::Bmi2::new() {
+        return sum.is_identity_vartime_bmi2(bmi2);
+    }
+    sum.is_identity_vartime_impl()
+}
+
+impl VerifySum {
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "bmi2")]
+    fn is_identity_vartime_bmi2_unchecked(&self) -> bool {
+        self.is_identity_vartime_impl()
+    }
+
+    /// [`VerifySum::is_identity_vartime_bmi2_unchecked`], safe to call with a
+    /// [`crate::x86_64::Bmi2`] token.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn is_identity_vartime_bmi2(&self, _: crate::x86_64::Bmi2) -> bool {
+        // SAFETY: a `Bmi2` token exists only after detection of
+        // `bmi2`, the feature the ladder copy is compiled for.
+        unsafe { self.is_identity_vartime_bmi2_unchecked() }
+    }
+
+    #[inline(always)]
+    fn is_identity_vartime_impl(&self) -> bool {
+        Point::<ScalarMulField>::is_identity_vartime_in(self)
     }
 }
 
 impl Point {
     /// `-self`.
     ///
-    /// Only used on public points (`-A` in signature verification), so it
+    /// Used on public points (`-A` and `-R` in signature verification), so it
     /// may stay out of line.
     pub(crate) fn neg(&self) -> Point {
         Point {
@@ -582,15 +686,23 @@ impl Point {
         }
     }
 
-    /// Whether this is the neutral element: `x = 0` and `y = z`. Not constant
-    /// time; used on public points only.
+    /// Whether this is the neutral element. Not constant time; used on public
+    /// points only.
+    #[cfg(test)]
     pub(crate) fn is_identity(&self) -> bool {
-        self.x.to_bytes() == Fe::ZERO.to_bytes() && self.y.to_bytes() == self.z.to_bytes()
+        self.to_projective().is_identity()
     }
 
     /// Whether the point has order dividing 8 (`[8]P` is the identity).
+    ///
+    /// That is the case iff `x = 0` for `[4]P`, as only the points of order 1
+    /// and 2 have it. Doubling gives `x = 0` iff `x y = 0`, and `y = 0` iff
+    /// `x^2 + y^2 = 0`, so going back two doublings it is `x y (x^2 + y^2) =
+    /// 0`.
     pub(crate) fn is_small_order(&self) -> bool {
-        self.double().double().double().is_identity()
+        let xy = self.x.mul(&self.y);
+        let sum = self.x.square().add(&self.y.square());
+        xy.mul(&sum).equal(&Fe::ZERO) != 0
     }
 
     /// Whether the point `P` lies in the prime-order subgroup, that is whether
@@ -696,11 +808,31 @@ impl Point {
     /// encoding is not required to be canonical here; callers check that.
     /// Not constant time in the sign handling; used on public encodings.
     pub(crate) fn decompress(bytes: &[u8; 32]) -> Option<Point> {
+        let (y, ratio) = Self::decode_y(bytes);
+        let [root] = Fe::sqrt_ratios_i(&[ratio]);
+        Self::from_y_and_root(bytes, y, root)
+    }
+
+    /// [`Point::decompress`] for two public points. AArch64 and x86-64 with
+    /// AVX-512IFMA and AVX-512VL compute their square roots together.
+    pub(crate) fn decompress_pair(bytes: [&[u8; 32]; 2]) -> [Option<Point>; 2] {
+        let [(y0, ratio0), (y1, ratio1)] = bytes.map(Self::decode_y);
+        let [root0, root1] = Fe::sqrt_ratios_i(&[ratio0, ratio1]);
+        [
+            Self::from_y_and_root(bytes[0], y0, root0),
+            Self::from_y_and_root(bytes[1], y1, root1),
+        ]
+    }
+
+    /// `y`, and `x^2` as the ratio `(y^2 - 1) / (d y^2 + 1)`.
+    fn decode_y(bytes: &[u8; 32]) -> (Fe, (Fe, Fe)) {
         let y = Fe::from_bytes(bytes);
         let yy = y.square();
-        let u = yy.sub(&Fe::ONE);
-        let v = yy.mul(&EDWARDS_D).add(&Fe::ONE);
-        let (is_square, root) = Fe::sqrt_ratio_i(&u, &v);
+        (y, (yy.sub(&Fe::ONE), yy.mul(&EDWARDS_D).add(&Fe::ONE)))
+    }
+
+    /// The point `bytes` encodes, given `y` and the root of `x^2`.
+    fn from_y_and_root(bytes: &[u8; 32], y: Fe, (is_square, root): (bool, Fe)) -> Option<Point> {
         if !is_square {
             return None;
         }
@@ -716,55 +848,6 @@ impl Point {
             z: Fe::ONE,
             t: x.mul(&y),
         })
-    }
-
-    /// `[a]self + [b]B` for public little-endian scalars below 2^255, by
-    /// Straus's method over width-5 (for `self`) and width-8 (for `B`)
-    /// non-adjacent forms. Variable time in the scalars and the point.
-    ///
-    /// Between additions the accumulator is kept projective (`T` dropped) so
-    /// a doubling that is followed only by another doubling costs 3M + 4S
-    /// instead of 4M + 4S; `T` is produced only by the doubling ahead of a
-    /// nonzero digit.
-    ///
-    /// On x86-64 with BMI2 the loop runs in a copy compiled for `mulx` (see
-    /// [`crate::x86_64::Bmi2`]); the arithmetic is the same code.
-    pub(crate) fn double_scalar_mul_basepoint_vartime(&self, a: &[u8; 32], b: &[u8; 32]) -> Point {
-        #[cfg(target_arch = "x86_64")]
-        if let Some(bmi2) = crate::x86_64::Bmi2::new() {
-            return self.double_scalar_mul_basepoint_vartime_bmi2(bmi2, a, b);
-        }
-        self.double_scalar_mul_basepoint_vartime_impl(a, b)
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "bmi2")]
-    fn double_scalar_mul_basepoint_vartime_bmi2_unchecked(
-        &self,
-        a: &[u8; 32],
-        b: &[u8; 32],
-    ) -> Point {
-        self.double_scalar_mul_basepoint_vartime_impl(a, b)
-    }
-
-    /// [`Point::double_scalar_mul_basepoint_vartime_bmi2_unchecked`], safe to
-    /// call with a [`crate::x86_64::Bmi2`] token.
-    #[cfg(target_arch = "x86_64")]
-    #[inline(always)]
-    fn double_scalar_mul_basepoint_vartime_bmi2(
-        &self,
-        _: crate::x86_64::Bmi2,
-        a: &[u8; 32],
-        b: &[u8; 32],
-    ) -> Point {
-        // SAFETY: a `Bmi2` token exists only after detection of
-        // `bmi2`, the feature the loop copy is compiled for.
-        unsafe { self.double_scalar_mul_basepoint_vartime_bmi2_unchecked(a, b) }
-    }
-
-    #[inline(always)]
-    fn double_scalar_mul_basepoint_vartime_impl(&self, a: &[u8; 32], b: &[u8; 32]) -> Point {
-        Point::<ScalarMulField>::double_scalar_mul_basepoint_vartime_in(self, a, b)
     }
 
     /// Ed25519 encoding: the y coordinate with the sign of x in the top bit.
@@ -809,10 +892,12 @@ impl Point {
 }
 
 /// `base[k][j - 1] = [j * 256^k] B` for `k` in `0..32`, `j` in `1..=8`, and
-/// `odd[j] = [2 j + 1] B` for `j` in `0..64`.
+/// `odd[j] = [2 j + 1] B` and `odd_high[j] = [(2 j + 1) 2^128] B` for `j` in
+/// `0..64`.
 struct Tables {
     base: [[Niels; 8]; 32],
     odd: [Niels; 64],
+    odd_high: [Niels; 64],
 }
 
 /// Constant-time table row lookup into `out`: entry `magnitude - 1` for
@@ -898,44 +983,54 @@ fn radix16(scalar: &[u8; 32], digits: &mut [i8; 64]) {
     digits[63] += i8::from(carry) << 4;
 }
 
-/// Width-`W` non-adjacent form of a little-endian scalar below 2^255: digits
-/// are odd and in `-2^(W-1)..2^(W-1)`, with at least `W - 1` zeros after each
-/// nonzero digit. Variable time; for public scalars, so it may stay out of
-/// line (it is at opt-level `z` and `s` on x86-64).
-fn naf<const W: usize>(scalar: &[u8; 32]) -> [i8; 256] {
-    let mut words = [0u64; 5];
-    for (word, chunk) in words.iter_mut().zip(scalar.as_chunks::<8>().0) {
-        *word = u64::from_le_bytes(*chunk);
-    }
-    let width = 1u64 << W;
-    let window_mask = width - 1;
+/// The non-adjacent form of a scalar.
+struct Naf {
+    digits: [i8; 257],
+    /// The number of digits up to the highest nonzero one.
+    len: usize,
+}
 
-    let mut digits = [0i8; 256];
-    let mut pos = 0;
-    let mut carry = 0u64;
-    while pos < 256 {
-        let idx = pos / 64;
-        let bit = pos % 64;
-        let bits = if bit < 64 - W {
-            words[idx] >> bit
-        } else {
-            (words[idx] >> bit) | (words[idx + 1] << (64 - bit))
+impl Naf {
+    /// The width-`W` form of any little-endian scalar: digits are odd and in
+    /// `-2^(W-1)..2^(W-1)`, with at least `W - 1` zeros after each nonzero
+    /// digit. Variable time; for public scalars, so it may stay out of line
+    /// (it is at opt-level `z` and `s` on x86-64).
+    fn new<const W: usize>(scalar: &[u8; 32]) -> Naf {
+        let mut words = [0u64; 6];
+        words[..4].copy_from_slice(&scalar::load(scalar));
+        // The 64 bits from `pos` on.
+        let bits = |pos: usize| {
+            let (word, bit) = (pos / 64, pos % 64);
+            (words[word] >> bit) | ((words[word + 1] << 1) << (63 - bit))
         };
-        let window = carry + (bits & window_mask);
-        if window & 1 == 0 {
-            pos += 1;
-            continue;
+
+        let mut naf = Naf {
+            digits: [0; 257],
+            len: 0,
+        };
+        let mut pos = 0;
+        let mut carry = 0;
+        while pos <= 256 {
+            let mut next = bits(pos);
+            // The digit is zero while the bit plus the carry is even.
+            let zeros = (next ^ 0u64.wrapping_sub(carry)).trailing_zeros() as usize;
+            pos += zeros;
+            if zeros == 64 || pos > 256 {
+                continue;
+            }
+            next = if zeros <= 64 - W {
+                next >> zeros
+            } else {
+                bits(pos)
+            };
+            let window = carry + (next & ((1 << W) - 1));
+            carry = window >> (W - 1);
+            naf.digits[pos] = (window as i64 - ((carry as i64) << W)) as i8;
+            naf.len = pos + 1;
+            pos += W;
         }
-        if window < width / 2 {
-            carry = 0;
-            digits[pos] = window as i8;
-        } else {
-            carry = 1;
-            digits[pos] = (window as i8).wrapping_sub(width as i8);
-        }
-        pos += W;
+        naf
     }
-    digits
 }
 
 /// `[scalar] B` for a little-endian `scalar` below 2^255: either a value
@@ -1064,8 +1159,8 @@ fn mul_base_impl(scalar: &[u8; 32]) -> Point {
         if k + 1 < 32 {
             next = lookup!(k + 1);
         }
-        odd = odd.add_niels_scaled::<HALF>(&entry_odd);
-        even = even.add_niels_scaled::<HALF>(&entry_even);
+        odd = odd.add_niels_completed::<HALF>(&entry_odd).to_extended();
+        even = even.add_niels_completed::<HALF>(&entry_even).to_extended();
     }
     #[cfg(not(dryoc_edwards_neon))]
     entry.zeroize();
@@ -1237,21 +1332,68 @@ mod tests {
         }
     }
 
-    /// Every limb of every odd-multiple entry used by the double-scalar
-    /// multiplication equals the canonical Niels form of `[2 j + 1] B`.
+    /// Every limb of every odd-multiple entry used by signature verification
+    /// equals the canonical Niels form of `[2 j + 1] B` or `[(2 j + 1) 2^128]
+    /// B`.
     #[test]
-    fn test_odd_table_matches_dalek() {
+    fn test_odd_tables_match_dalek() {
         let limbs = |n: &Niels| [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0];
-        for (j, entry) in TABLES.odd.iter().enumerate() {
-            let multiple = ED25519_BASEPOINT_TABLE * &Scalar::from(2 * j as u64 + 1);
-            assert_eq!(limbs(entry), limbs(&niels_from_dalek(multiple)), "odd {j}");
-            assert_eq!(
-                niels_to_point(entry).compress(),
-                multiple.compress().to_bytes(),
-                "odd {j}"
-            );
+        let two_128 = Scalar::from(1u64 << 63) * Scalar::from(1u64 << 63) * Scalar::from(4u64);
+        for (table, scale) in [(&TABLES.odd, Scalar::ONE), (&TABLES.odd_high, two_128)] {
+            for (j, entry) in table.iter().enumerate() {
+                let multiple = ED25519_BASEPOINT_TABLE * &(scale * Scalar::from(2 * j as u64 + 1));
+                assert_eq!(limbs(entry), limbs(&niels_from_dalek(multiple)), "odd {j}");
+                assert_eq!(
+                    niels_to_point(entry).compress(),
+                    multiple.compress().to_bytes(),
+                    "odd {j}"
+                );
+            }
         }
         assert_eq!(limbs(&TABLES.odd[0]), limbs(&TABLES.base[0][0]));
+        assert_eq!(limbs(&TABLES.odd_high[0]), limbs(&TABLES.base[16][0]));
+    }
+
+    /// The digits of a non-adjacent form are odd, in range and far enough
+    /// apart, add up to the scalar, and end at `len`, for all 256-bit scalars.
+    #[test]
+    fn test_naf() {
+        fn check<const W: usize>(scalar: &[u8; 32]) {
+            let naf = Naf::new::<W>(scalar);
+            let mut sum = num_bigint::BigInt::ZERO;
+            let mut next = 0;
+            for (i, digit) in naf.digits.iter().enumerate() {
+                if *digit != 0 {
+                    assert!(i >= next, "{scalar:02x?}");
+                    assert!(digit % 2 != 0 && i16::from(digit.unsigned_abs()) < 1 << (W - 1));
+                    next = i + W;
+                    sum += num_bigint::BigInt::from(*digit) << i;
+                    assert!(i < naf.len);
+                }
+            }
+            assert!(naf.len == 0 || naf.digits[naf.len - 1] != 0);
+            let expected = num_bigint::BigUint::from_bytes_le(scalar);
+            assert_eq!(sum, expected.into(), "{scalar:02x?}");
+        }
+
+        let mut rng = XorShift64::new(0x9216_d5d9_8979_fb1b);
+        let mut scalars = vec![[0; 32], [0xff; 32], [0x55; 32], [0xaa; 32], GROUP_ORDER];
+        for i in 0..if cfg!(miri) { 4 } else { 256 } {
+            let mut power = [0; 32];
+            power[i / 8] = 1 << (i % 8);
+            scalars.push(power);
+            // Runs of ones and zeros.
+            let mut run = [0xff; 32];
+            run[..i / 8].fill(0);
+            run[i / 8] <<= i % 8;
+            scalars.push(run);
+            scalars.push(run.map(|byte| !byte));
+            scalars.push(rng.next_bytes32());
+        }
+        for scalar in &scalars {
+            check::<5>(scalar);
+            check::<8>(scalar);
+        }
     }
 
     /// `[s]B` agrees with dalek for random reduced scalars, clamped-style
@@ -1401,23 +1543,38 @@ mod tests {
         }
     }
 
-    /// `add_digits` adds `da * A + db * B` for every NAF digit pair the
-    /// double-scalar multiplication can produce (odd `da` in `-15..=15`, odd
-    /// `db` in `-127..=127`, and zeros), checking the odd-multiple cache, the
-    /// negation branches and every `TABLES.odd` entry in use, in radix 2^51
-    /// and in the field the scalar multiplications use.
+    /// `add_digits` adds `da * A + db * B` for every NAF digit pair signature
+    /// verification can produce (odd `da` in `-15..=15`, odd `db` in
+    /// `-127..=127`, and zeros), checking the odd-multiple cache, the negation
+    /// branches and every entry of the odd tables, in radix 2^51 and in the
+    /// field the scalar multiplications use.
     #[test]
     fn test_add_digits_matches_dalek() {
         use curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
         use curve25519_dalek::edwards::EdwardsPoint;
         use curve25519_dalek::traits::Identity;
 
-        fn check<F: Field>(a: &Point, q: &Point, expected: &[(i8, i8, [u8; 32])]) {
+        /// Checks `2 q + da * A + db * B` in one pair of slots and `2 q + da *
+        /// A + db * 2^128 B` in the other.
+        fn check<F: Field>(a: &Point, q: &Point, expected: &[(i8, i8, [[u8; 32]; 2])]) {
             let odd = Point::<F>::from_public(a).odd_multiples_niels();
-            let q = Point::<F>::from_public(q);
+            let q = Point::<F>::from_public(q).to_projective();
             for (da, db, encoded) in expected {
-                let actual = Point::add_digits(q, &odd, *da, *db).to_fe();
-                assert_eq!(actual.compress(), *encoded, "da {da}, db {db}");
+                let sums = [
+                    (
+                        [(&odd, *da), (&odd, 0)],
+                        [(&TABLES.odd, *db), (&TABLES.odd_high, 0)],
+                    ),
+                    (
+                        [(&odd, 0), (&odd, *da)],
+                        [(&TABLES.odd, 0), (&TABLES.odd_high, *db)],
+                    ),
+                ]
+                .map(|(variable, fixed)| {
+                    let sum = Point::add_digits(q.double_completed(), variable, fixed);
+                    sum.to_extended().to_fe().compress()
+                });
+                assert_eq!(sums, *encoded, "da {da}, db {db}");
             }
         }
 
@@ -1444,6 +1601,10 @@ mod tests {
         let index = |d: i8, width: i8| usize::try_from(i16::from(d) + i16::from(width)).unwrap();
         let a_multiples = multiples(dalek_a, 15);
         let b_multiples = multiples(ED25519_BASEPOINT_POINT, 127);
+        let mut two_128 = [0; 32];
+        two_128[16] = 1;
+        let b_high = ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(two_128);
+        let b_high_multiples = multiples(b_high, 127);
 
         // Miri covers zero, both signs and the extrema; native tests cover
         // every digit pair.
@@ -1452,47 +1613,33 @@ mod tests {
                 .filter(move |d| d % 2 != 0 && (!cfg!(miri) || d.abs() == 1 || d.abs() == width))
                 .chain([0])
         };
-        let expected: Vec<(i8, i8, [u8; 32])> = digits(15)
+        let expected: Vec<(i8, i8, [[u8; 32]; 2])> = digits(15)
             .flat_map(|da| digits(127).map(move |db| (da, db)))
             .map(|(da, db)| {
-                let sum = dalek_q + a_multiples[index(da, 15)] + b_multiples[index(db, 127)];
-                (da, db, sum.compress().to_bytes())
+                let sum = dalek_q + dalek_q + a_multiples[index(da, 15)];
+                let sums = [&b_multiples, &b_high_multiples]
+                    .map(|b| (sum + b[index(db, 127)]).compress().to_bytes());
+                (da, db, sums)
             })
             .collect();
         check::<Fe>(&a, &q, &expected);
         check::<ScalarMulField>(&a, &q, &expected);
     }
 
-    /// Doubling, negation, cached and fixed-base addition and the
-    /// double-scalar multiplication agree with dalek on every eight-torsion
-    /// point and on mixed-order points, including the scalar pair `(0, 0)`
-    /// and scalars at the top of the range on a prime-order point.
+    /// Doubling, negation, and cached and fixed-base addition agree with dalek
+    /// on every eight-torsion point and on mixed-order points.
     #[test]
     fn test_torsion_and_mixed_order_operations_match_dalek() {
         use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
         use curve25519_dalek::edwards::EdwardsPoint;
-        use curve25519_dalek::traits::IsIdentity;
 
         let mut rng = XorShift64::new(0x2b8c_5fa1_9d4e_7301);
-        let mut rnd_scalar = || Scalar::from_bytes_mod_order(rng.next_bytes32());
-        let prime_order: EdwardsPoint = ED25519_BASEPOINT_TABLE * &rnd_scalar();
+        let scalar = Scalar::from_bytes_mod_order(rng.next_bytes32());
+        let prime_order: EdwardsPoint = ED25519_BASEPOINT_TABLE * &scalar;
         let mut cases: Vec<EdwardsPoint> = EIGHT_TORSION.to_vec();
         cases.extend(EIGHT_TORSION.iter().map(|t| prime_order + t));
         let ours = |p: &EdwardsPoint| Point::decompress(&p.compress().to_bytes()).unwrap();
         let encoded = |p: &EdwardsPoint| p.compress().to_bytes();
-
-        let scalar_pairs: Vec<(Scalar, Scalar)> = {
-            let mut pairs = vec![
-                (Scalar::ZERO, Scalar::ZERO),
-                (Scalar::ONE, Scalar::ZERO),
-                (Scalar::ZERO, Scalar::ONE),
-                (Scalar::from(7u64), Scalar::from(3u64)),
-                (Scalar::from(8u64), Scalar::ZERO),
-                (Scalar::ZERO - Scalar::ONE, Scalar::ZERO - Scalar::ONE),
-            ];
-            pairs.push((rnd_scalar(), rnd_scalar()));
-            pairs
-        };
 
         for dalek_point in &cases {
             let point = ours(dalek_point);
@@ -1523,63 +1670,98 @@ mod tests {
                     encoded(other)
                 );
             }
-            for (a, b) in &scalar_pairs {
-                let expected = EdwardsPoint::vartime_double_scalar_mul_basepoint(a, dalek_point, b);
-                let actual =
-                    point.double_scalar_mul_basepoint_vartime(&a.to_bytes(), &b.to_bytes());
-                assert_eq!(
-                    actual.compress(),
-                    expected.compress().to_bytes(),
-                    "straus {label:02x?}, a {:02x?}, b {:02x?}",
-                    a.to_bytes(),
-                    b.to_bytes()
-                );
-                assert_eq!(actual.is_identity(), expected.is_identity());
-            }
         }
-
-        // Scalars at the top of the accepted range on a prime-order point,
-        // where reduction modulo L does not change the result: 2^255 - 1,
-        // L, L - 1, and the (0, 0) pair.
-        let point = ours(&prime_order);
-        let top = hex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
-        let l_minus_1 = (Scalar::ZERO - Scalar::ONE).to_bytes();
-        for (a, b) in [
-            (top, top),
-            (GROUP_ORDER, GROUP_ORDER),
-            (top, [0; 32]),
-            ([0; 32], top),
-            (l_minus_1, GROUP_ORDER),
-            ([0; 32], [0; 32]),
-        ] {
-            let expected = EdwardsPoint::vartime_double_scalar_mul_basepoint(
-                &Scalar::from_bytes_mod_order(a),
-                &prime_order,
-                &Scalar::from_bytes_mod_order(b),
-            );
-            let actual = point.double_scalar_mul_basepoint_vartime(&a, &b);
-            assert_eq!(
-                actual.compress(),
-                expected.compress().to_bytes(),
-                "a {a:02x?}, b {b:02x?}"
-            );
-        }
-        assert!(
-            point
-                .double_scalar_mul_basepoint_vartime(&[0; 32], &[0; 32])
-                .is_identity()
-        );
-        assert!(
-            point
-                .double_scalar_mul_basepoint_vartime(&GROUP_ORDER, &GROUP_ORDER)
-                .is_identity()
-        );
     }
 
-    /// Decompression, negation, full addition and the double-base
-    /// multiplication agree with dalek on random points and scalars, and the
-    /// subgroup check classifies prime-order, small-order and mixed-order
-    /// points like dalek's `is_torsion_free`.
+    /// `verify_equation_vartime` holds for `R = [s]B - [k]A`, computed bit by
+    /// bit with dalek's additions, and for no other point that differs from it
+    /// by a torsion point, its sign or the basepoint. `A` runs over the torsion
+    /// points and points of prime and mixed order, and the scalars over all
+    /// 256 bits, where reducing `k` modulo `L` would be wrong.
+    #[test]
+    fn test_verify_equation_is_exact() {
+        use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
+        use curve25519_dalek::edwards::EdwardsPoint;
+        use curve25519_dalek::traits::Identity;
+
+        fn mul(p: &EdwardsPoint, scalar: &[u8; 32]) -> EdwardsPoint {
+            (0..256).rev().fold(EdwardsPoint::identity(), |acc, i| {
+                let double = acc + acc;
+                if scalar[i / 8] >> (i % 8) & 1 == 1 {
+                    double + p
+                } else {
+                    double
+                }
+            })
+        }
+        let ours = |p: &EdwardsPoint| Point::decompress(&p.compress().to_bytes()).unwrap();
+
+        let mut rng = XorShift64::new(0xd131_0ba6_98df_b5ac);
+        let small = |n: u8| {
+            let mut scalar = [0; 32];
+            scalar[0] = n;
+            scalar
+        };
+        let mut l_minus_1 = GROUP_ORDER;
+        l_minus_1[0] -= 1;
+        // 4 L + 4, for which halving must avoid `v = L`.
+        let mut four_l = [0; 32];
+        let mut carry = 4;
+        for (out, byte) in four_l.iter_mut().zip(GROUP_ORDER) {
+            carry += u16::from(byte) * 4;
+            *out = carry as u8;
+            carry >>= 8;
+        }
+        let mut scalars = vec![
+            (four_l, small(1)),
+            (small(0), small(0)),
+            (small(1), small(0)),
+            (small(0), small(1)),
+            (small(8), small(3)),
+            (l_minus_1, l_minus_1),
+            (GROUP_ORDER, GROUP_ORDER),
+            ([0xff; 32], [0xff; 32]),
+        ];
+        for _ in 0..if cfg!(miri) { 1 } else { 24 } {
+            let wide = (rng.next_bytes32(), rng.next_bytes32());
+            let reduce = |x| Scalar::from_bytes_mod_order(x).to_bytes();
+            scalars.push(wide);
+            scalars.push((reduce(wide.1), reduce(wide.0)));
+        }
+
+        let prime_order =
+            ED25519_BASEPOINT_TABLE * &Scalar::from_bytes_mod_order(rng.next_bytes32());
+        // Miri takes about a second for each equation.
+        let step = if cfg!(miri) { 5 } else { 1 };
+        let torsion = || EIGHT_TORSION.iter().step_by(step);
+        let points: Vec<EdwardsPoint> = torsion()
+            .copied()
+            .chain(torsion().map(|t| prime_order + t))
+            .collect();
+        for (k, s) in scalars.iter().step_by(step) {
+            let sb = mul(&ED25519_BASEPOINT_POINT, s);
+            for a in &points {
+                let r = sb - mul(a, k);
+                let a = ours(a);
+                for t in torsion() {
+                    for other in [r + t, t - r, r + t + ED25519_BASEPOINT_POINT] {
+                        assert_eq!(
+                            verify_equation_vartime(&a, &ours(&other), k, s),
+                            other == r,
+                            "A {:02x?}, R {:02x?}, k {k:02x?}, s {s:02x?}",
+                            a.compress(),
+                            other.compress().to_bytes()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Decompression, negation and full addition agree with dalek on random
+    /// points, signature equations hold as they should, and the subgroup check
+    /// classifies prime-order, small-order and mixed-order points like dalek's
+    /// `is_torsion_free`.
     #[test]
     fn test_vartime_operations_match_dalek() {
         use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
@@ -1598,13 +1780,19 @@ mod tests {
             let point = Point::decompress(&encoded).expect("valid point");
             assert_eq!(point.compress(), encoded, "decompress {i}");
 
-            let expected = EdwardsPoint::vartime_double_scalar_mul_basepoint(&a, &dalek_point, &b);
-            let actual = point.double_scalar_mul_basepoint_vartime(&a.to_bytes(), &b.to_bytes());
-            assert_eq!(
-                actual.compress(),
-                expected.compress().to_bytes(),
-                "straus {i}"
+            let (a, b) = (a.to_bytes(), b.to_bytes());
+            let r = EdwardsPoint::vartime_double_scalar_mul_basepoint(
+                &-Scalar::from_bytes_mod_order(a),
+                &dalek_point,
+                &Scalar::from_bytes_mod_order(b),
             );
+            let r = r.compress().to_bytes();
+            let [r_point, again] = Point::decompress_pair([&r, &encoded]).map(Option::unwrap);
+            assert_eq!(r_point.compress(), r, "decompress_pair {i}");
+            assert_eq!(again.compress(), encoded, "decompress_pair {i}");
+            assert!(verify_equation_vartime(&point, &r_point, &a, &b), "{i}");
+            assert!(!verify_equation_vartime(&point, &r_point, &b, &a), "{i}");
+            assert!(!verify_equation_vartime(&r_point, &point, &a, &b), "{i}");
 
             let negated = point.add_projective_niels(&point.neg().to_projective_niels());
             assert!(negated.is_identity(), "neg/add {i}");
@@ -1627,29 +1815,6 @@ mod tests {
                     .compress()
                     .to_bytes(),
                 "projective double {i}"
-            );
-            // Scalars whose only nonzero NAF digit is at index 0 (the loop
-            // body never runs; the final step alone produces the result).
-            for (sa, sb) in [(1u64, 0u64), (0, 1), (1, 1)] {
-                let sa = Scalar::from(sa);
-                let sb = Scalar::from(sb);
-                assert_eq!(
-                    point
-                        .double_scalar_mul_basepoint_vartime(&sa.to_bytes(), &sb.to_bytes())
-                        .compress(),
-                    EdwardsPoint::vartime_double_scalar_mul_basepoint(&sa, &dalek_point, &sb)
-                        .compress()
-                        .to_bytes(),
-                    "digit-0-only {i}"
-                );
-            }
-            // Only the basepoint part.
-            assert_eq!(
-                Point::IDENTITY
-                    .double_scalar_mul_basepoint_vartime(&[0; 32], &b.to_bytes())
-                    .compress(),
-                (ED25519_BASEPOINT_TABLE * &b).compress().to_bytes(),
-                "basepoint only {i}"
             );
         }
 
@@ -1691,6 +1856,26 @@ mod tests {
             let ours = Point::decompress(&bytes);
             let theirs = CompressedEdwardsY(bytes).decompress();
             assert_eq!(ours.is_some(), theirs.is_some(), "{bytes:02x?}");
+            // Next to a point that decodes and to one that does not.
+            for (other, valid) in [(1, true), (2, false)] {
+                let mut other_bytes = [0; 32];
+                other_bytes[0] = other;
+                for pair in [[&bytes, &other_bytes], [&other_bytes, &bytes]] {
+                    let decoded = Point::decompress_pair(pair);
+                    for (point, encoding) in decoded.iter().zip(pair) {
+                        let expected = Point::decompress(encoding);
+                        assert_eq!(
+                            point.map(|p| p.compress()),
+                            expected.map(|p| p.compress()),
+                            "{encoding:02x?}"
+                        );
+                    }
+                    assert_eq!(
+                        decoded[usize::from(pair[1] == &other_bytes)].is_some(),
+                        valid
+                    );
+                }
+            }
             if let (Some(p), Some(d)) = (ours, theirs) {
                 assert_eq!(p.compress(), d.compress().to_bytes());
                 assert_eq!(p.is_torsion_free(), d.is_torsion_free(), "{bytes:02x?}");
