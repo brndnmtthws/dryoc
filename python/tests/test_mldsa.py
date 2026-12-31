@@ -9,16 +9,10 @@ from dryoc.sign import mldsa65, mldsa87
 PARAMETER_SETS = [pytest.param(mldsa65, id="mldsa65"), pytest.param(mldsa87, id="mldsa87")]
 
 
-@pytest.mark.parametrize(
-    ("module", "fixture"),
-    [
-        (mldsa65, "mldsa65_acvp_siggen.txt"),
-        (mldsa87, "mldsa87_acvp_siggen.txt"),
-    ],
-    ids=["mldsa65", "mldsa87"],
-)
-def test_acvp_keygen_and_verify(module, fixture: str) -> None:
-    for record in load_vectors(fixture, algorithm="mldsa"):
+@pytest.mark.parametrize("module", PARAMETER_SETS)
+def test_acvp_keygen_and_verify(module) -> None:
+    parameter_set = module.__name__.rpartition(".")[2]
+    for record in load_vectors(f"{parameter_set}_acvp_siggen.txt", algorithm="mldsa"):
         seed = bytes.fromhex(record["seed"])
         public_key = bytes.fromhex(record["pk"])
         signature = bytes.fromhex(record["signature"])

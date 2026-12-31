@@ -2,6 +2,7 @@
 hashlib protocol."""
 
 import hashlib
+import threading
 
 import pytest
 
@@ -29,8 +30,8 @@ def test_fixed_hashes_match_hashlib(cls, oneshot, name, digest_size, block_size)
         assert h.hexdigest() == expected.hexdigest()
 
 
-@pytest.mark.parametrize(("cls", "oneshot", "name", "digest_size", "block_size"), FIXED)
-def test_hashlib_protocol(cls, oneshot, name, digest_size, block_size) -> None:
+@pytest.mark.parametrize(("cls", "oneshot", "name"), [row[:3] for row in FIXED])
+def test_hashlib_protocol(cls, oneshot, name) -> None:
     h = cls()
     for chunk in (b"a", bytearray(b"b" * 200), memoryview(b"c" * 5000)):
         h.update(chunk)
@@ -107,10 +108,6 @@ def ptn(length: int) -> bytes:
     return bytes(i % 251 for i in range(length))
 
 
-def unhex(spaced: str) -> bytes:
-    return bytes.fromhex(spaced.replace(" ", ""))
-
-
 # RFC 9861 section 5 (as vendored in dryoc's Rust tests).
 TURBOSHAKE128 = [
     (
@@ -145,22 +142,20 @@ TURBOSHAKE256 = [
 ]
 
 
-@pytest.mark.parametrize(("message", "domain", "length", "expected"), TURBOSHAKE128)
-def test_turboshake128_rfc9861(message: bytes, domain: int, length: int, expected: str) -> None:
-    assert dhash.turboshake128(message, length, domain=domain) == unhex(expected)
-    assert dhash.TurboShake128(message, domain=domain).digest(length) == unhex(expected)
-
-
-@pytest.mark.parametrize(("message", "domain", "length", "expected"), TURBOSHAKE256)
-def test_turboshake256_rfc9861(message: bytes, domain: int, length: int, expected: str) -> None:
-    assert dhash.turboshake256(message, length, domain=domain) == unhex(expected)
-    assert dhash.TurboShake256(message, domain=domain).digest(length) == unhex(expected)
+@pytest.mark.parametrize(
+    ("cls", "oneshot", "message", "domain", "length", "expected"),
+    [(dhash.TurboShake128, dhash.turboshake128, *row) for row in TURBOSHAKE128]
+    + [(dhash.TurboShake256, dhash.turboshake256, *row) for row in TURBOSHAKE256],
+)
+def test_turboshake_rfc9861(cls, oneshot, message, domain, length, expected) -> None:
+    assert oneshot(message, length, domain=domain) == bytes.fromhex(expected)
+    assert cls(message, domain=domain).digest(length) == bytes.fromhex(expected)
 
 
 def test_turboshake_long_output_tail_rfc9861() -> None:
     reader = dhash.TurboShake128().reader()
     reader.read(10032 - 32)
-    assert reader.read(32) == unhex(
+    assert reader.read(32) == bytes.fromhex(
         "A3B9B0385900CE761F22AED548E754DA10A5242D62E8C658E3F3A923A7555607"
     )
 
@@ -174,8 +169,6 @@ def test_xof_domain_bounds(domain: int) -> None:
 
 
 def test_concurrent_updates_to_one_hasher_are_serialized() -> None:
-    import threading
-
     # Each update is large enough to run with the GIL released.
     chunk = bytes(range(256)) * 64
     shared = dhash.Blake2b()
