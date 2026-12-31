@@ -16,6 +16,7 @@
 //!   non-adjacent forms, with branches on the digits.
 //!
 //! [`Point::is_torsion_free`] checks subgroup membership without one.
+//! [`scalar`] is the arithmetic modulo the basepoint order.
 //!
 //! Both tables are precomputed constants in [`tables`].
 
@@ -32,6 +33,7 @@ mod edwards25519_neon;
 mod edwards25519_x86_64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 mod fixed_base_ifma;
+pub(crate) mod scalar;
 mod tables;
 
 use tables::TABLES;
