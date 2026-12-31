@@ -5,7 +5,7 @@
 //! multiply-by-121666 are the register-only `asm!` blocks of `fe25519_aarch64`;
 //! elsewhere they are the equivalent `u128` schoolbook products of
 //! `fe25519_soft`. On AArch64 the X25519 ladder and the basepoint
-//! multiplication's additions instead run on the four-limb [`Fe64`] of
+//! multiplication's additions instead run on the four-limb `Fe64` of
 //! `fe64_aarch64`, whose products take fewer multiplies. On AArch64 and on
 //! x86-64 with BMI2, inversion uses Bernstein-Yang divsteps (`safegcd`). Every
 //! operation is branch-free and its memory access pattern is independent of the
@@ -26,6 +26,8 @@ mod fe64_aarch64;
 #[cfg(all(target_arch = "aarch64", not(miri)))]
 pub(crate) use fe64_aarch64::Fe64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod avx2;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
 pub(crate) mod ifma;
 #[cfg(all(
     target_arch = "aarch64",
@@ -34,6 +36,8 @@ pub(crate) mod ifma;
     not(miri)
 ))]
 pub(crate) mod ladder_aarch64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod ladder_avx2;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 pub(crate) mod ladder_x86_64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]

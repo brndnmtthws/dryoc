@@ -352,7 +352,10 @@ annotated tag, which starts `publish.yml`.
   multiplications, beside the five-limb `fe25519_aarch64.rs`, and
   `fe25519/safegcd.rs` is the constant-time Bernstein-Yang inversion used
   on AArch64. Ed25519 verification halves its scalars with
-  `edwards25519/half_size.rs`; with AVX-512IFMA and AVX-512VL its ladder is
+  `edwards25519/half_size.rs`. On x86-64 with AVX2 and without AVX-512IFMA, the
+  X25519 ladder (`fe25519/ladder_avx2.rs`) and the basepoint multiplication
+  (`edwards25519/fixed_base_avx2.rs`) use a four-way field
+  (`fe25519/avx2.rs`). With AVX-512IFMA and AVX-512VL the verification ladder is
   `edwards25519/verify_ifma.rs` and its field arithmetic
   `fe25519/lanes_ifma.rs`, both for public values only.
 - `BENCHMARKS.md` and `benchmarks/`: libsodium comparison results per machine
