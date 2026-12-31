@@ -28,6 +28,10 @@ pub(super) const ZETAS: [i32; N] = {
 pub(super) struct Poly(pub(super) [i32; N]);
 
 impl Poly {
+    pub(super) const fn zero() -> Self {
+        Self([0; N])
+    }
+
     fn wipe(&mut self) {
         self.0.as_mut_slice().zeroize();
     }
@@ -40,12 +44,6 @@ impl Drop for Poly {
 }
 
 impl ZeroizeOnDrop for Poly {}
-
-impl Poly {
-    pub(super) const fn zero() -> Self {
-        Self([0; N])
-    }
-}
 
 /// Canonicalize a coefficient in [-q, q).
 #[inline(always)]
