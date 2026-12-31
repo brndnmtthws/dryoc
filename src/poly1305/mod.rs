@@ -789,24 +789,8 @@ mod tests {
     #[cfg(dryoc_native_tests)]
     mod native_tests {
         use super::*;
+        use crate::native_test_util::onetimeauth_poly1305;
         use crate::utils::test_util::XorShift64;
-
-        fn sodium_mac(key: &[u8; 32], message: &[u8]) -> [u8; BLOCK_SIZE] {
-            crate::native_test_util::init();
-            let mut tag = [0u8; BLOCK_SIZE];
-            // SAFETY: `tag` is `crypto_onetimeauth_BYTES` long, `message` is
-            // valid for its length and `key` is `crypto_onetimeauth_KEYBYTES`.
-            let rc = unsafe {
-                libsodium_sys::crypto_onetimeauth(
-                    tag.as_mut_ptr(),
-                    message.as_ptr(),
-                    message.len() as libc::c_ulonglong,
-                    key.as_ptr(),
-                )
-            };
-            assert_eq!(rc, 0);
-            tag
-        }
 
         /// Keys stressing clamping, the limb carries and the pad addition:
         /// all-ones, all-zero, the clamped bits alone, the clamped bits alone
@@ -915,7 +899,7 @@ mod tests {
                 for (data, message_name) in messages {
                     for len in lens() {
                         let message = &data[..len];
-                        let expected = sodium_mac(&key, message);
+                        let expected = onetimeauth_poly1305(message, &key);
                         assert_eq!(
                             mac(&key, &[message]),
                             expected,
