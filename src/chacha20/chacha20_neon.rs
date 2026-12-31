@@ -23,6 +23,9 @@ use core::arch::aarch64::{
 };
 
 use super::chacha20_soft as soft;
+// The macro, not `soft::double_round`, so that a kernel's loop body is one
+// macro expansion whose statement order the compiler's schedule follows.
+use super::chacha20_soft::quarter_round as scalar_quarter_round;
 use crate::aarch64::{Neon, Sve2};
 use crate::neon::{Dest, finish_lanes, load, words, xor_block};
 use crate::stream::finish_scalar_block;
@@ -286,23 +289,6 @@ macro_rules! double_round_rows {
         shift_rows!($r, 1, 2, 3);
         quarter_round!($r, 0, 1, 2, 3, $rot8);
         shift_rows!($r, 3, 2, 1);
-    };
-}
-
-/// One ChaCha20 quarter round over the four words `$a, $b, $c, $d` of the
-/// scalar `[u32; 16]` state `$x`, spelled out here (rather than calling into
-/// `soft`) so the loop body is one macro expansion whose statement order the
-/// compiler's schedule follows.
-macro_rules! scalar_quarter_round {
-    ($x:ident, $a:literal, $b:literal, $c:literal, $d:literal) => {
-        $x[$a] = $x[$a].wrapping_add($x[$b]);
-        $x[$d] = ($x[$d] ^ $x[$a]).rotate_left(16);
-        $x[$c] = $x[$c].wrapping_add($x[$d]);
-        $x[$b] = ($x[$b] ^ $x[$c]).rotate_left(12);
-        $x[$a] = $x[$a].wrapping_add($x[$b]);
-        $x[$d] = ($x[$d] ^ $x[$a]).rotate_left(8);
-        $x[$c] = $x[$c].wrapping_add($x[$d]);
-        $x[$b] = ($x[$b] ^ $x[$c]).rotate_left(7);
     };
 }
 

@@ -5,7 +5,7 @@
 //! rounds come from the `asm!` block in `chacha20_aarch64`.
 
 /// One ChaCha20 quarter round over the four words `$a, $b, $c, $d` of `$x`.
-#[cfg(any(not(target_arch = "aarch64"), miri, test))]
+#[cfg(any(not(target_arch = "aarch64"), target_endian = "little", miri, test))]
 macro_rules! quarter_round {
     ($x:ident, $a:literal, $b:literal, $c:literal, $d:literal) => {
         $x[$a] = $x[$a].wrapping_add($x[$b]);
@@ -18,6 +18,8 @@ macro_rules! quarter_round {
         $x[$b] = ($x[$b] ^ $x[$c]).rotate_left(7);
     };
 }
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+pub(super) use quarter_round;
 
 /// One ChaCha20 double round (a column round followed by a diagonal round).
 #[cfg(any(not(target_arch = "aarch64"), miri, test))]
@@ -113,19 +115,14 @@ pub(super) fn hchacha20(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::test_util::XorShift64;
 
     /// The register-scheduled rounds agree with the portable double rounds.
     #[test]
     fn test_rounds_match_portable() {
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rng = XorShift64::new(0x9e37_79b9_7f4a_7c15);
         for _ in 0..200 {
-            let mut x = [0u32; 16];
-            for word in &mut x {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                *word = (seed >> 32) as u32;
-            }
+            let mut x: [u32; 16] = core::array::from_fn(|_| rng.next_u64() as u32);
             let mut expected = x;
             for _ in 0..10 {
                 double_round(&mut expected);

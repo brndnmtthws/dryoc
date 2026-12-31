@@ -756,8 +756,7 @@ impl HChaCha20 {
     }
 }
 
-/// XORs the keystream for blocks `counter .. counter + LANES512` into
-/// `output`; see [`xor_chunk_avx2`] for the `output`/`partial` contract.
+/// XORs the keystream for blocks `counter .. counter + LANES512` into `dest`.
 ///
 /// One 16-block lane set in 16 of the 32 `zmm` registers, so nothing spills,
 /// and each rotation is a single `vprold`: a quarter round is twelve
