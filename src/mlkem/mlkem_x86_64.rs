@@ -7,7 +7,8 @@
 //! hi(lo(x * zeta * q^-1) * q)` from `vpmullw`/`vpmulhw` (with `zeta * q^-1`
 //! precomputed), and the Barrett quotient is `vpmulhw` by the multiplier
 //! followed by an arithmetic shift of 10, so every coefficient matches
-//! `mlkem_soft.rs` exactly.
+//! `mlkem_soft.rs` exactly, except in the base multiplication (see
+//! [`basemul_rows_avx2_unchecked`]).
 //!
 //! Each NTT runs in two register-resident passes over memory. The layers
 //! of span 128, 64 and 32 pair whole vectors and only combine vectors of
@@ -24,8 +25,8 @@
 //! samplers, whose input is public.
 //!
 //! Zeroization: the kernels work in place on the caller's polynomials, which
-//! [`super`] keeps in `Zeroizing` buffers or wipes explicitly when they hold
-//! secrets. The vectors of a pass live in registers and in the few spill
+//! [`super`] keeps in `WideZeroizing` buffers or wipes explicitly when they
+//! hold secrets. The vectors of a pass live in registers and in the few spill
 //! slots the compiler adds (see [`ntt_avx2_unchecked`]). Rust cannot reliably
 //! wipe those, and wiping them would force the values into memory, so the
 //! kernels add no wipes of their own.
@@ -48,7 +49,7 @@ use core::arch::x86_64::{
     _mm512_permutexvar_epi8, _mm512_set1_epi16,
 };
 
-use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS};
+use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS, ZETAS_QINV};
 use super::{N, POLYBYTES, Poly, Q, REJ_COMPRESS, REJ_COUNT};
 use crate::x86_64::{
     Avx2, Avx512Vbmi2, load, load_i16s, load_part512, load128, load512, store, store_i16s,
@@ -200,17 +201,6 @@ impl Kernel {
         }
     }
 }
-
-/// `ZETAS[i] * q^-1 mod 2^16`, the low-product factor of each twiddle.
-static ZETAS_QINV: [i16; 128] = {
-    let mut table = [0i16; 128];
-    let mut i = 0;
-    while i < 128 {
-        table[i] = ZETAS[i].wrapping_mul(QINV);
-        i += 1;
-    }
-    table
-};
 
 /// Per-lane twiddle factors for one layer, one row per vector pair
 /// `m in 0..8` (coefficients `32 * m .. 32 * m + 32`), with each factor's

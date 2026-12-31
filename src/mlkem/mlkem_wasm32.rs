@@ -43,7 +43,8 @@ use core::arch::wasm32::{
     i32x4_extmul_high_i16x8, i32x4_extmul_low_i16x8, i32x4_shuffle, i64x2_shuffle, v128,
 };
 
-use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, ZETAS};
+use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, ZETAS, ZETAS_QINV};
+use super::vec128::{BASEMUL, INVNTT_LEN2, INVNTT_LEN4, NTT_LEN2, NTT_LEN4, Twiddle, pairs, rows};
 use super::{Poly, Q};
 use crate::wasm32::{load_i16s as load, store_i16s as store};
 
@@ -86,68 +87,6 @@ impl Kernel {
         basemul_acc(r, a, b)
     }
 }
-
-/// Per-lane twiddle factors with their Montgomery multipliers `zeta * q^-1
-/// mod 2^16`, so a product by a twiddle needs no low multiply by `q^-1`.
-#[derive(Clone, Copy)]
-struct Twiddle {
-    zeta: [i16; 8],
-    zeta_qinv: [i16; 8],
-}
-
-/// `ZETAS[i] * q^-1 mod 2^16`, for the layers that use one twiddle per
-/// vector.
-const ZETAS_QINV: [i16; 128] = {
-    let mut table = [0; 128];
-    let mut i = 0;
-    while i < 128 {
-        table[i] = ZETAS[i].wrapping_mul(QINV);
-        i += 1;
-    }
-    table
-};
-
-/// Sixteen per-lane twiddle vectors, one per pair of coefficient vectors
-/// `p`: lane `l` holds `ZETAS[base + i]` (or `ZETAS[base - i]` when
-/// `descending`) for `i = step * p + l / (8 / step)`, i.e. `step` twiddles
-/// per pair, each repeated over `8 / step` lanes; with `alternate`, odd
-/// lanes are negated.
-const fn twiddles(base: usize, step: usize, descending: bool, alternate: bool) -> [Twiddle; 16] {
-    let mut table = [Twiddle {
-        zeta: [0; 8],
-        zeta_qinv: [0; 8],
-    }; 16];
-    let mut p = 0;
-    while p < 16 {
-        let mut l = 0;
-        while l < 8 {
-            let i = step * p + l / (8 / step);
-            let zeta = ZETAS[if descending { base - i } else { base + i }];
-            let zeta = if alternate && l % 2 == 1 { -zeta } else { zeta };
-            table[p].zeta[l] = zeta;
-            table[p].zeta_qinv[l] = zeta.wrapping_mul(QINV);
-            l += 1;
-        }
-        p += 1;
-    }
-    table
-}
-
-/// Forward layer `len = 4` on the pair regrouped as `[0..4, 8..12]` and
-/// `[4..8, 12..16]`: blocks `2p` and `2p + 1`.
-static NTT_LEN4: [Twiddle; 16] = twiddles(32, 2, false, false);
-/// Forward layer `len = 2` on the pair regrouped as 32-bit lanes `[0, 4, 8,
-/// 12]` and `[2, 6, 10, 14]`: blocks `4p .. 4p + 4`.
-static NTT_LEN2: [Twiddle; 16] = twiddles(64, 4, false, false);
-/// Inverse layer `len = 2`, same grouping as [`NTT_LEN2`], twiddles from the
-/// top of the table down.
-static INVNTT_LEN2: [Twiddle; 16] = twiddles(127, 4, true, false);
-/// Inverse layer `len = 4`, same grouping as [`NTT_LEN4`].
-static INVNTT_LEN4: [Twiddle; 16] = twiddles(63, 2, true, false);
-/// Base multiplication on the even/odd coefficients of sixteen: lane `m` is
-/// the degree-one residue `m`, of group `4p + m / 2`, whose modulus is
-/// `X^2 - zeta` for even `m` and `X^2 + zeta` for odd `m`.
-static BASEMUL: [Twiddle; 16] = twiddles(64, 4, false, true);
 
 /// Loads a per-lane twiddle vector and its Montgomery multipliers.
 #[inline(always)]
@@ -295,12 +234,6 @@ fn each_pair(v: &mut [v128; 8], p: usize, f: impl Fn(v128, v128, usize) -> (v128
     (v[6], v[7]) = f(v[6], v[7], p + 3);
 }
 
-/// The polynomial as 32 rows of eight coefficients.
-#[inline(always)]
-fn rows(r: &mut Poly) -> &mut [[i16; 8]; 32] {
-    r.as_chunks_mut::<8>().0.try_into().unwrap()
-}
-
 /// `mlkem_soft::ntt`.
 fn ntt(r: &mut Poly) {
     let rows = rows(r);
@@ -352,12 +285,6 @@ fn invntt_tomont(r: &mut Poly) {
             store(&mut rows[j + 4 * m], fqmul(*v, f, f_qinv));
         }
     }
-}
-
-/// The polynomial as sixteen pairs of rows of eight coefficients.
-#[inline(always)]
-fn pairs(r: &Poly) -> &[[[i16; 8]; 2]; 16] {
-    r.as_chunks::<8>().0.as_chunks::<2>().0.try_into().unwrap()
 }
 
 /// `mlkem_soft::basemul_acc`, sixteen coefficients at a time with the even
@@ -416,7 +343,7 @@ mod tests {
     use super::*;
     use crate::mlkem::mlkem_soft;
 
-    /// Lane `i` of `v`.
+    /// The lanes of `v`.
     fn lanes(v: v128) -> [i16; 8] {
         let mut out = [0; 8];
         store(&mut out, v);

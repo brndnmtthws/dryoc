@@ -2,15 +2,15 @@
 //!
 //! These are the reference algorithms for the kernel operations in
 //! [`super`]: the forward and inverse NTT and the NTT-domain multiply-add.
-//! The vector backends compute exactly the same values lane by lane, so
-//! every intermediate coefficient, not just the final result, agrees with
-//! this file. Arithmetic is on signed 16-bit coefficients modulo `q = 3329`
+//! The vector backends compute the same values lane by lane, except that
+//! their multiply-add may give 0 where this file gives `q` or the reverse.
+//! Arithmetic is on signed 16-bit coefficients modulo `q = 3329`
 //! with Montgomery multiplication (`R = 2^16`) and a flooring Barrett
 //! reduction; both are branch-free.
 //!
 //! Zeroization: every operation works in place on the caller's polynomials,
-//! which [`super`] keeps in `Zeroizing` buffers or wipes explicitly when they
-//! hold secrets. The working values are locals of inlined helpers, so they
+//! which [`super`] keeps in `WideZeroizing` buffers or wipes explicitly when
+//! they hold secrets. The working values are locals of inlined helpers, so they
 //! live only in registers and spill slots. Rust cannot reliably wipe those,
 //! and wiping them would force them into memory, so these functions add no
 //! wipes of their own. At opt-level `z` and `s` the operations themselves
@@ -57,6 +57,23 @@ const fn zetas() -> [i16; 128] {
     }
     table
 }
+
+/// `ZETAS[i] * q^-1 mod 2^16`, for the vector backends: a product by a
+/// constant then needs no low multiply by `q^-1`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little", not(miri)),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+pub(super) static ZETAS_QINV: [i16; 128] = {
+    let mut table = [0; 128];
+    let mut i = 0;
+    while i < 128 {
+        table[i] = ZETAS[i].wrapping_mul(QINV);
+        i += 1;
+    }
+    table
+};
 
 /// Montgomery reduction: `a * R^-1 mod q` in `(-q, q)` for `|a| < q * 2^15`.
 ///

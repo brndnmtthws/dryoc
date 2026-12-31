@@ -58,6 +58,11 @@ mod mlkem_soft;
 mod mlkem_wasm32;
 #[cfg(target_arch = "x86_64")]
 mod mlkem_x86_64;
+#[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little", not(miri)),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+mod vec128;
 
 /// Coefficients per polynomial.
 pub(crate) const N: usize = 256;
@@ -94,7 +99,7 @@ pub(crate) enum Arith {
     Soft,
     /// The NEON kernels in `mlkem_neon.rs`.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    Neon(mlkem_neon::Kernel),
+    Neon(crate::aarch64::Neon),
     /// The runtime-detected AVX2 kernels in `mlkem_x86_64.rs`.
     #[cfg(target_arch = "x86_64")]
     X86_64(mlkem_x86_64::Kernel),
@@ -108,8 +113,8 @@ impl Arith {
     #[inline]
     pub(crate) fn detect() -> Self {
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        if let Some(kernel) = mlkem_neon::detect() {
-            return Self::Neon(kernel);
+        if let Some(neon) = crate::aarch64::Neon::new() {
+            return Self::Neon(neon);
         }
         #[cfg(target_arch = "x86_64")]
         if let Some(kernel) = mlkem_x86_64::detect() {
@@ -127,7 +132,7 @@ impl Arith {
     pub(crate) fn all() -> alloc::vec::Vec<Self> {
         let all = core::iter::once(Self::Soft);
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        let all = all.chain(mlkem_neon::Kernel::all().into_iter().map(Self::Neon));
+        let all = all.chain(crate::aarch64::Neon::new().map(Self::Neon));
         #[cfg(target_arch = "x86_64")]
         let all = all.chain(mlkem_x86_64::Kernel::all().into_iter().map(Self::X86_64));
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -140,7 +145,7 @@ impl Arith {
         match self {
             Self::Soft => mlkem_soft::ntt(r),
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.ntt(r),
+            Self::Neon(neon) => mlkem_neon::ntt(neon, r),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.ntt(r),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -153,7 +158,7 @@ impl Arith {
         match self {
             Self::Soft => mlkem_soft::invntt_tomont(r),
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.invntt_tomont(r),
+            Self::Neon(neon) => mlkem_neon::invntt_tomont(neon, r),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.invntt_tomont(r),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -166,7 +171,7 @@ impl Arith {
         match self {
             Self::Soft => mlkem_soft::basemul_acc(r, a, b),
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.basemul_acc(r, a, b),
+            Self::Neon(neon) => mlkem_neon::basemul_rows(neon, [r], [a], b),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.basemul_rows([r], [a], b),
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -180,10 +185,9 @@ impl Arith {
     fn basemul_rows<const R: usize>(self, r: [&mut Poly; R], a: [&PolyVec; R], b: &PolyVec) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.basemul_rows(r, a, b),
+            Self::Neon(neon) => mlkem_neon::basemul_rows(neon, r, a, b),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.basemul_rows(r, a, b),
-            #[allow(unreachable_patterns)]
             _ => {
                 for (r, a) in r.into_iter().zip(a) {
                     self.basemul_acc(r, a, b);
@@ -201,10 +205,9 @@ impl Arith {
     fn add_reduce<const M: usize>(self, r: &mut Poly, addends: [&Poly; M]) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.add_reduce(r, addends),
+            Self::Neon(neon) => mlkem_neon::add_reduce(neon, r, addends),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.add_reduce(r, addends),
-            #[allow(unreachable_patterns)]
             _ => {
                 for a in addends {
                     poly_add_assign(r, a);
@@ -220,10 +223,9 @@ impl Arith {
     fn tomont_add_reduce(self, r: &mut Poly, a: &Poly) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.tomont_add_reduce(r, a),
+            Self::Neon(neon) => mlkem_neon::tomont_add_reduce(neon, r, a),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.tomont_add_reduce(r, a),
-            #[allow(unreachable_patterns)]
             _ => {
                 poly_tomont(r);
                 poly_add_assign(r, a);
@@ -237,10 +239,9 @@ impl Arith {
     fn reduce(self, r: &mut Poly) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.reduce(r),
+            Self::Neon(neon) => mlkem_neon::reduce(neon, r),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.reduce(r),
-            #[allow(unreachable_patterns)]
             _ => poly_reduce(r),
         }
     }
@@ -280,14 +281,17 @@ impl Arith {
     fn compress_u(self, bytes: &mut [u8; POLYVEC_COMPRESSEDBYTES], u: &PolyVec) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => {
-                kernel.compress10(bytes.as_chunks_mut().0, u.as_flattened().as_chunks().0);
+            Self::Neon(neon) => {
+                mlkem_neon::compress10(
+                    neon,
+                    bytes.as_chunks_mut().0,
+                    u.as_flattened().as_chunks().0,
+                );
             }
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => {
                 kernel.compress10(bytes.as_chunks_mut().0, u.as_flattened().as_chunks().0);
             }
-            #[allow(unreachable_patterns)]
             _ => compress_u(bytes, u),
         }
     }
@@ -297,14 +301,13 @@ impl Arith {
     fn decompress_u(self, u: &mut PolyVec, bytes: &[u8; POLYVEC_COMPRESSEDBYTES]) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => {
-                kernel.decompress10(u.as_flattened_mut().as_chunks_mut().0, bytes);
+            Self::Neon(neon) => {
+                mlkem_neon::decompress10(neon, u.as_flattened_mut().as_chunks_mut().0, bytes);
             }
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => {
                 kernel.decompress10(u.as_flattened_mut().as_chunks_mut().0, bytes.as_chunks().0);
             }
-            #[allow(unreachable_patterns)]
             _ => decompress_u(u, bytes),
         }
     }
@@ -314,10 +317,9 @@ impl Arith {
     fn compress_v(self, bytes: &mut [u8; 128], v: &Poly) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.compress4(bytes, v),
+            Self::Neon(neon) => mlkem_neon::compress4(neon, bytes, v),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.compress4(bytes, v),
-            #[allow(unreachable_patterns)]
             _ => compress_v(bytes, v),
         }
     }
@@ -347,10 +349,9 @@ impl Arith {
     fn poly_to_msg(self, m: &mut [u8; 32], a: &Poly) {
         match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.poly_to_msg(m, a),
+            Self::Neon(neon) => mlkem_neon::poly_to_msg(neon, m, a),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.poly_to_msg(m, a),
-            #[allow(unreachable_patterns)]
             _ => poly_to_msg(m, a),
         }
     }
@@ -381,10 +382,9 @@ impl Arith {
     fn rej_uniform(self, poly: &mut Poly, filled: &mut usize, bytes: &[u8]) {
         let used = match self {
             #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-            Self::Neon(kernel) => kernel.rej_uniform(poly, filled, bytes),
+            Self::Neon(neon) => mlkem_neon::rej_uniform(neon, poly, filled, bytes),
             #[cfg(target_arch = "x86_64")]
             Self::X86_64(kernel) => kernel.rej_uniform(poly, filled, bytes),
-            #[allow(unreachable_patterns)]
             _ => 0,
         };
         rej_uniform(poly, filled, &bytes[used..]);
