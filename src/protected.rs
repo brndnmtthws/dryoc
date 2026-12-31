@@ -387,30 +387,16 @@ mod ptypes {
     pub type LockedBytes = Locked<super::HeapBytes>;
 }
 
-/// Copies `src` into a fresh locked allocation. Shared by the [`Clone`]
-/// impls for `Locked` and `LockedRO`; the latter read-only-protects the copy
-/// afterwards.
-fn clone_into_locked<
-    S: Bytes,
-    T: Zeroize + NewBytes + ResizableBytes + Lockable<T> + NewLocked<T>,
->(
-    src: &S,
-) -> Protected<T, traits::ReadWrite, traits::Locked> {
-    let mut cloned = T::new_locked().expect("unable to create new locked instance");
-    cloned.resize(src.len(), 0);
-    cloned.as_mut_slice().copy_from_slice(src.as_slice());
-    cloned
-}
-
 impl<T: Zeroize + NewBytes + ResizableBytes + Lockable<T> + NewLocked<T>> Clone for Locked<T> {
     fn clone(&self) -> Self {
-        clone_into_locked(self)
+        T::from_slice_into_locked(self).expect("unable to create new locked instance")
     }
 }
 
 impl<T: Zeroize + NewBytes + ResizableBytes + Lockable<T> + NewLocked<T>> Clone for LockedRO<T> {
     fn clone(&self) -> Self {
-        clone_into_locked(self)
+        T::from_slice_into_locked(self)
+            .expect("unable to create new locked instance")
             .mprotect_readonly()
             .expect("unable to protect readonly")
     }
@@ -431,6 +417,16 @@ impl<T: Zeroize + NewBytes + Clone> Clone for UnlockedRO<T> {
 }
 
 pub use ptypes::*;
+
+/// Returns the last OS error unless the OS call just made was `ok`. No other
+/// call may come between them, since it could replace the error.
+fn os_result(ok: bool) -> Result<(), std::io::Error> {
+    if ok {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
 
 // Rustdoc also includes this module with `std` alone. The Windows bindings
 // are available only when `protected` is enabled.
@@ -459,10 +455,7 @@ fn dryoc_mlock(region: int::Region) -> Result<(), std::io::Error> {
         // allocation. The OS only pins the mapped pages for this address range
         // and reports failure via `ret`.
         let ret = unsafe { c_mlock(region.ptr() as *const c_void, region.len) };
-        match ret {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
+        os_result(ret == 0)
     }
     #[cfg(all(windows, feature = "protected"))]
     {
@@ -473,11 +466,7 @@ fn dryoc_mlock(region: int::Region) -> Result<(), std::io::Error> {
         // allocation. `VirtualLock` pins the corresponding pages and reports
         // failure through its return value.
         let res = unsafe { VirtualLock(region.ptr() as LPVOID, region.len) };
-        if res != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
+        os_result(res != 0)
     }
 }
 
@@ -505,10 +494,7 @@ fn dryoc_munlock(region: int::Region) -> Result<(), std::io::Error> {
         // allocation. The OS unpins the mapped pages for this address range
         // and reports failure via `ret`.
         let ret = unsafe { c_munlock(region.ptr() as *const c_void, region.len) };
-        match ret {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
+        os_result(ret == 0)
     }
     #[cfg(all(windows, feature = "protected"))]
     {
@@ -519,11 +505,7 @@ fn dryoc_munlock(region: int::Region) -> Result<(), std::io::Error> {
         // allocation. `VirtualUnlock` unpins the corresponding pages and
         // reports failure via `res`.
         let res = unsafe { VirtualUnlock(region.ptr() as LPVOID, region.len) };
-        if res != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
+        os_result(res != 0)
     }
 }
 
@@ -551,10 +533,7 @@ fn dryoc_mprotect_ptr(
         // SAFETY: Callers pass page-aligned ranges from protected allocations.
         // `mprotect` changes page permissions and reports errors via `ret`.
         let ret = unsafe { c_mprotect(data as *mut c_void, len, prot) };
-        match ret {
-            0 => Ok(()),
-            _ => Err(std::io::Error::last_os_error()),
-        }
+        os_result(ret == 0)
     }
     #[cfg(all(windows, feature = "protected"))]
     {
@@ -573,11 +552,7 @@ fn dryoc_mprotect_ptr(
         // `VirtualProtect` changes page permissions and reports errors via
         // `res`.
         let res = unsafe { VirtualProtect(data as LPVOID, len, protect, &mut old) };
-        if res != 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        }
+        os_result(res != 0)
     }
 }
 
@@ -604,24 +579,22 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> Protecte
         }
     }
 
-    fn swap_some_or_err<F, OPM: traits::ProtectMode, OLM: traits::LockMode>(
-        &mut self,
-        f: F,
-    ) -> Result<Protected<A, OPM, OLM>, error::Error>
-    where
-        F: Fn(&mut int::InternalData<A>) -> Result<Protected<A, OPM, OLM>, error::Error>,
-    {
-        match &mut self.i {
-            Some(d) => {
-                let mut new = f(d)?;
-                // swap into new struct
-                std::mem::swap(&mut new.i, &mut self.i);
-                Ok(new)
-            }
-            _ => Err(error::Error::invalid_state(
+    /// Moves the value into the typestate `OPM`/`OLM` after `apply` has made
+    /// the OS call for it and recorded the new state. If `apply` fails, the
+    /// value is dropped in its current state, which wipes it.
+    fn transition<OPM: traits::ProtectMode, OLM: traits::LockMode>(
+        mut self,
+        apply: impl FnOnce(&mut int::InternalData<A>) -> Result<(), std::io::Error>,
+    ) -> Result<Protected<A, OPM, OLM>, error::Error> {
+        let Some(data) = &mut self.i else {
+            return Err(error::Error::invalid_state(
                 crate::ErrorContext::ProtectedMemory,
-            )),
-        }
+            ));
+        };
+        apply(data)?;
+        let mut new = Protected::new();
+        new.i = self.i.take();
+        Ok(new)
     }
 
     /// Returns the inner buffer. The `None` case is unreachable: `self.i` is
@@ -645,12 +618,11 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> Protecte
 impl<A: Zeroize + Bytes, PM: traits::ProtectMode> Unlock<A, PM>
     for Protected<A, PM, traits::Locked>
 {
-    fn munlock(mut self) -> Result<Protected<A, PM, traits::Unlocked>, error::Error> {
-        self.swap_some_or_err(|old| {
-            dryoc_munlock(old.region())?;
-            // update internal state
-            old.lm = int::LockMode::Unlocked;
-            Ok(Protected::<A, PM, traits::Unlocked>::new())
+    fn munlock(self) -> Result<Protected<A, PM, traits::Unlocked>, error::Error> {
+        self.transition(|data| {
+            dryoc_munlock(data.region())?;
+            data.lm = int::LockMode::Unlocked;
+            Ok(())
         })
     }
 }
@@ -658,12 +630,11 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode> Unlock<A, PM>
 impl<A: Zeroize + Bytes + Default, PM: traits::ProtectMode> Lock<A, PM>
     for Protected<A, PM, traits::Unlocked>
 {
-    fn mlock(mut self) -> Result<Protected<A, PM, traits::Locked>, error::Error> {
-        self.swap_some_or_err(|old| {
-            dryoc_mlock(old.region())?;
-            // update internal state
-            old.lm = int::LockMode::Locked;
-            Ok(Protected::<A, PM, traits::Locked>::new())
+    fn mlock(self) -> Result<Protected<A, PM, traits::Locked>, error::Error> {
+        self.transition(|data| {
+            dryoc_mlock(data.region())?;
+            data.lm = int::LockMode::Locked;
+            Ok(())
         })
     }
 }
@@ -671,12 +642,11 @@ impl<A: Zeroize + Bytes + Default, PM: traits::ProtectMode> Lock<A, PM>
 impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> ProtectReadOnly<A, PM, LM>
     for Protected<A, PM, LM>
 {
-    fn mprotect_readonly(mut self) -> Result<Protected<A, traits::ReadOnly, LM>, error::Error> {
-        self.swap_some_or_err(|old| {
-            dryoc_mprotect(old.region(), int::ProtectMode::ReadOnly)?;
-            // update internal state
-            old.pm = int::ProtectMode::ReadOnly;
-            Ok(Protected::<A, traits::ReadOnly, LM>::new())
+    fn mprotect_readonly(self) -> Result<Protected<A, traits::ReadOnly, LM>, error::Error> {
+        self.transition(|data| {
+            dryoc_mprotect(data.region(), int::ProtectMode::ReadOnly)?;
+            data.pm = int::ProtectMode::ReadOnly;
+            Ok(())
         })
     }
 }
@@ -684,12 +654,11 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> ProtectR
 impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> ProtectReadWrite<A, PM, LM>
     for Protected<A, PM, LM>
 {
-    fn mprotect_readwrite(mut self) -> Result<Protected<A, traits::ReadWrite, LM>, error::Error> {
-        self.swap_some_or_err(|old| {
-            dryoc_mprotect(old.region(), int::ProtectMode::ReadWrite)?;
-            // update internal state
-            old.pm = int::ProtectMode::ReadWrite;
-            Ok(Protected::<A, traits::ReadWrite, LM>::new())
+    fn mprotect_readwrite(self) -> Result<Protected<A, traits::ReadWrite, LM>, error::Error> {
+        self.transition(|data| {
+            dryoc_mprotect(data.region(), int::ProtectMode::ReadWrite)?;
+            data.pm = int::ProtectMode::ReadWrite;
+            Ok(())
         })
     }
 }
@@ -698,15 +667,15 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode> ProtectNoAccess<A, PM>
     for Protected<A, PM, traits::Unlocked>
 {
     fn mprotect_noaccess(
-        mut self,
+        self,
     ) -> Result<Protected<A, traits::NoAccess, traits::Unlocked>, error::Error> {
-        self.swap_some_or_err(|old| {
-            let region = old.region();
+        self.transition(|data| {
+            let region = data.region();
             dryoc_mprotect(region, int::ProtectMode::NoAccess)?;
-            // update internal state; the bytes cannot be referenced from now on
-            old.noaccess_region = region;
-            old.pm = int::ProtectMode::NoAccess;
-            Ok(Protected::<A, traits::NoAccess, traits::Unlocked>::new())
+            // The bytes cannot be referenced from now on.
+            data.noaccess_region = region;
+            data.pm = int::ProtectMode::NoAccess;
+            Ok(())
         })
     }
 }
@@ -879,15 +848,6 @@ static PAGESIZE: LazyLock<usize> = LazyLock::new(|| {
     }
 });
 
-fn _page_round(size: usize, pagesize: usize) -> Option<usize> {
-    let rem = size % pagesize;
-    if rem == 0 {
-        Some(size)
-    } else {
-        size.checked_add(pagesize - rem)
-    }
-}
-
 fn protected_alloc_error() -> std::io::Error {
     std::io::Error::other("protected memory allocation failed")
 }
@@ -902,7 +862,9 @@ fn checked_raw_region_layout(
     user_size: usize,
     pagesize: usize,
 ) -> Result<RawRegionLayout, std::io::Error> {
-    let rounded_size = _page_round(user_size, pagesize).ok_or_else(protected_alloc_error)?;
+    let rounded_size = user_size
+        .checked_next_multiple_of(pagesize)
+        .ok_or_else(protected_alloc_error)?;
     let guard_size = pagesize.checked_mul(2).ok_or_else(protected_alloc_error)?;
     let total_size = rounded_size
         .checked_add(guard_size)
@@ -1034,7 +996,6 @@ struct ProtectedBuffer {
     base: Option<NonNull<u8>>,
     data: NonNull<u8>,
     len: usize,
-    capacity: usize,
     rounded_size: usize,
     total_size: usize,
 }
@@ -1064,7 +1025,6 @@ impl ProtectedBuffer {
             base: Some(raw.base),
             data: raw.data,
             len,
-            capacity: len,
             rounded_size: raw.rounded_size,
             total_size: raw.total_size,
         })
@@ -1076,34 +1036,16 @@ impl ProtectedBuffer {
         Ok(buffer)
     }
 
-    fn as_ptr(&self) -> *const u8 {
-        self.data.as_ptr()
-    }
-
-    fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.data.as_ptr()
-    }
-
     fn as_slice(&self) -> &[u8] {
-        debug_assert!(self.len <= self.capacity);
         // SAFETY: `data` is either a valid allocation for `len` initialized
         // bytes or a dangling non-null pointer with `len == 0`.
         unsafe { std::slice::from_raw_parts(self.data.as_ptr(), self.len) }
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
-        debug_assert!(self.len <= self.capacity);
         // SAFETY: `data` is either a valid uniquely owned allocation for `len`
         // initialized bytes or a dangling non-null pointer with `len == 0`.
         unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr(), self.len) }
-    }
-
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     fn resize(&mut self, new_len: usize, value: u8) {
@@ -1124,10 +1066,6 @@ impl ProtectedBuffer {
         std::mem::swap(self, &mut resized);
         Ok(())
     }
-
-    fn copy_from_slice(&mut self, other: &[u8]) {
-        self.as_mut_slice().copy_from_slice(other);
-    }
 }
 
 impl Default for ProtectedBuffer {
@@ -1136,7 +1074,6 @@ impl Default for ProtectedBuffer {
             base: None,
             data: NonNull::dangling(),
             len: 0,
-            capacity: 0,
             rounded_size: 0,
             total_size: 0,
         }
@@ -1152,7 +1089,7 @@ impl Clone for ProtectedBuffer {
 impl fmt::Debug for ProtectedBuffer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProtectedBuffer")
-            .field("len", &self.len())
+            .field("len", &self.len)
             .field("contents", &"[REDACTED]")
             .finish()
     }
@@ -1175,13 +1112,11 @@ impl Zeroize for ProtectedBuffer {
 impl Drop for ProtectedBuffer {
     fn drop(&mut self) {
         if let Some(base) = self.base.take() {
-            if self.rounded_size != 0 {
-                let _ = dryoc_mprotect_ptr(
-                    self.data.as_ptr(),
-                    self.rounded_size,
-                    int::ProtectMode::ReadWrite,
-                );
-            }
+            let _ = dryoc_mprotect_ptr(
+                self.data.as_ptr(),
+                self.rounded_size,
+                int::ProtectMode::ReadWrite,
+            );
             self.as_mut_slice().zeroize();
             deallocate_raw_region(RawProtectedAllocation {
                 base,
@@ -1190,18 +1125,6 @@ impl Drop for ProtectedBuffer {
                 total_size: self.total_size,
             });
         }
-    }
-}
-
-impl AsRef<[u8]> for ProtectedBuffer {
-    fn as_ref(&self) -> &[u8] {
-        self.as_slice()
-    }
-}
-
-impl AsMut<[u8]> for ProtectedBuffer {
-    fn as_mut(&mut self) -> &mut [u8] {
-        self.as_mut_slice()
     }
 }
 
@@ -1218,8 +1141,6 @@ impl std::ops::DerefMut for ProtectedBuffer {
         self.as_mut_slice()
     }
 }
-
-impl_slice_index!(impl[] ProtectedBuffer, |s| s.as_slice(), |s| s.as_mut_slice());
 
 #[cfg(dryoc_has_allocator_api)]
 #[clippy::msrv = "1.100"]
@@ -1288,23 +1209,6 @@ pub struct HeapByteArray<const LENGTH: usize>(ProtectedBuffer);
 #[derive(Zeroize, ZeroizeOnDrop, Debug, PartialEq, Eq, Clone, Default)]
 pub struct HeapBytes(ProtectedBuffer);
 
-/// Unwraps a locked-allocation `result`, panicking with the standard message
-/// when allocation or locking fails.
-fn expect_locked<T>(result: Result<T, error::Error>) -> T {
-    match result {
-        Ok(r) => r,
-        Err(err) => panic!("Error creating locked bytes: {:?}", err),
-    }
-}
-
-/// Applies [`ProtectReadOnly::mprotect_readonly`] to a locked-allocation
-/// result; the shared tail of the `*_readonly_locked` constructors.
-fn into_readonly_locked<A: Zeroize + Bytes>(
-    result: Result<Protected<A, traits::ReadWrite, traits::Locked>, error::Error>,
-) -> Result<Protected<A, traits::ReadOnly, traits::Locked>, error::Error> {
-    result.and_then(|p| p.mprotect_readonly())
-}
-
 impl<A: Zeroize + NewBytes + Lockable<A>> NewLocked<A> for A {
     fn new_locked() -> Result<Protected<Self, traits::ReadWrite, traits::Locked>, error::Error> {
         Self::new_bytes().mlock()
@@ -1312,7 +1216,7 @@ impl<A: Zeroize + NewBytes + Lockable<A>> NewLocked<A> for A {
 
     fn new_readonly_locked()
     -> Result<Protected<Self, traits::ReadOnly, traits::Locked>, error::Error> {
-        into_readonly_locked(Self::new_bytes().mlock())
+        Self::new_locked()?.mprotect_readonly()
     }
 
     fn generate_locked() -> Result<Protected<Self, traits::ReadWrite, traits::Locked>, error::Error>
@@ -1324,7 +1228,7 @@ impl<A: Zeroize + NewBytes + Lockable<A>> NewLocked<A> for A {
 
     fn generate_readonly_locked()
     -> Result<Protected<Self, traits::ReadOnly, traits::Locked>, error::Error> {
-        into_readonly_locked(Self::generate_locked())
+        Self::generate_locked()?.mprotect_readonly()
     }
 }
 
@@ -1343,7 +1247,7 @@ impl<A: Zeroize + NewBytes + ResizableBytes + Lockable<A>> NewLockedFromSlice<A>
     fn from_slice_into_readonly_locked(
         src: &[u8],
     ) -> Result<Protected<Self, traits::ReadOnly, traits::Locked>, crate::error::Error> {
-        into_readonly_locked(Self::from_slice_into_locked(src))
+        Self::from_slice_into_locked(src)?.mprotect_readonly()
     }
 }
 
@@ -1361,7 +1265,7 @@ impl<const LENGTH: usize> NewLockedFromSlice<HeapByteArray<LENGTH>> for HeapByte
     fn from_slice_into_readonly_locked(
         other: &[u8],
     ) -> Result<Protected<Self, traits::ReadOnly, traits::Locked>, crate::error::Error> {
-        into_readonly_locked(Self::from_slice_into_locked(other))
+        Self::from_slice_into_locked(other)?.mprotect_readonly()
     }
 }
 
@@ -1378,12 +1282,12 @@ macro_rules! impl_heap_buffer_views {
 
             #[inline]
             fn len(&self) -> usize {
-                self.0.len()
+                self.0.len
             }
 
             #[inline]
             fn is_empty(&self) -> bool {
-                self.0.is_empty()
+                self.0.len == 0
             }
         }
 
@@ -1400,13 +1304,13 @@ macro_rules! impl_heap_buffer_views {
 
         impl$(<const $length: usize>)? std::convert::AsRef<[u8]> for $t$(<$length>)? {
             fn as_ref(&self) -> &[u8] {
-                self.0.as_ref()
+                &self.0
             }
         }
 
         impl$(<const $length: usize>)? std::convert::AsMut<[u8]> for $t$(<$length>)? {
             fn as_mut(&mut self) -> &mut [u8] {
-                self.0.as_mut()
+                &mut self.0
             }
         }
 
@@ -1509,19 +1413,13 @@ impl<A: Zeroize + MutBytes, LM: traits::LockMode> MutBytes for Protected<A, trai
 
 impl<const LENGTH: usize> std::convert::AsRef<[u8; LENGTH]> for HeapByteArray<LENGTH> {
     fn as_ref(&self) -> &[u8; LENGTH] {
-        let arr = self.0.as_ptr() as *const [u8; LENGTH];
-        // SAFETY: `HeapByteArray<LENGTH>` always allocates exactly `LENGTH`
-        // initialized bytes, and `[u8; LENGTH]` has alignment 1.
-        unsafe { &*arr }
+        self.as_array()
     }
 }
 
 impl<const LENGTH: usize> std::convert::AsMut<[u8; LENGTH]> for HeapByteArray<LENGTH> {
     fn as_mut(&mut self) -> &mut [u8; LENGTH] {
-        let arr = self.0.as_mut_ptr() as *mut [u8; LENGTH];
-        // SAFETY: `HeapByteArray<LENGTH>` always allocates exactly `LENGTH`
-        // initialized bytes. `&mut self` provides exclusive access to them.
-        unsafe { &mut *arr }
+        self.as_mut_array()
     }
 }
 
@@ -1603,7 +1501,7 @@ impl<const LENGTH: usize> NewBytes for HeapByteArray<LENGTH> {
 
 impl NewBytes for Protected<HeapBytes, traits::ReadWrite, traits::Locked> {
     fn new_bytes() -> Self {
-        expect_locked(HeapBytes::new_locked())
+        HeapBytes::new_locked().expect("Error creating locked bytes")
     }
 }
 
@@ -1611,7 +1509,7 @@ impl<const LENGTH: usize> NewBytes
     for Protected<HeapByteArray<LENGTH>, traits::ReadWrite, traits::Locked>
 {
     fn new_bytes() -> Self {
-        expect_locked(HeapByteArray::<LENGTH>::new_locked())
+        HeapByteArray::<LENGTH>::new_locked().expect("Error creating locked bytes")
     }
 }
 
@@ -1619,13 +1517,11 @@ impl<const LENGTH: usize> NewByteArray<LENGTH>
     for Protected<HeapByteArray<LENGTH>, traits::ReadWrite, traits::Locked>
 {
     fn new_byte_array() -> Self {
-        expect_locked(HeapByteArray::<LENGTH>::new_locked())
+        HeapByteArray::<LENGTH>::new_locked().expect("Error creating locked bytes")
     }
 
     fn generate() -> Self {
-        let mut res = expect_locked(HeapByteArray::<LENGTH>::new_locked());
-        copy_randombytes(res.as_mut_slice());
-        res
+        HeapByteArray::<LENGTH>::generate_locked().expect("Error creating locked bytes")
     }
 }
 
@@ -1705,22 +1601,17 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> Drop
         // Protection and locking calls use `region`, since the bytes cannot be
         // referenced until they are writable again.
         let region = data.region();
-        let writable = region.len == 0
-            || data.pm == int::ProtectMode::ReadWrite
-            || match dryoc_mprotect(region, int::ProtectMode::ReadWrite) {
-                Ok(()) => true,
-                Err(err) => abort_protected_memory_failure("making memory writable for drop", err),
-            };
-
-        if writable {
-            data.a.zeroize();
+        if data.pm != int::ProtectMode::ReadWrite
+            && dryoc_mprotect(region, int::ProtectMode::ReadWrite).is_err()
+        {
+            // The bytes cannot be wiped.
+            std::process::abort();
         }
 
-        if data.lm == int::LockMode::Locked {
-            match dryoc_munlock(region) {
-                Ok(()) => data.lm = int::LockMode::Unlocked,
-                Err(err) => abort_protected_memory_failure("unlocking memory for drop", err),
-            }
+        data.a.zeroize();
+
+        if data.lm == int::LockMode::Locked && dryoc_munlock(region).is_err() {
+            std::process::abort();
         }
     }
 }
@@ -1744,23 +1635,21 @@ impl<A: Zeroize + Bytes, PM: traits::ProtectMode, LM: traits::LockMode> Zeroize
 
         let previous_mode = data.pm.clone();
         if previous_mode != int::ProtectMode::ReadWrite
-            && let Err(error) = dryoc_mprotect(region, int::ProtectMode::ReadWrite)
+            && dryoc_mprotect(region, int::ProtectMode::ReadWrite).is_err()
         {
-            abort_protected_memory_failure("making memory writable for zeroization", error);
+            // The bytes cannot be wiped.
+            std::process::abort();
         }
 
         data.a.zeroize();
 
         if previous_mode != int::ProtectMode::ReadWrite
-            && let Err(error) = dryoc_mprotect(region, previous_mode)
+            && dryoc_mprotect(region, previous_mode).is_err()
         {
-            abort_protected_memory_failure("restoring memory protection after zeroization", error);
+            // The pages no longer have the protection that the type promises.
+            std::process::abort();
         }
     }
-}
-
-fn abort_protected_memory_failure(_operation: &str, _error: std::io::Error) -> ! {
-    std::process::abort()
 }
 
 /// Helpers for tests that hold locked memory.
@@ -2018,17 +1907,6 @@ mod tests {
 
         // SAFETY: `data` was returned by `allocator` for this exact `layout`.
         unsafe { allocator.deallocate(NonNull::new_unchecked(data), layout) };
-    }
-
-    #[test]
-    fn test_page_rounding() {
-        let pagesize = *PAGESIZE;
-
-        assert_eq!(_page_round(0, pagesize), Some(0));
-        assert_eq!(_page_round(1, pagesize), Some(pagesize));
-        assert_eq!(_page_round(pagesize, pagesize), Some(pagesize));
-        assert_eq!(_page_round(pagesize + 1, pagesize), Some(pagesize * 2));
-        assert_eq!(_page_round(usize::MAX, pagesize), None);
     }
 
     #[cfg(unix)]
@@ -2754,7 +2632,7 @@ mod tests {
             bytes.resize(len, 0x5a);
             let data = bytes.as_slice().as_ptr() as *mut u8;
             let rounded = bytes.0.rounded_size;
-            assert_eq!(rounded, _page_round(len, pagesize).unwrap(), "len {len}");
+            assert_eq!(rounded, len.next_multiple_of(pagesize), "len {len}");
 
             // The last byte of the page-rounded user region is writable...
             assert!(
