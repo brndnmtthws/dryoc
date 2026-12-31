@@ -462,7 +462,6 @@ Neoverse V3.
 ```sh
 cargo +nightly bench --lib --features nightly -- argon2id
 ```
-||||||| 769cbf2
 
 ## X25519 and secretstream on Intel
 
