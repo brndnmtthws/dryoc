@@ -564,16 +564,17 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.wheel == 'abi3'
         run: rustup toolchain install nightly --profile minimal --component rustfmt
       # Runs in the Python 3.11 environment the tests left, with the wheel
-      # installed. ruff and ty cover every Python file in the repository.
-      # release.py is checked against its own script environment, which has
-      # its tomlkit dependency. Clippy runs once per stable ABI: PyO3 targets
-      # the interpreter it builds against (see python/Cargo.toml).
+      # installed. ruff covers every Python file in the repository, ty all but
+      # examples/, whose dependencies are not installed here. release.py is
+      # checked against its own script environment, which has its tomlkit
+      # dependency. Clippy runs once per stable ABI: PyO3 targets the
+      # interpreter it builds against (see python/Cargo.toml).
       - name: Lint Python and Rust code
         if: matrix.os == 'ubuntu-latest' && matrix.wheel == 'abi3'
         run: |
           uv run --no-sync ruff check ..
           uv run --no-sync ruff format --check ..
-          uv run --no-sync ty check . ../src/keccak/keccak3_aarch64.py
+          uv run --no-sync ty check . ../src/keccak/keccak3_aarch64.py ../src/fe25519/ladder_aarch64.py
           uv sync --script ../release.py
           uv run --no-sync ty check --python "$(uv python find --script ../release.py)" ../release.py
           uv run --no-sync pyright --verifytypes dryoc --ignoreexternal
