@@ -2,10 +2,9 @@
 //!
 //! Implements libsodium's `crypto_kem_xwing_*` functions: X-Wing
 //! (draft-connolly-cfrg-xwing-kem), which combines ML-KEM-768 with X25519.
-//! Its shared secret stays secure as long as either ML-KEM-768 or X25519
-//! does, so it protects against quantum computers without giving up the
-//! security of elliptic-curve cryptography. [`crate::classic::crypto_kem`]
-//! uses X-Wing.
+//! X-Wing is the default in [`crate::classic::crypto_kem`]. Its post-quantum
+//! protection depends on ML-KEM-768. See [`crate::kem`] for the hybrid's
+//! security assumptions and NIST guidance.
 //!
 //! The 32-byte secret key is a seed; the ML-KEM-768 and X25519 keys are
 //! derived from it with SHAKE256 whenever they are needed. The public key is

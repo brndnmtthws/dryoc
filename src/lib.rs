@@ -47,16 +47,17 @@
 //!   their software supports dryoc’s sealed-box format. Get a trusted copy of
 //!   their X-Wing public key. Anyone with that key can send a message, so the
 //!   box does not identify the sender. For libsodium’s sealed-box format, use
-//!   [`DryocBox::seal`](dryocbox::DryocBox::seal). If the recipient needs to
-//!   check the sender’s key, use
-//!   [`DryocBox::encrypt`](dryocbox::DryocBox::encrypt).
+//!   [`DryocBox::seal`](dryocbox::DryocBox::seal). For libsodium boxes that
+//!   authenticate the sender to the recipient, use
+//!   [`DryocBox::encrypt`](dryocbox::DryocBox::encrypt). Both `DryocBox`
+//!   formats rely on X25519 and lack post-quantum protection.
 //! - **Encrypt a file in chunks:** [`dryocstream`] checks each chunk in order.
 //!   Check for the final tag before treating the file as complete.
 //! - **Let others verify a file you publish:** [`sign`] provides digital
-//!   signatures. Readers need a trusted copy of your public key. Use the
-//!   signature format they expect. For signatures designed to resist attacks by
-//!   future quantum computers, see [`sign::mldsa65`], [`sign::mldsa87`], and
-//!   [`slh_dsa`].
+//!   signatures. Readers need a trusted copy of your public key. For new
+//!   applications, prefer [`sign::mldsa65`] when your protocol allows it. dryoc
+//!   also supports [`sign::mldsa87`], [`slh_dsa`] and libsodium's Ed25519
+//!   signature format.
 //! - **Check a message without hiding it:** use [`auth`] if you share a secret
 //!   key. For a fingerprint that anyone can compute, use [`generichash`]. An
 //!   unkeyed hash alone doesn’t prove who sent the message.
@@ -67,11 +68,12 @@
 )]
 //!
 //! If you’re implementing an existing protocol, use the algorithms it
-//! specifies. See [`kdf`] and [`hkdf`] to derive keys, [`kx`] and [`kem`] to
-//! establish shared keys, and [`hmac`], [`sha256`], [`sha512`], [`sha3`], or
-//! [`xof`] for specific authentication and hash functions. To upgrade HTTPS,
-//! follow your TLS provider’s guidance rather than building a handshake from
-//! these APIs.
+//! specifies. See [`kdf`] and [`hkdf`] to derive keys, [`kx`] for libsodium's
+//! X25519 session keys, [`kem`] for X-Wing and ML-KEM-768, and [`hmac`],
+//! [`sha256`], [`sha512`], [`sha3`], or [`xof`] for specific authentication
+//! and hash functions. See the [post-quantum migration guide](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md)
+//! for key rotation and NIST transition dates. To upgrade HTTPS, follow your
+//! TLS provider’s guidance rather than building a handshake from these APIs.
 //!
 //! ## Cargo Features
 //!

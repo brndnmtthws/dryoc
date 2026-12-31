@@ -2,9 +2,8 @@
 //!
 //! Implements libsodium's `crypto_kem_*` functions, which use X-Wing: the
 //! hybrid of ML-KEM-768 and X25519 in [`crate::classic::crypto_kem_xwing`].
-//! X-Wing stays secure if either component does, so it protects against
-//! quantum computers without giving up the security of elliptic-curve
-//! cryptography.
+//! ML-KEM-768 supplies the post-quantum protection. See [`crate::kem`] for
+//! the hybrid's security assumptions and NIST guidance.
 //!
 //! A key encapsulation mechanism (KEM) lets a sender create a fresh shared
 //! secret for the holder of a public key. [`crypto_kem_enc`] returns the

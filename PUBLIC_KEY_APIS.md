@@ -23,6 +23,10 @@ has no direct counterpart.
 
 ## Choosing a migration
 
+`DryocBox` and `kx` rely on X25519 alone for key agreement. Like Ed25519
+and Ed25519ph signatures, they offer no post-quantum protection. See the
+[NIST transition dates](POST_QUANTUM.md#nist-transition-dates) for planning.
+
 - **Anonymous delivery.** Moving from classical to hybrid sealed boxes preserves
   sender anonymity at the encryption layer. Obtain the recipient's fresh X-Wing
   public key through a trusted channel and agree on the format. Old keys and
@@ -38,7 +42,8 @@ has no direct counterpart.
   exchange, KDF and transcript binding. X-Wing takes a new recipient key and
   changes the exchanged bytes. Encapsulation alone supplies neither an
   authenticated session nor a replacement for a static X25519 peer identity.
-- **Release approval.** A signature can travel through an untrusted mirror.
+- **Release approval.** Prefer ML-DSA-65 when your protocol permits it.
+  A signature can travel through an untrusted mirror.
   It authenticates signed bytes to a key. The verifier's role policy decides
   whether that key can approve this release. It provides no evidence about the
   network sender. Keep the role binding across a key change using the

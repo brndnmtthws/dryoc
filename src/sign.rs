@@ -6,17 +6,44 @@
 //! public key through a trusted channel: a valid signature does not tell them
 //! who owns an unfamiliar key.
 //!
-//! Follow the algorithm, parameters and signature format your peers or
-//! protocol require. This module provides libsodium-compatible Ed25519 and
-//! post-quantum ML-DSA. Use [`Ed25519phSigner`] to process a message in parts
-//! only if both sides use Ed25519ph; its signatures are not interchangeable
-//! with Ed25519 signatures. For a hash-based post-quantum alternative, see
-//! [`crate::slh_dsa`].
+//! For new applications, prefer [ML-DSA-65](mldsa65) when your protocol
+//! allows it. Follow the algorithm, parameters and signature format your
+//! peers require. Generate fresh keys with the algorithm's `generate`
+//! method. A password is not a signing seed.
 //!
-//! Generate new signing keys with the algorithm's `generate` method. A
-//! password is not a signing seed.
+//! ## Post-quantum signatures
+//!
+//! [`mldsa65`] and [`mldsa87`] implement Pure ML-DSA
+//! ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)). They produce
+//! randomized detached signatures over complete messages. If you use a
+//! context, the verifier must supply the same bytes.
+//!
+//! ```
+//! use dryoc::sign::mldsa65::{SigningKeyPair, verify_with_context};
+//!
+//! let signer = SigningKeyPair::generate();
+//! let message = b"release manifest";
+//! let context = b"manifest-v1";
+//! let signature = signer.sign_with_context(message, context)?;
+//!
+//! // The verifier gets this key through a trusted channel.
+//! verify_with_context(message, &signature, signer.public_key(), context)?;
+//! # Ok::<(), dryoc::Error>(())
+//! ```
+//!
+//! ML-DSA signing time varies with the number of attempts. Secret sampling
+//! uses fixed memory access patterns except when an initial sample runs
+//! short, which is exceptionally rare.
+//!
+//! [`SLH-DSA-SHAKE-128s`](crate::slh_dsa::shake_128s) is a hash-based
+//! alternative (FIPS 205) with 7,856-byte signatures, slower signing and no
+//! heap allocation.
 //!
 //! ## Sign and verify a complete message with Ed25519
+//!
+//! Use Ed25519 for libsodium compatibility. Ed25519 and Ed25519ph offer no
+//! post-quantum protection. See the [NIST transition dates](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#nist-transition-dates)
+//! and [release-signing key rotation example](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#rotating-a-release-signing-root).
 //!
 //! ```
 //! # #[cfg(feature = "alloc")]
@@ -65,9 +92,10 @@
 //!
 //! ## Ed25519ph (multi-part) interface
 //!
-//! Ed25519ph is the distinct prehashed signature scheme defined in RFC 8032.
-//! Sign and verify the same bytes in the same order. The chunk boundaries do
-//! not have to match.
+//! Use [`Ed25519phSigner`] only if both sides use Ed25519ph, the prehashed
+//! scheme defined in RFC 8032. Its signatures are incompatible with Ed25519.
+//! Sign and verify the same bytes in the same order. The chunk boundaries
+//! do not have to match.
 //!
 //! ```
 //! use dryoc::sign::{Ed25519phSigner, Signature, StackSigningKeyPair};
@@ -84,20 +112,6 @@
 //!     .verify(&signature, &keypair.public_key)
 //!     .expect("verification failed");
 //! ```
-//!
-//! ## Post-quantum signatures
-//!
-//! [`mldsa65`] and [`mldsa87`] implement Pure ML-DSA
-//! ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)). They produce
-//! randomized detached signatures over complete messages. If you use a
-//! context, the verifier must supply the same bytes. Signing time varies
-//! with the number of attempts. Secret sampling uses fixed memory access
-//! patterns except when an initial sample runs short, which is exceptionally
-//! rare.
-//!
-//! [`SLH-DSA-SHAKE-128s`](crate::slh_dsa::shake_128s) is a hash-based
-//! alternative (FIPS 205) with 7,856-byte signatures, slower signing and no
-//! heap allocation.
 //!
 //! ## Additional resources
 //!

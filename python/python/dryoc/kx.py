@@ -1,5 +1,8 @@
 """Session-key exchange over X25519, compatible with libsodium's ``crypto_kx``.
 
+This exchange lacks post-quantum protection. Follow your protocol's migration
+guidance: a KEM alone neither authenticates peers nor derives directional keys.
+
 Both sides use :class:`dryoc.box.KeyPair` key pairs. Example::
 
     from dryoc import kx

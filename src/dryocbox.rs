@@ -6,6 +6,9 @@
 //! came from the sender, but can't prove that to anyone else: the recipient
 //! can also make a valid box that looks as if the sender made it.
 //!
+//! Both box formats here rely on X25519 and lack post-quantum protection.
+//! If you rely on sender authentication, see [how to preserve it during migration](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration).
+//!
 //! If you only have the recipient's public key, use a sealed box. Anyone
 //! with that public key can make one, so opening it does not identify the
 //! sender. Use [`DryocBox::seal`] for libsodium compatibility or
@@ -87,8 +90,7 @@
 //!
 //! ## Format and serialization
 //!
-//! Both forms use X25519 and XSalsa20-Poly1305. Neither provides post-quantum
-//! protection.
+//! Both formats use X25519 and XSalsa20-Poly1305.
 //!
 //! With the `serde` feature,
 //! [`serde::Deserialize`](https://docs.rs/serde/latest/serde/trait.Deserialize.html) and

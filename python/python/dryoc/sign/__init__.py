@@ -1,13 +1,15 @@
-"""Ed25519 and ML-DSA signatures.
+"""ML-DSA and Ed25519 signatures.
 
-Ed25519 is compatible with libsodium's ``crypto_sign``. Use ``mldsa65``
-or ``mldsa87`` for FIPS 204 Pure ML-DSA detached signatures.
+For new applications, prefer ``mldsa65`` when the protocol allows it.
+Both ``mldsa65`` and ``mldsa87`` provide FIPS 204 Pure ML-DSA detached
+signatures. This module's ``SigningKey`` uses Ed25519 for libsodium
+compatibility. Ed25519 and Ed25519ph lack post-quantum protection.
 
 Example::
 
-    from dryoc.sign import SigningKey
+    from dryoc.sign import mldsa65
 
-    signing_key = SigningKey.generate()
+    signing_key = mldsa65.SigningKey.generate()
     signature = signing_key.sign(b"message")
     signing_key.verify_key.verify(signature, b"message")  # raises CryptoError if invalid
 """

@@ -1,10 +1,12 @@
 """Post-quantum key encapsulation.
 
 * :mod:`dryoc.kem.xwing` -- X-Wing, the hybrid of ML-KEM-768 and X25519
-  (libsodium's ``crypto_kem``). Prefer it: it stays secure if either
-  component does.
+  used by libsodium's ``crypto_kem``. Prefer it by default: ML-KEM-768
+  provides the post-quantum protection, and X25519 keeps classical security
+  if ML-KEM-768 fails.
 * :mod:`dryoc.kem.mlkem768` -- ML-KEM-768 (FIPS 203) alone, for protocols
-  that require it.
+  that specify it or policies that require NIST-approved key establishment.
+  NIST does not yet accept X-Wing as an approved hybrid.
 
 Example::
 

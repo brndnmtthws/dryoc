@@ -1,6 +1,10 @@
 """Public-key authenticated encryption (X25519-XSalsa20-Poly1305), compatible
 with libsodium's ``crypto_box`` and ``crypto_box_seal``.
 
+Neither box provides post-quantum protection. For anonymous delivery,
+consider :class:`dryoc.sealedbox.SealedBox` with fresh X-Wing keys.
+Switching from ``Box`` to a sealed box loses sender authentication.
+
 Example::
 
     from dryoc.box import Box, KeyPair, SealedBox

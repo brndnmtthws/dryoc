@@ -15,7 +15,9 @@
 //! Pick the KEM your protocol and peer require. The top-level API uses
 //! [X-Wing](self::xwing), the KEM behind libsodium's `crypto_kem_*` functions.
 //! Use [`mlkem768`] when your protocol specifies ML-KEM-768 (FIPS 203)
-//! directly.
+//! directly or your policy requires NIST-approved key establishment. NIST
+//! does not yet accept X-Wing as an approved hybrid; see the
+//! [NIST transition dates](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#nist-transition-dates).
 //!
 //! ## Establish a shared secret with X-Wing
 //!

@@ -11,6 +11,11 @@
 //! protocol's authenticated encryption. Reusing both key pairs in the same
 //! roles produces the same session keys.
 //!
+//! This exchange relies on X25519 alone and offers no post-quantum
+//! protection. Follow your protocol's [migration guidance](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration).
+//! A [KEM](crate::kem) by itself neither authenticates the peer nor
+//! derives separate send and receive keys.
+//!
 //! ## Derive the send and receive keys
 //!
 //! ```
