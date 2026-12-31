@@ -25,7 +25,7 @@ const PAD0: [u8; 16] = [0u8; 16];
 /// with `cipher`, which must be positioned at block 0, and returns the
 /// Poly1305 key from block 0. Both come out of the same keystream runs, so
 /// the key costs no separate scalar block.
-pub(crate) fn encrypt_with_poly1305_key(
+fn encrypt_with_poly1305_key(
     mut cipher: ChaCha20,
     message: Option<&[u8]>,
     ciphertext: &mut [u8],
@@ -52,7 +52,7 @@ fn encrypt_with_poly1305_key_into(
     mac_key
 }
 
-pub(crate) fn compute_mac(mac: &mut Tag, mac_key: &mut Poly1305Key, ciphertext: &[u8], ad: &[u8]) {
+fn compute_mac(mac: &mut Tag, mac_key: &mut Poly1305Key, ciphertext: &[u8], ad: &[u8]) {
     let mut state = Poly1305::new(mac_key);
     mac_key.zeroize();
 
@@ -133,7 +133,7 @@ fn encrypt_and_mac_stitched(
 /// Verifies `mac` over `ciphertext` and `ad` in constant time. The computed
 /// tag is the valid tag for this input, so it is wiped before returning,
 /// whether or not verification succeeded.
-pub(crate) fn verify_mac(
+fn verify_mac(
     mac: &Tag,
     mac_key: &mut Poly1305Key,
     ciphertext: &[u8],
@@ -462,14 +462,115 @@ pub(crate) mod test_util {
     const ABYTES: usize = super::CRYPTO_ONETIMEAUTH_POLY1305_BYTES;
 
     /// Message and associated-data lengths around the Poly1305 block and
-    /// the ChaCha20 block: empty, one byte, a block less/exact/more of each.
+    /// the ChaCha20 block: empty, one byte, a block less/exact/more of each,
+    /// and the length of [`MESSAGE`].
     #[cfg(dryoc_native_tests)]
-    pub(crate) const LENS: [usize; 10] = [0, 1, 15, 16, 17, 31, 32, 63, 64, 65];
+    const LENS: [usize; 11] = [0, 1, 15, 16, 17, 31, 32, 63, 64, 65, MESSAGE.len()];
+
+    /// The key, message and associated data of the RFC 8439 section 2.8.2
+    /// vector, which draft-irtf-cfrg-xchacha reuses.
+    pub(crate) const KEY: Key = [
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e,
+        0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d,
+        0x9e, 0x9f,
+    ];
+    const MESSAGE: &[u8] =
+        b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    const AD: &[u8] = &[
+        0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
+    ];
 
     fn pattern(len: usize, seed: u8) -> Vec<u8> {
         (0..len)
             .map(|i| (i as u8).wrapping_mul(29).wrapping_add(seed))
             .collect()
+    }
+
+    /// Every encrypt function must seal `message` as `expected` (the
+    /// ciphertext followed by the tag), and every decrypt function must
+    /// recover it.
+    fn check_all_functions<N>(
+        aead: &Aead<N>,
+        key: &Key,
+        nonce: &N,
+        message: &[u8],
+        ad: Aad<'_>,
+        expected: &[u8],
+        ctx: &str,
+    ) {
+        let (expected_ciphertext, expected_mac) = expected.split_at(message.len());
+        let expected_mac: &Tag = expected_mac.try_into().expect("tag length");
+
+        let mut ciphertext = vec![0u8; message.len()];
+        let mut mac = Tag::default();
+        (aead.encrypt_detached)(&mut ciphertext, &mut mac, message, ad, nonce, key)
+            .expect("encrypt detached");
+        assert_eq!(ciphertext, expected_ciphertext, "{ctx}: detached");
+        assert_eq!(&mac, expected_mac, "{ctx}: detached tag");
+
+        let mut data = message.to_vec();
+        let mut mac = Tag::default();
+        (aead.encrypt_detached_inplace)(&mut data, &mut mac, ad, nonce, key)
+            .expect("encrypt detached in place");
+        assert_eq!(data, expected_ciphertext, "{ctx}: detached in place");
+        assert_eq!(&mac, expected_mac, "{ctx}: detached in place tag");
+
+        let mut combined = vec![0u8; expected.len()];
+        (aead.encrypt)(&mut combined, message, ad, nonce, key).expect("encrypt");
+        assert_eq!(combined, expected, "{ctx}: combined");
+
+        let mut data = message.to_vec();
+        data.resize(expected.len(), 0);
+        (aead.encrypt_inplace)(&mut data, ad, nonce, key).expect("encrypt in place");
+        assert_eq!(data, expected, "{ctx}: combined in place");
+
+        let mut output = vec![0u8; message.len()];
+        (aead.decrypt_detached)(
+            &mut output,
+            expected_ciphertext,
+            expected_mac,
+            ad,
+            nonce,
+            key,
+        )
+        .expect("decrypt detached");
+        assert_eq!(output, message, "{ctx}: open detached");
+
+        let mut data = expected_ciphertext.to_vec();
+        (aead.decrypt_detached_inplace)(&mut data, expected_mac, ad, nonce, key)
+            .expect("decrypt detached in place");
+        assert_eq!(data, message, "{ctx}: open detached in place");
+
+        let mut output = vec![0u8; message.len()];
+        (aead.decrypt)(&mut output, expected, ad, nonce, key).expect("decrypt");
+        assert_eq!(output, message, "{ctx}: open combined");
+
+        let mut data = expected.to_vec();
+        (aead.decrypt_inplace)(&mut data, ad, nonce, key).expect("decrypt in place");
+        assert_eq!(
+            &data[..message.len()],
+            message,
+            "{ctx}: open combined in place"
+        );
+    }
+
+    /// [`MESSAGE`] with [`AD`] under `key` and `nonce` is `expected` through
+    /// every function, and an empty message without associated data
+    /// round-trips through all of them.
+    pub(crate) fn check_known_answer<N>(aead: &Aead<N>, key: &Key, nonce: &N, expected: &[u8]) {
+        check_all_functions(
+            aead,
+            key,
+            nonce,
+            MESSAGE,
+            Some(AD),
+            expected,
+            "known answer",
+        );
+
+        let mut empty = [0u8; ABYTES];
+        (aead.encrypt)(&mut empty, &[], None, nonce, key).expect("encrypt empty");
+        check_all_functions(aead, key, nonce, &[], None, &empty, "empty message");
     }
 
     /// Every failing decryption, detached and combined, buffer to buffer
@@ -478,8 +579,8 @@ pub(crate) mod test_util {
     /// byte), a flipped ciphertext bit, the wrong key, the wrong nonce, the
     /// wrong (or missing) associated data, a truncated ciphertext, and a
     /// combined ciphertext shorter than a tag or a message buffer of the
-    /// wrong length. The ciphertext under test is sealed through all four
-    /// encrypt paths, which must agree.
+    /// wrong length. So must an encryption into a ciphertext buffer of the
+    /// wrong length.
     pub(crate) fn check_failures_leave_outputs_untouched<N: Copy + AsMut<[u8]>>(
         aead: &Aead<N>,
         key: &Key,
@@ -487,24 +588,10 @@ pub(crate) mod test_util {
     ) {
         let message = pattern(100, 3);
         let ad = pattern(20, 5);
-        let mut ciphertext = vec![0u8; message.len()];
-        let mut mac = Tag::default();
-        (aead.encrypt_detached)(&mut ciphertext, &mut mac, &message, Some(&ad), nonce, key)
-            .expect("encrypt");
-
-        let mut inplace = message.clone();
-        let mut inplace_mac = Tag::default();
-        (aead.encrypt_detached_inplace)(&mut inplace, &mut inplace_mac, Some(&ad), nonce, key)
-            .expect("encrypt detached in place");
-        assert_eq!((&inplace, inplace_mac), (&ciphertext, mac));
         let mut combined = vec![0u8; message.len() + ABYTES];
-        (aead.encrypt)(&mut combined, &message, Some(&ad), nonce, key).expect("encrypt combined");
-        assert_eq!(combined[..message.len()], ciphertext);
-        assert_eq!(combined[message.len()..], mac);
-        let mut inplace = message.clone();
-        inplace.resize(message.len() + ABYTES, 0);
-        (aead.encrypt_inplace)(&mut inplace, Some(&ad), nonce, key).expect("encrypt in place");
-        assert_eq!(inplace, combined);
+        (aead.encrypt)(&mut combined, &message, Some(&ad), nonce, key).expect("encrypt");
+        let ciphertext = combined[..message.len()].to_vec();
+        let mac: Tag = combined[message.len()..].try_into().expect("tag length");
 
         let mut wrong_key = *key;
         wrong_key[31] ^= 0x80;
@@ -618,9 +705,7 @@ pub(crate) mod test_util {
         }
 
         // Length errors: a combined ciphertext shorter than a tag, and
-        // message buffers of the wrong length for a valid ciphertext.
-        let mut combined = ciphertext.clone();
-        combined.extend_from_slice(&mac);
+        // output buffers of the wrong length.
         let short = &combined[..ABYTES - 1];
         let mut output = vec![0xa5u8; 1];
         assert!(matches!(
@@ -647,32 +732,36 @@ pub(crate) mod test_util {
                 Err(Error::InvalidLength { .. })
             ));
             assert_eq!(output, vec![0xa5u8; len], "detached into {len} bytes");
+
+            let mut output = vec![0xa5u8; len + ABYTES];
+            assert!(matches!(
+                (aead.encrypt)(&mut output, &message, Some(&ad), nonce, key),
+                Err(Error::InvalidLength { .. })
+            ));
+            assert_eq!(
+                output,
+                vec![0xa5u8; len + ABYTES],
+                "encrypt into {len} + tag bytes"
+            );
         }
     }
 
-    /// libsodium's `crypto_aead_*_encrypt_detached`.
+    /// The combined-mode libsodium wrappers of `native_test_util`: message or
+    /// ciphertext, associated data, nonce, key.
     #[cfg(dryoc_native_tests)]
-    pub(crate) type SodiumEncryptDetached = unsafe extern "C" fn(
-        *mut libc::c_uchar,
-        *mut libc::c_uchar,
-        *mut libc::c_ulonglong,
-        *const libc::c_uchar,
-        libc::c_ulonglong,
-        *const libc::c_uchar,
-        libc::c_ulonglong,
-        *const libc::c_uchar,
-        *const libc::c_uchar,
-        *const libc::c_uchar,
-    ) -> libc::c_int;
+    type SodiumEncrypt = fn(&[u8], Aad<'_>, &[u8], &[u8]) -> Vec<u8>;
+    #[cfg(dryoc_native_tests)]
+    type SodiumDecrypt = fn(&[u8], Aad<'_>, &[u8], &[u8]) -> Result<Vec<u8>, ()>;
 
     /// Every encrypt function must produce libsodium's ciphertext and tag,
-    /// and every decrypt function must recover the message from them, for
-    /// every message and associated-data length in [`LENS`] (an empty
-    /// associated data both as `None` and as `Some(&[])`).
+    /// and both libsodium and every decrypt function must recover the message
+    /// from them, for every message and associated-data length in [`LENS`] (an
+    /// empty associated data both as `None` and as `Some(&[])`).
     #[cfg(dryoc_native_tests)]
     pub(crate) fn check_matches_libsodium<N: AsRef<[u8]>>(
         aead: &Aead<N>,
-        sodium_encrypt_detached: SodiumEncryptDetached,
+        sodium_encrypt: SodiumEncrypt,
+        sodium_decrypt: SodiumDecrypt,
         key: &Key,
         nonce: &N,
     ) {
@@ -680,88 +769,17 @@ pub(crate) mod test_util {
             for ad_len in LENS {
                 let message = pattern(message_len, 7);
                 let ad = pattern(ad_len, 11);
-                let mut expected = vec![0u8; message_len];
-                let mut expected_mac = Tag::default();
-                let mut mac_len: libc::c_ulonglong = 0;
-                // SAFETY: every pointer comes from a live buffer of the
-                // length passed beside it; `nsec` is unused and may be null.
-                let rc = unsafe {
-                    sodium_encrypt_detached(
-                        expected.as_mut_ptr(),
-                        expected_mac.as_mut_ptr(),
-                        &mut mac_len,
-                        message.as_ptr(),
-                        message_len as libc::c_ulonglong,
-                        ad.as_ptr(),
-                        ad_len as libc::c_ulonglong,
-                        core::ptr::null(),
-                        nonce.as_ref().as_ptr(),
-                        key.as_ptr(),
-                    )
-                };
-                assert_eq!((rc, mac_len as usize), (0, ABYTES));
-                let mut expected_combined = expected.clone();
-                expected_combined.extend_from_slice(&expected_mac);
-
-                let ads: &[Option<&[u8]>] = if ad_len == 0 {
+                let ads: &[Aad<'_>] = if ad_len == 0 {
                     &[None, Some(&[])]
                 } else {
                     &[Some(&ad)]
                 };
                 for &ad in ads {
                     let ctx = format!("message {message_len}, ad {ad:?}");
-
-                    let mut ciphertext = vec![0u8; message_len];
-                    let mut mac = Tag::default();
-                    (aead.encrypt_detached)(&mut ciphertext, &mut mac, &message, ad, nonce, key)
-                        .expect("encrypt detached");
-                    assert_eq!(
-                        (&ciphertext, mac),
-                        (&expected, expected_mac),
-                        "{ctx}: detached"
-                    );
-
-                    let mut data = message.clone();
-                    let mut mac = Tag::default();
-                    (aead.encrypt_detached_inplace)(&mut data, &mut mac, ad, nonce, key)
-                        .expect("encrypt detached in place");
-                    assert_eq!(
-                        (&data, mac),
-                        (&expected, expected_mac),
-                        "{ctx}: detached in place"
-                    );
-
-                    let mut combined = vec![0u8; message_len + ABYTES];
-                    (aead.encrypt)(&mut combined, &message, ad, nonce, key).expect("encrypt");
-                    assert_eq!(combined, expected_combined, "{ctx}: combined");
-
-                    let mut data = message.clone();
-                    data.resize(message_len + ABYTES, 0);
-                    (aead.encrypt_inplace)(&mut data, ad, nonce, key).expect("encrypt in place");
-                    assert_eq!(data, expected_combined, "{ctx}: combined in place");
-
-                    let mut output = vec![0u8; message_len];
-                    (aead.decrypt_detached)(&mut output, &expected, &expected_mac, ad, nonce, key)
-                        .expect("decrypt detached");
-                    assert_eq!(output, message, "{ctx}: open detached");
-
-                    let mut data = expected.clone();
-                    (aead.decrypt_detached_inplace)(&mut data, &expected_mac, ad, nonce, key)
-                        .expect("decrypt detached in place");
-                    assert_eq!(data, message, "{ctx}: open detached in place");
-
-                    let mut output = vec![0u8; message_len];
-                    (aead.decrypt)(&mut output, &expected_combined, ad, nonce, key)
-                        .expect("decrypt");
-                    assert_eq!(output, message, "{ctx}: open combined");
-
-                    let mut data = expected_combined.clone();
-                    (aead.decrypt_inplace)(&mut data, ad, nonce, key).expect("decrypt in place");
-                    assert_eq!(
-                        &data[..message_len],
-                        message,
-                        "{ctx}: open combined in place"
-                    );
+                    let expected = sodium_encrypt(&message, ad, nonce.as_ref(), key);
+                    check_all_functions(aead, key, nonce, &message, ad, &expected, &ctx);
+                    let opened = sodium_decrypt(&expected, ad, nonce.as_ref(), key);
+                    assert_eq!(opened.as_ref(), Ok(&message), "{ctx}: libsodium open");
                 }
             }
         }

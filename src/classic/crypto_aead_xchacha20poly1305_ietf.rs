@@ -208,7 +208,7 @@ mod tests {
     #[cfg(dryoc_native_tests)]
     use crate::classic::crypto_aead_chacha20poly1305_impl::test_util::check_matches_libsodium;
     use crate::classic::crypto_aead_chacha20poly1305_impl::test_util::{
-        Aead, check_failures_leave_outputs_untouched,
+        Aead, KEY, check_failures_leave_outputs_untouched, check_known_answer,
     };
     use crate::error::{Error, LengthConstraint};
 
@@ -235,102 +235,26 @@ mod tests {
         ));
     }
 
-    const MESSAGE: &[u8] =
-        b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-    const AD: &[u8] = &[
-        0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
-    ];
-    const KEY: Key = [
-        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e,
-        0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d,
-        0x9e, 0x9f,
-    ];
     const NONCE: Nonce = [
         0xf2, 0x8a, 0x50, 0xa7, 0x8a, 0x7e, 0x23, 0xc9, 0xcb, 0xa6, 0x78, 0x34, 0x66, 0xf8, 0x03,
         0x59, 0x0f, 0x04, 0xe9, 0x22, 0x31, 0xa3, 0x2d, 0x5d,
     ];
-    const EXPECTED: &[u8] = &[
-        0x20, 0xf1, 0xae, 0x75, 0xe1, 0xe5, 0xe0, 0x00, 0x40, 0x29, 0x4f, 0x0f, 0xb1, 0x0e, 0xbb,
-        0x08, 0x10, 0xc5, 0x93, 0xc7, 0xdb, 0xa4, 0xec, 0x10, 0x4c, 0x1e, 0x5e, 0xf9, 0x50, 0x7f,
-        0xae, 0xef, 0x58, 0xfc, 0x28, 0x98, 0xbb, 0xd0, 0xe4, 0x7b, 0x2f, 0x53, 0x31, 0xfb, 0xc3,
-        0x67, 0xd3, 0xc2, 0x78, 0x4e, 0x36, 0x48, 0xce, 0x1e, 0xaa, 0x77, 0x87, 0xad, 0x18, 0x6d,
-        0xb2, 0x68, 0x5e, 0xe8, 0x9a, 0xe4, 0xd3, 0x44, 0x1f, 0x6e, 0xa0, 0xb2, 0x22, 0x4c, 0xd5,
-        0xa1, 0x34, 0x16, 0x1b, 0x55, 0x4d, 0x8b, 0x48, 0x35, 0x0b, 0x4a, 0xd4, 0x01, 0x15, 0xdb,
-        0x81, 0xea, 0x82, 0x09, 0x68, 0xe9, 0x43, 0x89, 0x2f, 0x2b, 0x80, 0x51, 0xcb, 0x5f, 0x7a,
-        0x86, 0x66, 0xe7, 0xe7, 0xef, 0x7f, 0x84, 0xc0, 0xa2, 0xf8, 0x0a, 0x12, 0xd0, 0x66, 0x80,
-        0xc8, 0xee, 0xbb, 0xd9, 0x30, 0x04, 0x10, 0x9d, 0xe8, 0x42,
-    ];
 
     #[test]
     fn test_known_answer() {
-        let mut ciphertext = vec![0u8; MESSAGE.len() + CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES];
-        crypto_aead_xchacha20poly1305_ietf_encrypt(
-            &mut ciphertext,
-            MESSAGE,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("encrypt");
-        assert_eq!(ciphertext, EXPECTED);
-
-        let mut decrypted = vec![0u8; MESSAGE.len()];
-        crypto_aead_xchacha20poly1305_ietf_decrypt(
-            &mut decrypted,
-            &ciphertext,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("decrypt");
-        assert_eq!(decrypted, MESSAGE);
-    }
-
-    #[test]
-    fn test_detached_matches_combined() {
-        let mut combined = vec![0u8; MESSAGE.len() + CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES];
-        crypto_aead_xchacha20poly1305_ietf_encrypt(&mut combined, MESSAGE, Some(AD), &NONCE, &KEY)
-            .expect("encrypt");
-
-        let mut detached = vec![0u8; MESSAGE.len()];
-        let mut mac = Mac::default();
-        crypto_aead_xchacha20poly1305_ietf_encrypt_detached(
-            &mut detached,
-            &mut mac,
-            MESSAGE,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("detached encrypt");
-
-        assert_eq!(detached, combined[..MESSAGE.len()]);
-        assert_eq!(mac.as_slice(), &combined[MESSAGE.len()..]);
-    }
-
-    #[test]
-    fn test_empty_message_and_no_aad() {
-        let mut ciphertext = vec![0u8; CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES];
-        crypto_aead_xchacha20poly1305_ietf_encrypt(&mut ciphertext, &[], None, &NONCE, &KEY)
-            .expect("encrypt");
-
-        let mut decrypted = vec![];
-        crypto_aead_xchacha20poly1305_ietf_decrypt(&mut decrypted, &ciphertext, None, &NONCE, &KEY)
-            .expect("decrypt");
-        assert!(decrypted.is_empty());
-    }
-
-    #[test]
-    fn test_inplace_roundtrip() {
-        let mut data = MESSAGE.to_vec();
-        data.resize(MESSAGE.len() + CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES, 0);
-        crypto_aead_xchacha20poly1305_ietf_encrypt_inplace(&mut data, Some(AD), &NONCE, &KEY)
-            .expect("inplace encrypt");
-        assert_eq!(data, EXPECTED);
-
-        crypto_aead_xchacha20poly1305_ietf_decrypt_inplace(&mut data, Some(AD), &NONCE, &KEY)
-            .expect("inplace decrypt");
-        assert_eq!(&data[..MESSAGE.len()], MESSAGE);
+        const EXPECTED: &[u8] = &[
+            0x20, 0xf1, 0xae, 0x75, 0xe1, 0xe5, 0xe0, 0x00, 0x40, 0x29, 0x4f, 0x0f, 0xb1, 0x0e,
+            0xbb, 0x08, 0x10, 0xc5, 0x93, 0xc7, 0xdb, 0xa4, 0xec, 0x10, 0x4c, 0x1e, 0x5e, 0xf9,
+            0x50, 0x7f, 0xae, 0xef, 0x58, 0xfc, 0x28, 0x98, 0xbb, 0xd0, 0xe4, 0x7b, 0x2f, 0x53,
+            0x31, 0xfb, 0xc3, 0x67, 0xd3, 0xc2, 0x78, 0x4e, 0x36, 0x48, 0xce, 0x1e, 0xaa, 0x77,
+            0x87, 0xad, 0x18, 0x6d, 0xb2, 0x68, 0x5e, 0xe8, 0x9a, 0xe4, 0xd3, 0x44, 0x1f, 0x6e,
+            0xa0, 0xb2, 0x22, 0x4c, 0xd5, 0xa1, 0x34, 0x16, 0x1b, 0x55, 0x4d, 0x8b, 0x48, 0x35,
+            0x0b, 0x4a, 0xd4, 0x01, 0x15, 0xdb, 0x81, 0xea, 0x82, 0x09, 0x68, 0xe9, 0x43, 0x89,
+            0x2f, 0x2b, 0x80, 0x51, 0xcb, 0x5f, 0x7a, 0x86, 0x66, 0xe7, 0xe7, 0xef, 0x7f, 0x84,
+            0xc0, 0xa2, 0xf8, 0x0a, 0x12, 0xd0, 0x66, 0x80, 0xc8, 0xee, 0xbb, 0xd9, 0x30, 0x04,
+            0x10, 0x9d, 0xe8, 0x42,
+        ];
+        check_known_answer(&aead(), &KEY, &NONCE, EXPECTED);
     }
 
     /// The XChaCha20 stream's block function input: the original
@@ -402,39 +326,6 @@ mod tests {
     mod native_tests {
         use super::*;
 
-        #[test]
-        fn test_libsodium_interop() {
-            use crate::native_test_util::{
-                crypto_aead_xchacha20poly1305_ietf_decrypt as open,
-                crypto_aead_xchacha20poly1305_ietf_encrypt as seal,
-            };
-
-            let mut ciphertext =
-                vec![0u8; MESSAGE.len() + CRYPTO_AEAD_XCHACHA20POLY1305_IETF_ABYTES];
-            crypto_aead_xchacha20poly1305_ietf_encrypt(
-                &mut ciphertext,
-                MESSAGE,
-                Some(AD),
-                &NONCE,
-                &KEY,
-            )
-            .expect("encrypt");
-            let so_plaintext = open(&ciphertext, Some(AD), &NONCE, &KEY).expect("libsodium open");
-            assert_eq!(so_plaintext, MESSAGE);
-
-            let so_ciphertext = seal(MESSAGE, Some(AD), &NONCE, &KEY);
-            let mut plaintext = vec![0u8; MESSAGE.len()];
-            crypto_aead_xchacha20poly1305_ietf_decrypt(
-                &mut plaintext,
-                &so_ciphertext,
-                Some(AD),
-                &NONCE,
-                &KEY,
-            )
-            .expect("decrypt");
-            assert_eq!(plaintext, MESSAGE);
-        }
-
         /// The extended stream at the IETF 32-bit counter boundary and at the
         /// end of the 64-bit counter, two blocks from each, against
         /// libsodium's `crypto_stream_xchacha20_xor_ic`.
@@ -472,10 +363,10 @@ mod tests {
 
         #[test]
         fn test_matches_libsodium_detached_and_combined() {
-            crate::native_test_util::init();
             check_matches_libsodium(
                 &aead(),
-                libsodium_sys::crypto_aead_xchacha20poly1305_ietf_encrypt_detached,
+                crate::native_test_util::crypto_aead_xchacha20poly1305_ietf_encrypt,
+                crate::native_test_util::crypto_aead_xchacha20poly1305_ietf_decrypt,
                 &KEY,
                 &NONCE,
             );
