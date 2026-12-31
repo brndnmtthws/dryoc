@@ -133,18 +133,10 @@ pub fn crypto_secretbox_easy(
     let expected_len = message.len() + CRYPTO_SECRETBOX_MACBYTES;
     validate_length!(exact expected_len, ciphertext.len(), crate::ErrorContext::Ciphertext);
 
-    let mut mac = Mac::default();
-    crypto_secretbox_detached(
-        &mut ciphertext[CRYPTO_SECRETBOX_MACBYTES..],
-        &mut mac,
-        message,
-        nonce,
-        key,
-    )?;
-
-    ciphertext[..CRYPTO_SECRETBOX_MACBYTES].copy_from_slice(&mac);
-
-    Ok(())
+    let (mac, ciphertext) = ciphertext
+        .split_first_chunk_mut::<CRYPTO_SECRETBOX_MACBYTES>()
+        .expect("validated ciphertext length");
+    crypto_secretbox_detached(ciphertext, mac, message, nonce, key)
 }
 
 /// Decrypts `ciphertext` with `nonce` and `key`.

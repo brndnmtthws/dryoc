@@ -40,6 +40,7 @@ use core::fmt;
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::classic::crypto_box::crypto_box_beforenm_into;
 use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_BOX_BEFORENMBYTES, CRYPTO_BOX_PUBLICKEYBYTES, CRYPTO_BOX_SECRETKEYBYTES,
@@ -150,11 +151,13 @@ impl PrecalcSecretKey<InnerKey> {
         third_party_public_key: &ThirdPartyPublicKey,
         secret_key: &SecretKey,
     ) -> Result<Self, Error> {
-        use crate::classic::crypto_box::crypto_box_beforenm;
-
-        Ok(Self(
-            crypto_box_beforenm(third_party_public_key.as_array(), secret_key.as_array())?.into(),
-        ))
+        let mut key = Self(InnerKey::default());
+        crypto_box_beforenm_into(
+            key.0.as_mut_array(),
+            third_party_public_key.as_array(),
+            secret_key.as_array(),
+        )?;
+        Ok(key)
     }
 }
 
@@ -178,16 +181,13 @@ mod protected {
         third_party_public_key: &ThirdPartyPublicKey,
         secret_key: &SecretKey,
     ) -> Result<Locked<HeapByteArray<CRYPTO_BOX_BEFORENMBYTES>>, Error> {
-        use crate::classic::crypto_box::crypto_box_beforenm;
-
-        let mut precalc = HeapByteArray::<CRYPTO_BOX_BEFORENMBYTES>::new_locked()?;
-        let mut key =
-            crypto_box_beforenm(third_party_public_key.as_array(), secret_key.as_array())?;
-
-        precalc.copy_from_slice(&key);
-        key.zeroize();
-
-        Ok(precalc)
+        let mut key = HeapByteArray::<CRYPTO_BOX_BEFORENMBYTES>::new_locked()?;
+        crypto_box_beforenm_into(
+            key.as_mut_array(),
+            third_party_public_key.as_array(),
+            secret_key.as_array(),
+        )?;
+        Ok(key)
     }
 
     impl PrecalcSecretKey<Locked<InnerKey>> {

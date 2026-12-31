@@ -79,7 +79,6 @@ const BOX_MACBYTES: usize = ffi::crypto_box_MACBYTES as usize;
 const BOX_SEALBYTES: usize = ffi::crypto_box_SEALBYTES as usize;
 
 /// `crypto_box_curve25519xsalsa20poly1305_seed_keypair`.
-#[cfg(feature = "alloc")]
 pub(crate) fn box_seed_keypair(seed: &[u8]) -> ([u8; 32], [u8; 32]) {
     init();
     let seed = fixed::<32>(seed);
