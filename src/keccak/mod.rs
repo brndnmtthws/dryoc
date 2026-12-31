@@ -16,7 +16,7 @@
 //! taking slots in those calls; four at a time through `keccak_x86_64.rs` on
 //! x86-64 with AVX2 (using AVX-512VL rounds where available), two at a time
 //! through the `simd128` kernel in `keccak_wasm32.rs` when the crate is built
-//! for WebAssembly with `simd128`, and the rest through the crate.
+//! for WebAssembly with `simd128`, and the rest one state at a time.
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -425,7 +425,6 @@ impl<const RATE: usize> Companion for Chain<'_, RATE> {
 pub(crate) struct ParSponge<const RATE: usize, const ROUNDS: usize, const N: usize> {
     states: [[u64; 25]; N],
     offsets: [usize; N],
-    keccak: keccak::Keccak,
 }
 
 impl<const RATE: usize, const ROUNDS: usize, const N: usize> ParSponge<RATE, ROUNDS, N> {
@@ -434,7 +433,6 @@ impl<const RATE: usize, const ROUNDS: usize, const N: usize> ParSponge<RATE, ROU
         Self {
             states: [[0; 25]; N],
             offsets: [0; N],
-            keccak: keccak::Keccak::new(),
         }
     }
 
@@ -450,7 +448,7 @@ impl<const RATE: usize, const ROUNDS: usize, const N: usize> ParSponge<RATE, ROU
         } else {
             None
         };
-        permute_lanes::<ROUNDS, N>(&self.keccak, &mut self.states, selected, companion);
+        permute_lanes::<ROUNDS, N>(&mut self.states, selected, companion);
     }
 
     /// XORs `inputs[i]` into the rate of lane `i`.
@@ -679,7 +677,7 @@ fn permute_all<const N: usize>(states: &mut [[u64; 25]; N]) {
         }
     });
     #[cfg(not(target_arch = "wasm32"))]
-    permute_lanes::<ROUNDS_FULL, N>(&keccak::Keccak::new(), states, [true; N], None);
+    permute_lanes::<ROUNDS_FULL, N>(states, [true; N], None);
 }
 
 /// Hash a batch of 80-byte tree-parent transcripts to 16-byte SHAKE256 digests.
@@ -709,13 +707,11 @@ pub(crate) fn shake256_80<const N: usize>(nodes: &mut [[u8; 16]; N], blocks: &[[
 /// time with 24 rounds (`keccak3_aarch64.rs`, with the companion's
 /// permutations in some of the calls) and two at a time otherwise
 /// (`keccak_aarch64.rs`, an odd one alone). On x86-64 with AVX2, the
-/// in-crate kernel in `keccak_x86_64.rs` permutes them four at a time (three
-/// leftover states with a spare one); on WebAssembly with `simd128`, all of
-/// them are permuted two at a time by `keccak_wasm32.rs` (a leftover state
-/// with a spare one). The rest go to the `keccak` crate's backend one at a
-/// time (its soft backend).
+/// kernel in `keccak_x86_64.rs` permutes them four at a time, filling a
+/// final group of two or three with spare states. WebAssembly with `simd128`
+/// uses `keccak_wasm32.rs` for pairs (a leftover state with a spare one).
+/// Any remaining states use the same permutation as a single sponge.
 fn permute_lanes<const ROUNDS: usize, const N: usize>(
-    keccak: &keccak::Keccak,
     states: &mut [[u64; 25]; N],
     selected: [bool; N],
     companion: Option<&mut (dyn Companion + '_)>,
@@ -745,51 +741,14 @@ fn permute_lanes<const ROUNDS: usize, const N: usize>(
         selected
     };
     if selected.contains(&true) {
-        keccak.with_backend(PermuteLanes::<ROUNDS, N> { states, selected });
-    }
-}
-
-/// The [`keccak::BackendClosure`] behind [`permute_lanes`].
-struct PermuteLanes<'a, const ROUNDS: usize, const N: usize> {
-    states: &'a mut [[u64; 25]; N],
-    selected: [bool; N],
-}
-
-/// Out of line at opt-level `z` and `s` (as are the backend's permutation
-/// closures), which adds no copy: `call_once` gets `&mut` to the sponge
-/// states, which are wiped on drop, and the public lane selection; the one
-/// staging copy, `par`, is wiped after its group.
-impl<const ROUNDS: usize, const N: usize> keccak::BackendClosure for PermuteLanes<'_, ROUNDS, N> {
-    fn call_once<B: keccak::Backend>(self) {
-        let width = size_of::<keccak::ParState1600<B>>() / size_of::<[u64; 25]>();
-        let mut lanes = [0; N];
-        let mut count = 0;
-        for (lane, _) in self.selected.iter().enumerate().filter(|(_, s)| **s) {
-            lanes[count] = lane;
-            count += 1;
-        }
-        for group in lanes[..count].chunks(width) {
-            let first = group[0];
-            if let [lane] = group {
-                B::get_p1600::<ROUNDS>()(&mut self.states[*lane]);
-            } else if group.len() == width && group[width - 1] - first == width - 1 {
-                // Consecutive lanes are permuted in place.
-                let par: &mut keccak::ParState1600<B> = (&mut self.states[first..first + width])
-                    .try_into()
-                    .expect("group of the backend width");
-                B::get_par_p1600::<ROUNDS>()(par);
-            } else {
-                let mut par = keccak::ParState1600::<B>::default();
-                for (state, &lane) in par.iter_mut().zip(group) {
-                    *state = self.states[lane];
-                }
-                B::get_par_p1600::<ROUNDS>()(&mut par);
-                for (state, &lane) in par.iter_mut().zip(group) {
-                    self.states[lane] = *state;
-                    crate::utils::zeroize_u64s(state);
-                }
-            }
-        }
+        let pending = states
+            .iter_mut()
+            .zip(selected)
+            .filter_map(|(state, selected)| selected.then_some(state));
+        #[cfg(target_arch = "aarch64")]
+        pending.for_each(permute1::<ROUNDS>);
+        #[cfg(not(target_arch = "aarch64"))]
+        keccak::Keccak::new().with_p1600::<ROUNDS>(|permute| pending.for_each(permute));
     }
 }
 
@@ -1218,14 +1177,13 @@ mod tests {
 
     /// The 4-way x86-64 kernel permutes the selected states like the
     /// `keccak` crate's permutation, with 24 and 12 rounds, in consecutive
-    /// and scattered groups of four and in a leftover group of three, and
-    /// leaves one or two leftover states selected and untouched.
+    /// and scattered groups of four and in leftover groups of two or three.
+    /// A single leftover state stays selected and untouched.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_x86_64_permute4_matches_scalar() {
-        // Consecutive and scattered groups of four; one or two leftover
-        // lanes stay selected, three run with a spare state.
-        let selections: [&[usize]; 6] = [
+        let selections: [&[usize]; 7] = [
+            &[2, 8],
             &[0, 1, 2, 3],
             &[1, 2, 4, 7, 8],
             &[0, 1, 3, 5, 6, 8],
@@ -1233,10 +1191,11 @@ mod tests {
             &[0, 1, 2, 3, 4, 6, 8],
             &[0, 1, 2, 3, 5, 6, 7, 8],
         ];
-        let handled: [&[usize]; 6] = [
+        let handled: [&[usize]; 7] = [
+            &[2, 8],
             &[0, 1, 2, 3],
             &[1, 2, 4, 7],
-            &[0, 1, 3, 5],
+            &[0, 1, 3, 5, 6, 8],
             &[0, 5, 6],
             &[0, 1, 2, 3, 4, 6, 8],
             &[0, 1, 2, 3, 5, 6, 7, 8],

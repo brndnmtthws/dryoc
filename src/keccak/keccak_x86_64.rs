@@ -55,10 +55,9 @@ impl Kernel {
     }
 
     /// Applies Keccak-p[1600, `ROUNDS`] to the states in `selected`, four
-    /// at a time in lane order, and clears their flags. Three leftover
-    /// states run beside a spare zero state, since one 4-way permutation
-    /// costs less than three single ones; one or two leftover states stay
-    /// selected for the caller.
+    /// at a time in lane order, and clears their flags. Two or three
+    /// leftover states run beside spare zero states; a single leftover
+    /// stays selected for the caller's single-state permutation.
     pub(super) fn permute_selected<const ROUNDS: usize, const N: usize>(
         self,
         states: &mut [[u64; 25]; N],
@@ -83,12 +82,13 @@ impl Kernel {
                 .get_disjoint_mut([l0, l1, l2])
                 .expect("selected lanes are distinct and in bounds");
             self.permute4::<ROUNDS>([s0, s1, s2, &mut [0; 25]]);
+        } else if let &[l0, l1] = rest {
+            let [s0, s1] = states
+                .get_disjoint_mut([l0, l1])
+                .expect("selected lanes are distinct and in bounds");
+            self.permute4::<ROUNDS>([s0, s1, &mut [0; 25], &mut [0; 25]]);
         }
-        let done = if rest.len() == 3 {
-            count
-        } else {
-            count - rest.len()
-        };
+        let done = count - usize::from(rest.len() == 1);
         for &lane in &lanes[..done] {
             selected[lane] = false;
         }

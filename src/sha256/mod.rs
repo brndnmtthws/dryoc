@@ -44,17 +44,15 @@ fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK_BYTES]]) {
         sha256_aarch64::compress(sha2, state, blocks);
         return;
     }
-    sha2::block_api::compress256(state, blocks);
+    crate::sha2_impl::compression::compress256(state, blocks);
 }
 
 sha2_hasher! {
     /// SHA-256 hasher.
     ///
-    /// Buffers input into 64-byte blocks and drives the hardware `sha2` compression
-    /// (runtime-detected on AArch64) or the `sha2` crate's
-    /// compression function, which selects hardware SHA-256 instructions at
-    /// runtime where available. The state and any buffered input are wiped when
-    /// the hasher is dropped.
+    /// Buffers input into 64-byte blocks and uses hardware SHA-256 instructions
+    /// where available. The state and any buffered input are wiped when the
+    /// hasher is dropped.
     pub struct Sha256;
     algorithm: "SHA-256",
     word: u32,

@@ -48,16 +48,15 @@ fn compress(state: &mut [u64; 8], blocks: &[[u8; BLOCK_BYTES]]) {
         sha512_aarch64::compress(sha3, state, blocks);
         return;
     }
-    sha2::block_api::compress512(state, blocks);
+    crate::sha2_impl::compression::compress512(state, blocks);
 }
 
 sha2_hasher! {
     /// SHA-512 hasher.
     ///
-    /// Buffers input into 128-byte blocks and drives the hardware SHA-512
-    /// compression (runtime-detected on AArch64) or the `sha2` crate's portable
-    /// compression function. The state and any buffered input are wiped when
-    /// the hasher is dropped.
+    /// Buffers input into 128-byte blocks and uses hardware SHA-512 instructions
+    /// where available. The state and any buffered input are wiped when the
+    /// hasher is dropped.
     pub struct Sha512;
     algorithm: "SHA-512",
     word: u64,

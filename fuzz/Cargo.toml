@@ -11,9 +11,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-# Independent oracles for the differential targets. `sha2` and `zeroize` are
-# dryoc dependencies and `chacha20`, `curve25519-dalek` and `salsa20` are
-# dev-dependencies; `sha3` 0.10 (its own sponge over `keccak` 0.1, and the last
+# Independent oracles for the differential targets. `zeroize` is a dryoc
+# dependency, `sha2` is one only on some targets (AArch64 is not one of them),
+# and `chacha20`, `curve25519-dalek` and `salsa20` are dev-dependencies;
+# `sha3` 0.10 (its own sponge over `keccak` 0.1, and the last
 # release with SHAKE and TurboSHAKE) checks dryoc's Keccak sponge. `zeroize`
 # only supplies the trait `fuzz-protected` needs to call `Zeroize::zeroize` on
 # protected values. `ml-kem` 0.3 (RustCrypto's FIPS 203 implementation, with

@@ -433,6 +433,8 @@ impl<T: Zeroize + NewBytes + Clone> Clone for UnlockedRO<T> {
 
 pub use ptypes::*;
 
+// Rustdoc also includes this module with `std` alone. The Windows bindings
+// are available only when `protected` is enabled.
 fn dryoc_mlock(region: int::Region) -> Result<(), std::io::Error> {
     if region.len == 0 {
         // no-op
@@ -463,7 +465,7 @@ fn dryoc_mlock(region: int::Region) -> Result<(), std::io::Error> {
             _ => Err(std::io::Error::last_os_error()),
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "protected"))]
     {
         use winapi::shared::minwindef::LPVOID;
         use winapi::um::memoryapi::VirtualLock;
@@ -509,7 +511,7 @@ fn dryoc_munlock(region: int::Region) -> Result<(), std::io::Error> {
             _ => Err(std::io::Error::last_os_error()),
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "protected"))]
     {
         use winapi::shared::minwindef::LPVOID;
         use winapi::um::memoryapi::VirtualUnlock;
@@ -555,7 +557,7 @@ fn dryoc_mprotect_ptr(
             _ => Err(std::io::Error::last_os_error()),
         }
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "protected"))]
     {
         use winapi::shared::minwindef::{DWORD, LPVOID};
         use winapi::um::memoryapi::VirtualProtect;
@@ -867,7 +869,7 @@ static PAGESIZE: LazyLock<usize> = LazyLock::new(|| {
         let page_size = unsafe { sysconf(_SC_PAGE_SIZE) };
         page_size_from_sysconf(page_size)
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "protected"))]
     {
         use winapi::um::sysinfoapi::{GetSystemInfo, SYSTEM_INFO};
         let mut si = SYSTEM_INFO::default();
@@ -936,7 +938,7 @@ fn platform_alloc(total_size: usize, pagesize: usize) -> Result<NonNull<u8>, std
 
         NonNull::new(out as *mut u8).ok_or_else(protected_alloc_error)
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "protected"))]
     {
         let _ = pagesize;
         use winapi::um::memoryapi::VirtualAlloc;
@@ -966,7 +968,7 @@ fn platform_free(base: NonNull<u8>, total_size: usize) {
         // `posix_memalign`.
         unsafe { libc::free(base.as_ptr() as *mut libc::c_void) };
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "protected"))]
     {
         let _ = total_size;
         use winapi::shared::minwindef::LPVOID;
