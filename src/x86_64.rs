@@ -23,7 +23,8 @@ use core::arch::x86_64::{
     _mm256_cmpgt_epi32, _mm256_loadu_si256, _mm256_set1_epi32, _mm256_setr_epi32,
     _mm256_storeu_si256, _mm256_sub_epi32, _mm256_xor_si256, _mm512_add_epi32,
     _mm512_cmplt_epu32_mask, _mm512_loadu_si512, _mm512_mask_add_epi32, _mm512_mask_storeu_epi16,
-    _mm512_maskz_loadu_epi8, _mm512_set1_epi32, _mm512_setr_epi32, _mm512_storeu_si512,
+    _mm512_mask_storeu_epi32, _mm512_maskz_loadu_epi8, _mm512_set1_epi32, _mm512_setr_epi32,
+    _mm512_storeu_si512,
 };
 #[cfg(feature = "alloc")]
 use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -398,6 +399,42 @@ pub(crate) fn store_i16s(lanes: &mut [i16; 16], v: __m256i) {
     unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), v) }
 }
 
+/// Loads eight `i32` lanes as a vector, element 0 in lane 0.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn load_i32s(lanes: &[i32; 8]) -> __m256i {
+    // SAFETY: `lanes` is a valid reference to exactly 32 readable bytes;
+    // `_mm256_loadu_si256` has no alignment requirement.
+    unsafe { _mm256_loadu_si256(lanes.as_ptr().cast()) }
+}
+
+/// Stores a vector as eight `i32` lanes, lane 0 in element 0.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn store_i32s(lanes: &mut [i32; 8], v: __m256i) {
+    // SAFETY: `lanes` is a valid exclusive reference to exactly 32 writable
+    // bytes; `_mm256_storeu_si256` has no alignment requirement.
+    unsafe { _mm256_storeu_si256(lanes.as_mut_ptr().cast(), v) }
+}
+
+/// Loads sixteen `i32` lanes as a vector, element 0 in lane 0.
+#[inline]
+#[target_feature(enable = "avx512f")]
+pub(crate) fn load_i32s512(lanes: &[i32; 16]) -> __m512i {
+    // SAFETY: `lanes` is a valid reference to exactly 64 readable bytes;
+    // `_mm512_loadu_si512` has no alignment requirement.
+    unsafe { _mm512_loadu_si512(lanes.as_ptr().cast()) }
+}
+
+/// Stores a vector as sixteen `i32` lanes, lane 0 in element 0.
+#[inline]
+#[target_feature(enable = "avx512f")]
+pub(crate) fn store_i32s512(lanes: &mut [i32; 16], v: __m512i) {
+    // SAFETY: `lanes` is a valid exclusive reference to exactly 64 writable
+    // bytes; `_mm512_storeu_si512` has no alignment requirement.
+    unsafe { _mm512_storeu_si512(lanes.as_mut_ptr().cast(), v) }
+}
+
 /// Loads eight `u64` words as a vector, word 0 in lane 0.
 #[inline]
 #[target_feature(enable = "avx512f")]
@@ -627,6 +664,18 @@ pub(crate) fn store_part_i16s512(lanes: &mut [i16], v: __m512i) {
     // makes valid for writes; lanes that are masked out are not accessed.
     // `_mm512_mask_storeu_epi16` has no alignment requirement.
     unsafe { _mm512_mask_storeu_epi16(lanes.as_mut_ptr(), mask, v) }
+}
+
+/// Stores the first of a vector's sixteen `i32` lanes, at most all of them.
+#[inline]
+#[target_feature(enable = "avx512f")]
+pub(crate) fn store_part_i32s512(lanes: &mut [i32], v: __m512i) {
+    assert!(lanes.len() <= 16);
+    let mask = u16::MAX.checked_shr(16 - lanes.len() as u32).unwrap_or(0);
+    // SAFETY: the mask selects the first `lanes.len()` lanes, which `lanes`
+    // makes valid for writes; lanes that are masked out are not accessed.
+    // `_mm512_mask_storeu_epi32` has no alignment requirement.
+    unsafe { _mm512_mask_storeu_epi32(lanes.as_mut_ptr(), mask, v) }
 }
 
 /// The 32-bit lanes `counter + 0 .. counter + 16` of a 64-bit block counter

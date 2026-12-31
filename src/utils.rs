@@ -167,6 +167,12 @@ impl<const L: usize, const M: usize> WideZeroize for [[u8; L]; M] {
     }
 }
 
+impl<const L: usize, const M: usize, const K: usize> WideZeroize for [[[u8; L]; M]; K] {
+    fn wide_zeroize(&mut self) {
+        zeroize_bytes(self.as_flattened_mut().as_flattened_mut());
+    }
+}
+
 impl<const L: usize> WideZeroize for [i16; L] {
     fn wide_zeroize(&mut self) {
         zeroize_i16s(self);

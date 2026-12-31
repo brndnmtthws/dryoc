@@ -2,9 +2,9 @@
 //!
 //! Comparisons return either a `bool`, once the result is public
 //! ([`ct_eq_bytes`], [`verify_ct`]), or a mask that is all ones or zero
-//! ([`ct_eq_u64`], [`ct_mask`]), for selecting between secrets
-//! as `a ^ (mask & (a ^ b))`. Every mask passes through the optimization
-//! barrier in [`opaque_bit`].
+//! ([`ct_eq_u64`], [`ct_mask`], [`ct_masks`]), for selecting between secrets as
+//! `a ^ (mask & (a ^ b))`. Every mask passes through an optimization barrier,
+//! the volatile read in [`opaque_bit`] or [`ct_masks`].
 
 use crate::error::Error;
 
@@ -54,6 +54,18 @@ pub(crate) fn ct_mask(bit: u8) -> u64 {
     u64::from(opaque_bit(bit)).wrapping_neg()
 }
 
+/// [`ct_mask`] of every word of `bits`, in place: one call of the barrier for
+/// code that needs too many masks for a call each. The caller wipes the masks.
+#[inline(never)]
+pub(crate) fn ct_masks(bits: &mut [u64]) {
+    for bit in bits {
+        debug_assert!(*bit <= 1);
+        // SAFETY: a reference is a valid, aligned pointer to an initialized
+        // word.
+        *bit = unsafe { core::ptr::read_volatile(bit) }.wrapping_neg();
+    }
+}
+
 /// Returns `bit` in a way the optimizer cannot see through. This is the
 /// barrier of the `subtle` crate: a volatile read in a function that is never
 /// inlined. [`core::hint::black_box`] is not a substitute, since its
@@ -76,6 +88,10 @@ mod tests {
     fn test_byte_masks_match_operators() {
         let mask = |condition: bool| if condition { u64::MAX } else { 0 };
         assert_eq!([ct_mask(0), ct_mask(1)], [0, u64::MAX]);
+        let mut masks = [1, 0, 0, 1, 1];
+        ct_masks(&mut masks);
+        assert_eq!(masks, [u64::MAX, 0, 0, u64::MAX, u64::MAX]);
+        ct_masks(&mut []);
         for a in 0..=u8::MAX {
             // Miri takes too long over all 65,536 pairs.
             for b in (0..=u8::MAX).step_by(if cfg!(miri) { 51 } else { 1 }) {
