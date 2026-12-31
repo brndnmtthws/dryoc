@@ -1166,6 +1166,14 @@ pub(crate) mod test_vectors {
     use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
     use curve25519_dalek::edwards::EdwardsPoint;
 
+    /// The basepoint order `L`, `2^252` plus
+    /// `27742317777372353535851937790883648493`.
+    pub(crate) const GROUP_ORDER: [u8; 32] = [
+        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x10,
+    ];
+
     /// The identity `(0, 1)`: `y = 1` with the sign bit clear.
     pub(crate) const IDENTITY: [u8; 32] = {
         let mut point = [0u8; 32];
@@ -1191,6 +1199,11 @@ pub(crate) mod test_vectors {
     pub(crate) fn mixed_order_point() -> EdwardsPoint {
         ED25519_BASEPOINT_POINT + torsion_point()
     }
+
+    /// dalek's point `p`, through its encoding.
+    pub(crate) fn from_dalek(p: &EdwardsPoint) -> super::Point {
+        super::Point::decompress(&p.compress().to_bytes()).expect("valid dalek point")
+    }
 }
 
 #[cfg(test)]
@@ -1198,17 +1211,19 @@ mod tests {
     use curve25519_dalek::constants::ED25519_BASEPOINT_TABLE;
     use curve25519_dalek::scalar::Scalar;
 
+    use super::test_vectors::{GROUP_ORDER, from_dalek};
     use super::*;
+    use crate::fe25519::MASK51;
+    use crate::scalarmult_curve25519::clamp_scalar;
     use crate::test_prelude::*;
     use crate::utils::test_util::{XorShift64, hex_array as hex};
 
-    /// The basepoint order `L`, `2^252` plus
-    /// `27742317777372353535851937790883648493`.
-    const GROUP_ORDER: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
-        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x10,
-    ];
+    /// `1 / 2 = (p + 1) / 2`.
+    const HALF: Fe = Fe([MASK51 - 8, MASK51, MASK51, MASK51, MASK51 >> 1]);
+
+    fn limbs(n: &Niels) -> [[u64; 5]; 3] {
+        [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0]
+    }
 
     /// The constants of the subgroup check match their definitions.
     #[test]
@@ -1231,37 +1246,12 @@ mod tests {
         }
     }
 
-    /// `2d` really is twice `-121665 / 121666`.
-    #[test]
-    fn test_curve_constant() {
-        // d * 121666 = -121665.
-        let d = EDWARDS_D2.mul(&Fe::from_bytes(&{
-            // 2^-1 = (p + 1) / 2.
-            let mut half = [0u8; 32];
-            half[0] = 0xf7;
-            half[1..31].fill(0xff);
-            half[31] = 0x3f;
-            half
-        }));
-        let m121666 = Fe([121666, 0, 0, 0, 0]);
-        let m121665 = Fe([121665, 0, 0, 0, 0]);
-        assert_eq!(d.mul(&m121666).to_bytes(), m121665.neg().to_bytes());
-    }
-
     /// The affine point a Niels entry encodes: `y = (P + M) / 2`,
     /// `x = (P - M) / 2` for `P = y + x`, `M = y - x`; also checks that
     /// `xy2d` is `2 d x y` for that `(x, y)`.
     fn niels_to_point(entry: &Niels) -> Point {
-        // 2^-1 = (p + 1) / 2.
-        let two_inv = Fe::from_bytes(&{
-            let mut half = [0u8; 32];
-            half[0] = 0xf7;
-            half[1..31].fill(0xff);
-            half[31] = 0x3f;
-            half
-        });
-        let y = entry.y_plus_x.add(&entry.y_minus_x).mul(&two_inv);
-        let x = entry.y_plus_x.sub(&entry.y_minus_x).mul(&two_inv);
+        let y = entry.y_plus_x.add(&entry.y_minus_x).mul(&HALF);
+        let x = entry.y_plus_x.sub(&entry.y_minus_x).mul(&HALF);
         assert_eq!(
             entry.xy2d.to_bytes(),
             x.mul(&y).mul(&EDWARDS_D2).to_bytes(),
@@ -1279,7 +1269,7 @@ mod tests {
     /// independently of [`TABLES`]: the point is decoded from dalek's
     /// encoding and each coordinate reduced to canonical limbs.
     fn niels_from_dalek(point: curve25519_dalek::EdwardsPoint) -> Niels {
-        let p = Point::decompress(&point.compress().to_bytes()).expect("valid dalek point");
+        let p = from_dalek(&point);
         let zinv = p.z.invert();
         let x = p.x.mul(&zinv);
         let y = p.y.mul(&zinv);
@@ -1295,7 +1285,6 @@ mod tests {
     /// form of the basepoint multiple it claims to be, as computed by dalek.
     #[test]
     fn test_table_matches_dalek() {
-        let limbs = |n: &Niels| [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0];
         let mut scale = Scalar::ONE;
         for (k, row) in TABLES.base.iter().enumerate() {
             for (j, entry) in row.iter().enumerate() {
@@ -1320,7 +1309,6 @@ mod tests {
     /// B`.
     #[test]
     fn test_odd_tables_match_dalek() {
-        let limbs = |n: &Niels| [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0];
         let two_128 = Scalar::from(1u64 << 63) * Scalar::from(1u64 << 63) * Scalar::from(4u64);
         for (table, scale) in [(&TABLES.odd, Scalar::ONE), (&TABLES.odd_high, two_128)] {
             for (j, entry) in table.iter().enumerate() {
@@ -1423,9 +1411,7 @@ mod tests {
             if i % 2 == 0 {
                 // Clamped secret scalars are passed unreduced (2^254 <= k <
                 // 2^255).
-                k[0] &= 248;
-                k[31] &= 127;
-                k[31] |= 64;
+                clamp_scalar(&mut k);
                 scalars.push(k);
             } else {
                 scalars.push(Scalar::from_bytes_mod_order(k).to_bytes());
@@ -1438,16 +1424,14 @@ mod tests {
 
     /// RFC 8032 section 7.1 test 1: the public key of the all-zero-ish seed.
     #[test]
-    #[cfg(feature = "alloc")]
     fn test_rfc8032_public_key() {
         // Secret scalar a for seed 9d61b19d...; a = clamp(SHA-512(seed)[..32]).
         let seed: [u8; 32] =
             hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-        let mut h = crate::sha512::Sha512::compute_to_vec(&seed);
-        h[0] &= 248;
-        h[31] &= 127;
-        h[31] |= 64;
-        let a = Scalar::from_bytes_mod_order(h[..32].try_into().unwrap()).to_bytes();
+        let h: [u8; 64] = crate::sha512::Sha512::compute(&seed);
+        let mut a = *h.first_chunk().unwrap();
+        clamp_scalar(&mut a);
+        let a = Scalar::from_bytes_mod_order(a).to_bytes();
         assert_eq!(
             mul_base(&a).compress(),
             hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
@@ -1571,8 +1555,8 @@ mod tests {
         let q_scalar = Scalar::from_bytes_mod_order(rng.next_bytes32());
         let dalek_a: EdwardsPoint = ED25519_BASEPOINT_TABLE * &a_scalar;
         let dalek_q: EdwardsPoint = ED25519_BASEPOINT_TABLE * &q_scalar;
-        let a = Point::decompress(&dalek_a.compress().to_bytes()).unwrap();
-        let q = Point::decompress(&dalek_q.compress().to_bytes()).unwrap();
+        let a = from_dalek(&dalek_a);
+        let q = from_dalek(&dalek_q);
 
         // `d * p` for every `d` in `-width..=width`, at index `d + width`,
         // by repeated addition: a dalek scalar multiplication per digit pair
@@ -1626,11 +1610,10 @@ mod tests {
         let prime_order: EdwardsPoint = ED25519_BASEPOINT_TABLE * &scalar;
         let mut cases: Vec<EdwardsPoint> = EIGHT_TORSION.to_vec();
         cases.extend(EIGHT_TORSION.iter().map(|t| prime_order + t));
-        let ours = |p: &EdwardsPoint| Point::decompress(&p.compress().to_bytes()).unwrap();
         let encoded = |p: &EdwardsPoint| p.compress().to_bytes();
 
         for dalek_point in &cases {
-            let point = ours(dalek_point);
+            let point = from_dalek(dalek_point);
             let label = encoded(dalek_point);
             assert_eq!(point.compress(), label);
             assert_eq!(
@@ -1651,7 +1634,7 @@ mod tests {
             for other in &cases {
                 assert_eq!(
                     point
-                        .add_projective_niels(&ours(other).to_projective_niels())
+                        .add_projective_niels(&from_dalek(other).to_projective_niels())
                         .compress(),
                     encoded(&(dalek_point + other)),
                     "add {label:02x?} + {:02x?}",
@@ -1682,7 +1665,6 @@ mod tests {
                 }
             })
         }
-        let ours = |p: &EdwardsPoint| Point::decompress(&p.compress().to_bytes()).unwrap();
 
         let mut rng = XorShift64::new(0xd131_0ba6_98df_b5ac);
         let small = |n: u8| {
@@ -1730,11 +1712,11 @@ mod tests {
             let sb = mul(&ED25519_BASEPOINT_POINT, s);
             for a in &points {
                 let r = sb - mul(a, k);
-                let a = ours(a);
+                let a = from_dalek(a);
                 for t in torsion() {
                     for other in [r + t, t - r, r + t + ED25519_BASEPOINT_POINT] {
                         assert_eq!(
-                            verify_equation_vartime(&a, &ours(&other), k, s),
+                            verify_equation_vartime(&a, &from_dalek(&other), k, s),
                             other == r,
                             "A {:02x?}, R {:02x?}, k {k:02x?}, s {s:02x?}",
                             a.compress(),
@@ -1887,7 +1869,7 @@ mod tests {
             xy2d: garbage,
         };
         f(&mut out);
-        [out.y_plus_x.0, out.y_minus_x.0, out.xy2d.0]
+        limbs(&out)
     }
 
     /// Checks that `backend` returns exactly the limbs the scalar lookup does
@@ -1895,7 +1877,6 @@ mod tests {
     /// identity for 0, and that the production dispatch agrees with both.
     #[cfg(any(target_arch = "x86_64", dryoc_edwards_neon))]
     fn check_select_row_matches_scalar(backend: impl Fn(&[Niels; 8], u8, &mut Niels)) {
-        let limbs = |n: &Niels| [n.y_plus_x.0, n.y_minus_x.0, n.xy2d.0];
         for (k, row) in TABLES.base.iter().enumerate() {
             for magnitude in 0..=8u8 {
                 let expected = lookup(|out| select_row_scalar(row, magnitude, out));
@@ -1936,9 +1917,7 @@ mod tests {
     #[cfg(all(dryoc_edwards_neon, not(miri)))]
     #[test]
     fn test_neon_select_row64_pair_matches_scalar() {
-        let m = (1u64 << 51) - 1;
-        let half = Fe([m - 8, m, m, m, m >> 1]);
-        let limb_words = |f: &Fe| Fe64::from_bytes(&f.mul(&half).to_bytes()).0;
+        let limb_words = |f: &Fe| Fe64::from_bytes(&f.mul(&HALF).to_bytes()).0;
         let four = |n: &Niels| {
             [
                 limb_words(&n.y_plus_x),

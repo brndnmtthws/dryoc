@@ -191,6 +191,7 @@ pub(super) fn is_identity(_: Avx512IfmaVl, sum: &VerifySum) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edwards25519::test_vectors::from_dalek;
     use crate::test_prelude::*;
     use crate::utils::test_util::XorShift64;
 
@@ -250,7 +251,7 @@ mod tests {
         for (i, torsion) in EIGHT_TORSION.iter().enumerate() {
             let multiple = ED25519_BASEPOINT_TABLE * &Scalar::from(i as u64 + 0x1234_5678_9abc);
             for point in [*torsion, multiple + torsion] {
-                let point = Point::decompress(&point.compress().to_bytes()).unwrap();
+                let point = from_dalek(&point);
                 points.extend([point, point.neg(), point.double()]);
             }
         }

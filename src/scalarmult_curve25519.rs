@@ -597,12 +597,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon",
-        not(miri)
-    ))]
+    #[cfg(all(dryoc_edwards_neon, not(miri)))]
     #[test]
     fn test_stitched_ladder_matches_generic_projective() {
         check_projective_ladder(stitched::ladder_xz);
@@ -645,17 +640,7 @@ mod tests {
 
     /// The vector ladder agrees with the portable ladder on the projective
     /// coordinates themselves, not just their quotient.
-    #[cfg(all(
-        not(miri),
-        any(
-            target_arch = "x86_64",
-            all(
-                target_arch = "aarch64",
-                target_endian = "little",
-                target_feature = "neon"
-            )
-        )
-    ))]
+    #[cfg(all(any(target_arch = "x86_64", dryoc_edwards_neon), not(miri)))]
     fn check_projective_ladder(ladder: impl Fn(&[u8; 32], &[u8; 32], &mut (Fe, Fe))) {
         let mut rng = XorShift64::new(0x510e_527f_ade6_82d1);
         let check = |k: &[u8; 32], u: &[u8; 32]| {

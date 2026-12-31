@@ -421,17 +421,13 @@ mod regression_tests {
     use crate::classic::crypto_core::{
         decompress_canonical_ed25519_point, ed25519_is_torsion_free,
     };
-    use crate::edwards25519::test_vectors::{IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point};
-
-    pub(super) const ED25519_GROUP_ORDER: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
-        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x10,
-    ];
+    use crate::edwards25519::test_vectors::{
+        GROUP_ORDER, IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point,
+    };
 
     pub(super) fn add_group_order_to_s(signature: &mut Signature) {
         let mut carry = 0u16;
-        for (s, order) in signature[32..].iter_mut().zip(ED25519_GROUP_ORDER) {
+        for (s, order) in signature[32..].iter_mut().zip(GROUP_ORDER) {
             let sum = u16::from(*s) + u16::from(order) + carry;
             *s = sum as u8;
             carry = sum >> 8;
@@ -513,8 +509,8 @@ mod regression_tests {
 mod vector_tests {
     use curve25519_dalek::constants::EIGHT_TORSION;
 
-    use super::regression_tests::ED25519_GROUP_ORDER;
     use super::*;
+    use crate::edwards25519::test_vectors::GROUP_ORDER;
     use crate::scalarmult_curve25519::test_vectors::field_prime_plus;
     use crate::test_prelude::*;
     use crate::utils::test_util::hex_array as hex;
@@ -631,9 +627,9 @@ mod vector_tests {
     /// `S` values a canonical verifier must refuse: `L`, `L + 1` and
     /// `2^256 - 1`.
     pub(super) fn rejected_scalars() -> [[u8; 32]; 3] {
-        let mut order_plus_one = ED25519_GROUP_ORDER;
+        let mut order_plus_one = GROUP_ORDER;
         order_plus_one[0] += 1;
-        [ED25519_GROUP_ORDER, order_plus_one, [0xff; 32]]
+        [GROUP_ORDER, order_plus_one, [0xff; 32]]
     }
 
     #[test]

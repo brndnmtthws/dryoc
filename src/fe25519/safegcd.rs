@@ -364,7 +364,6 @@ mod tests {
     /// bound; the product with the input is one.
     #[test]
     fn test_invert_matches_exponentiation() {
-        const MASK51: u64 = (1 << 51) - 1;
         let mut inputs = vec![
             Fe::ZERO,
             Fe::ONE,

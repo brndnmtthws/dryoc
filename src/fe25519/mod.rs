@@ -929,28 +929,7 @@ mod tests {
                 (limbs(), limbs())
             })
             .collect();
-        // Zero, one, p - 1, 2^255 - 1 (p + 18), p itself, 2p - 1 and all
-        // limbs at their maxima, against one another.
-        let p_minus_1 = Fe::from_bytes(&hex(
-            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-        ));
-        let edges = [
-            Fe::ZERO,
-            Fe::ONE,
-            p_minus_1,
-            Fe([MASK51; 5]),
-            Fe([MASK51 - 18, MASK51, MASK51, MASK51, MASK51]),
-            Fe([
-                (1 << 52) - 19 - 1,
-                (1 << 52) - 1,
-                (1 << 52) - 1,
-                (1 << 52) - 1,
-                (1 << 52) - 1,
-            ]),
-            Fe([(1 << 54) - 1; 5]),
-            Fe([(1 << 54) - 1, 0, 0, 0, (1 << 54) - 1]),
-            Fe([0, 0, 0, 0, (1 << 54) - 1]),
-        ];
+        let edges = edge_operands();
         operands.extend(
             edges
                 .iter()
@@ -999,7 +978,7 @@ mod tests {
         // stay within the chain bound and agree with the portable squarings.
         // The seed is a square output, as every chain input is (the portable
         // form does not accept the wider `add` outputs).
-        let mut asm = p_minus_1.add(&Fe([MASK51; 5])).square();
+        let mut asm = MINUS_ONE.add(&Fe([MASK51; 5])).square();
         let mut soft = asm.0;
         for k in 0..254 {
             asm = asm.square_chain();
