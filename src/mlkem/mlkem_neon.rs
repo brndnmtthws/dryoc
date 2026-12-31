@@ -1,7 +1,8 @@
 //! NEON ML-KEM polynomial arithmetic, eight 16-bit coefficients per vector.
 //!
 //! Every lane computes exactly the portable operation of `mlkem_soft.rs` on
-//! its coefficient, so results are bit-identical, not merely congruent:
+//! its coefficient, so results are bit-identical, not merely congruent,
+//! except in the base multiplication (see [`basemul_rows_unchecked`]):
 //!
 //! - Montgomery multiplication `fqmul(a, b) = hi(a * b) - hi(t * q)` with `t =
 //!   lo(a * b) * q^-1` uses `sqdmulh` for both high halves. It returns
@@ -34,18 +35,23 @@
 //! memory, so the kernels add no wipes of their own.
 
 use core::arch::aarch64::{
-    int16x8_t, uint8x16_t, uint16x8_t, vaddq_s16, vaddvq_u16, vandq_u16, vcltq_u16, vdup_n_u16,
-    vdupq_n_s16, vdupq_n_u16, vget_low_u16, vhsubq_s16, vld1q_s16, vld1q_u8, vld1q_u16,
-    vmlsq_n_s16, vmull_high_u16, vmull_u16, vmulq_n_s16, vmulq_s16, vqdmulhq_n_s16, vqdmulhq_s16,
-    vqtbl1q_u8, vreinterpretq_s16_s32, vreinterpretq_s16_s64, vreinterpretq_s16_u8,
-    vreinterpretq_s16_u16, vreinterpretq_s32_s16, vreinterpretq_s64_s16, vreinterpretq_u8_u16,
-    vreinterpretq_u16_s16, vreinterpretq_u16_u8, vrshrn_high_n_u32, vrshrn_n_u32, vshlq_u16,
-    vshrq_n_s16, vst1q_s16, vsubq_s16, vtrn1q_s32, vtrn1q_s64, vtrn2q_s32, vtrn2q_s64, vuzp1q_s16,
-    vuzp1q_s32, vuzp2q_s16, vuzp2q_s32, vzip1q_s16, vzip1q_s32, vzip2q_s16, vzip2q_s32,
+    int16x8_t, int32x4_t, uint8x16_t, uint8x16x2_t, uint16x8_t, vaddq_s16, vaddvq_u16, vandq_u16,
+    vcltq_u16, vdup_n_u16, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vget_low_s16, vget_low_u16,
+    vgetq_lane_u32, vhsubq_s16, vld1q_s16, vld1q_u8, vld1q_u16, vmlal_high_s16, vmlal_s16,
+    vmlsl_high_n_s16, vmlsl_n_s16, vmlsq_n_s16, vmull_high_u16, vmull_u16, vmulq_n_s16, vmulq_s16,
+    vqdmulhq_n_s16, vqdmulhq_n_s32, vqdmulhq_s16, vqtbl1q_u8, vqtbl2q_u8, vreinterpretq_s16_s32,
+    vreinterpretq_s16_s64, vreinterpretq_s16_u8, vreinterpretq_s16_u16, vreinterpretq_s32_s16,
+    vreinterpretq_s64_s16, vreinterpretq_u8_s16, vreinterpretq_u8_u16, vreinterpretq_u8_u64,
+    vreinterpretq_u16_s16, vreinterpretq_u16_u8, vreinterpretq_u32_u8, vreinterpretq_u32_u16,
+    vreinterpretq_u64_u32, vrshrn_high_n_s32, vrshrn_high_n_u32, vrshrn_n_s32, vrshrn_n_u32,
+    vrshrq_n_s16, vshll_high_n_s16, vshll_n_s16, vshlq_u16, vshrq_n_s16, vshrq_n_u32, vshrq_n_u64,
+    vsliq_n_u8, vsliq_n_u32, vsliq_n_u64, vst1q_s16, vst1q_u8, vsubq_s16, vtrn1q_s32, vtrn1q_s64,
+    vtrn2q_s32, vtrn2q_s64, vuzp1q_s16, vuzp1q_s32, vuzp1q_u8, vuzp2q_s16, vuzp2q_s32, vuzp2q_u8,
+    vzip1q_s16, vzip1q_s32, vzip2q_s16, vzip2q_s32,
 };
 
 use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS};
-use super::{N, Poly, Q};
+use super::{N, Poly, Q, REJ_COMPRESS, REJ_COUNT};
 use crate::aarch64::Neon;
 
 /// A kernel the running CPU has been verified to support: it holds the
@@ -79,7 +85,7 @@ impl Kernel {
 
     #[inline]
     pub(super) fn basemul_acc<const K: usize>(self, r: &mut Poly, a: &[Poly; K], b: &[Poly; K]) {
-        basemul_acc(self.0, r, a, b)
+        basemul_rows(self.0, [r], [a], b)
     }
 
     #[inline]
@@ -108,6 +114,19 @@ impl Kernel {
     #[inline]
     pub(super) fn decompress10(self, rows: &mut [[i16; 8]], bytes: &[u8]) {
         decompress10(self.0, rows, bytes)
+    }
+
+    /// `super::compress_u` on the coefficients as rows of sixteen, to twenty
+    /// bytes each.
+    #[inline]
+    pub(super) fn compress10(self, bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
+        compress10(self.0, bytes, rows)
+    }
+
+    /// `super::compress_v`.
+    #[inline]
+    pub(super) fn compress4(self, bytes: &mut [u8; 128], a: &Poly) {
+        compress4(self.0, bytes, a)
     }
 
     #[inline]
@@ -634,47 +653,30 @@ fn pairs(r: &Poly) -> &[[[i16; 8]; 2]; 16] {
     r.as_chunks::<8>().0.as_chunks::<2>().0.try_into().unwrap()
 }
 
-/// `mlkem_soft::basemul_acc`, sixteen coefficients at a time with the even
-/// (constant) and odd (linear) coefficients of each residue de-interleaved.
+/// The Montgomery reductions `(x - lo(x * q^-1) * q) / 2^16` of the 32-bit
+/// lanes of `lo`, then `hi`, Barrett-reduced.
+#[inline]
 #[target_feature(enable = "neon")]
-fn basemul_acc_unchecked<const K: usize>(r: &mut Poly, a: &[Poly; K], b: &[Poly; K]) {
-    let split = |[lo, hi]: &[[i16; 8]; 2]| {
-        let (lo, hi) = (load(lo), load(hi));
-        (vuzp1q_s16(lo, hi), vuzp2q_s16(lo, hi))
-    };
-    let out: &mut [[[i16; 8]; 2]; 16] = r
-        .as_chunks_mut::<8>()
-        .0
-        .as_chunks_mut::<2>()
-        .0
-        .try_into()
-        .unwrap();
-    for (p, out) in out.iter_mut().enumerate() {
-        let (zeta, zeta_qinv) = twiddle(&BASEMUL[p]);
-        let (mut c0, mut c1) = (vdupq_n_s16(0), vdupq_n_s16(0));
-        for (a, b) in a.iter().zip(b) {
-            let (a0, a1) = split(&pairs(a)[p]);
-            let (b0, b1) = split(&pairs(b)[p]);
-            let b0_qinv = vmulq_n_s16(b0, QINV);
-            let b1_qinv = vmulq_n_s16(b1, QINV);
-            let x = vaddq_s16(
-                fqmul(fqmul(a1, b1, b1_qinv), zeta, zeta_qinv),
-                fqmul(a0, b0, b0_qinv),
-            );
-            let y = vaddq_s16(fqmul(a0, b1, b1_qinv), fqmul(a1, b0, b0_qinv));
-            c0 = vaddq_s16(c0, x);
-            c1 = vaddq_s16(c1, y);
-        }
-        let (c0, c1) = (barrett_reduce(c0), barrett_reduce(c1));
-        store(&mut out[0], vzip1q_s16(c0, c1));
-        store(&mut out[1], vzip2q_s16(c0, c1));
-    }
+fn reduce_sums(lo: int32x4_t, hi: int32x4_t) -> int16x8_t {
+    let t = vuzp1q_s16(vreinterpretq_s16_s32(lo), vreinterpretq_s16_s32(hi));
+    let t = vmulq_n_s16(t, QINV);
+    let lo = vmlsl_n_s16(lo, vget_low_s16(t), Q);
+    let hi = vmlsl_high_n_s16(hi, t, Q);
+    barrett_reduce(vuzp2q_s16(
+        vreinterpretq_s16_s32(lo),
+        vreinterpretq_s16_s32(hi),
+    ))
 }
 
-/// [`basemul_acc_unchecked`] for `R` rows `a[i]` against the same `b`, whose
-/// de-interleaved coefficients and Montgomery multipliers are formed once per
-/// sixteen coefficients for all rows. Each row's arithmetic is exactly
-/// `basemul_acc`'s.
+/// `mlkem_soft::basemul_acc` for `R` rows `a[i]` against the same `b`, sixteen
+/// coefficients at a time with the even (constant) and odd (linear)
+/// coefficients of each residue de-interleaved.
+///
+/// Each residue product's two coefficients are 32-bit sums, `a0 b0 + a1
+/// (zeta b1)` and `a0 b1 + a1 b0`, which are added up over `K` and
+/// Montgomery-reduced once. They stay below `2 K * 2^12 * 2^12 < 2^27`, so the
+/// result matches the portable code's, which reduces every product, modulo
+/// `q`; both are Barrett-reduced, where 0 may be either 0 or `q`.
 #[target_feature(enable = "neon")]
 fn basemul_rows_unchecked<const K: usize, const R: usize>(
     r: [&mut Poly; R],
@@ -697,25 +699,32 @@ fn basemul_rows_unchecked<const K: usize, const R: usize>(
         let (zeta, zeta_qinv) = twiddle(&BASEMUL[p]);
         let bs: [_; K] = core::array::from_fn(|k| {
             let (b0, b1) = split(&pairs(&b[k])[p]);
-            (b0, b1, vmulq_n_s16(b0, QINV), vmulq_n_s16(b1, QINV))
+            (b0, b1, fqmul(b1, zeta, zeta_qinv))
         });
         for (out, a) in outs.iter_mut().zip(a) {
-            let (mut c0, mut c1) = (vdupq_n_s16(0), vdupq_n_s16(0));
-            for (a, &(b0, b1, b0_qinv, b1_qinv)) in a.iter().zip(&bs) {
+            let mut c0 = (vdupq_n_s32(0), vdupq_n_s32(0));
+            let mut c1 = c0;
+            for (a, &(b0, b1, zeta_b1)) in a.iter().zip(&bs) {
                 let (a0, a1) = split(&pairs(a)[p]);
-                let x = vaddq_s16(
-                    fqmul(fqmul(a1, b1, b1_qinv), zeta, zeta_qinv),
-                    fqmul(a0, b0, b0_qinv),
-                );
-                let y = vaddq_s16(fqmul(a0, b1, b1_qinv), fqmul(a1, b0, b0_qinv));
-                c0 = vaddq_s16(c0, x);
-                c1 = vaddq_s16(c1, y);
+                c0 = accumulate(accumulate(c0, a0, b0), a1, zeta_b1);
+                c1 = accumulate(accumulate(c1, a0, b1), a1, b0);
             }
-            let (c0, c1) = (barrett_reduce(c0), barrett_reduce(c1));
+            let (c0, c1) = (reduce_sums(c0.0, c0.1), reduce_sums(c1.0, c1.1));
             store(&mut out[p][0], vzip1q_s16(c0, c1));
             store(&mut out[p][1], vzip2q_s16(c0, c1));
         }
     }
+}
+
+/// Adds the 32-bit products of the lanes of `a` and `b`, the low four to
+/// `sums.0` and the high four to `sums.1`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn accumulate(sums: (int32x4_t, int32x4_t), a: int16x8_t, b: int16x8_t) -> (int32x4_t, int32x4_t) {
+    (
+        vmlal_s16(sums.0, vget_low_s16(a), vget_low_s16(b)),
+        vmlal_high_s16(sums.1, a, b),
+    )
 }
 
 /// [`basemul_rows_unchecked`], safe to call with a [`Neon`] token.
@@ -731,14 +740,6 @@ fn basemul_rows<const K: usize, const R: usize>(
     unsafe { basemul_rows_unchecked::<K, R>(r, a, b) }
 }
 
-/// [`basemul_acc_unchecked`], safe to call with a [`Neon`] token.
-#[inline(always)]
-fn basemul_acc<const K: usize>(_: Neon, r: &mut Poly, a: &[Poly; K], b: &[Poly; K]) {
-    // SAFETY: a `Neon` token exists only after detection of `neon`, the
-    // feature the kernel is compiled for.
-    unsafe { basemul_acc_unchecked::<K>(r, a, b) }
-}
-
 /// Byte gather that puts candidate `j` of twelve bytes (two per three
 /// bytes) in 16-bit lane `j`: bytes `3j/2, 3j/2 + 1`, still to be masked
 /// (even `j`) or shifted right by four (odd `j`).
@@ -748,37 +749,6 @@ const REJ_GATHER: [u8; 16] = [0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11]
 const REJ_SHIFT: [i16; 8] = [0, -4, 0, -4, 0, -4, 0, -4];
 /// Lane `j`'s bit in the acceptance mask.
 const REJ_BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
-/// Entry `m` moves the 16-bit lanes whose bit is set in `m` to the front,
-/// in order; the remaining bytes select zero (an out-of-range `tbl` index).
-const REJ_COMPRESS: [[u8; 16]; 256] = {
-    let mut table = [[0xff; 16]; 256];
-    let mut m = 0;
-    while m < 256 {
-        let (mut lane, mut k) = (0, 0);
-        while lane < 8 {
-            if m >> lane & 1 == 1 {
-                table[m][2 * k] = 2 * lane as u8;
-                table[m][2 * k + 1] = 2 * lane as u8 + 1;
-                k += 1;
-            }
-            lane += 1;
-        }
-        m += 1;
-    }
-    table
-};
-
-/// Accepted candidates per acceptance mask of [`REJ_COMPRESS`].
-const REJ_COUNT: [u8; 256] = {
-    let mut table = [0; 256];
-    let mut m = 0;
-    while m < 256 {
-        table[m] = (m as u8).count_ones() as u8;
-        m += 1;
-    }
-    table
-};
-
 /// `super::poly_to_msg` (`ByteEncode_1(Compress_1(a))`) of a
 /// Barrett-reduced polynomial, coefficients in `[0, q]`: `Compress_1` is 1
 /// exactly for the coefficients in `[833, 2496]` (`q` itself maps to 0), so
@@ -850,6 +820,95 @@ fn decompress10(_: Neon, rows: &mut [[i16; 8]], bytes: &[u8]) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { decompress10_unchecked(rows, bytes) }
+}
+
+/// `Compress_10` of eight coefficients in `[0, q]`: the product by `2^26 / q`
+/// rounded down, from the doubling high product of `2^15 x` and `2^42 / q`,
+/// and a rounding narrowing shift by 16. Rounding down twice takes less than
+/// two from the product, and the ones that round up are at least `2^16 / 2q`
+/// above the tie.
+#[inline]
+#[target_feature(enable = "neon")]
+fn compress10_row(x: int16x8_t) -> uint16x8_t {
+    const FACTOR: i32 = ((1i64 << 42) / Q as i64) as i32;
+    let lo = vqdmulhq_n_s32(vshll_n_s16::<15>(vget_low_s16(x)), FACTOR);
+    let hi = vqdmulhq_n_s32(vshll_high_n_s16::<15>(x), FACTOR);
+    let t = vrshrn_high_n_s32::<16>(vrshrn_n_s32::<16>(lo), hi);
+    vandq_u16(vreinterpretq_u16_s16(t), vdupq_n_u16(0x3ff))
+}
+
+/// Eight 10-bit fields as two of 40 bits, each at the bottom of a 64-bit lane.
+#[inline]
+#[target_feature(enable = "neon")]
+fn join10(t: uint16x8_t) -> uint8x16_t {
+    let t = vreinterpretq_u32_u16(t);
+    let t = vreinterpretq_u64_u32(vsliq_n_u32::<10>(t, vshrq_n_u32::<16>(t)));
+    vreinterpretq_u8_u64(vsliq_n_u64::<20>(t, vshrq_n_u64::<32>(t)))
+}
+
+/// `super::compress_u` (`Compress_10` then `ByteEncode_10`), twenty bytes
+/// from sixteen coefficients at a time.
+#[target_feature(enable = "neon")]
+fn compress10_unchecked(bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
+    // The first sixteen and the last four bytes of the four fields.
+    let head = load_u8(&[0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 24]);
+    let tail = load_u8(&[9, 10, 11, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for (bytes, row) in bytes.iter_mut().zip(rows) {
+        let [a, b] = row.as_chunks::<8>().0 else {
+            unreachable!()
+        };
+        let a = join10(compress10_row(load(a)));
+        let b = join10(compress10_row(load(b)));
+        let (first, last) = bytes.split_first_chunk_mut().expect("twenty bytes");
+        store_u8(first, vqtbl2q_u8(uint8x16x2_t(a, b), head));
+        let word = vgetq_lane_u32::<0>(vreinterpretq_u32_u8(vqtbl1q_u8(b, tail)));
+        last.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+/// [`compress10_unchecked`], safe to call with a [`Neon`] token.
+#[inline(always)]
+fn compress10(_: Neon, bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
+    // SAFETY: a `Neon` token exists only after detection of `neon`, the
+    // feature the kernel is compiled for.
+    unsafe { compress10_unchecked(bytes, rows) }
+}
+
+/// `super::compress_v` (`Compress_4` then `ByteEncode_4`) of coefficients in
+/// `[0, q]`. `Compress_4(x)` is `(2^11 x / q + 64) >> 7`, for which the Barrett
+/// multiplier is precise enough (`super::tests` checks every coefficient).
+#[target_feature(enable = "neon")]
+fn compress4_unchecked(bytes: &mut [u8; 128], a: &Poly) {
+    let nibbles = |row: &[i16; 8]| {
+        let t = vrshrq_n_s16::<7>(vqdmulhq_n_s16(load(row), BARRETT_V));
+        vreinterpretq_u8_s16(t)
+    };
+    let groups = bytes.as_chunks_mut::<16>().0.iter_mut();
+    for (bytes, [a, b, c, d]) in groups.zip(a.as_chunks::<8>().0.as_chunks::<4>().0) {
+        let low = vuzp1q_u8(nibbles(a), nibbles(b));
+        let high = vuzp1q_u8(nibbles(c), nibbles(d));
+        // Only the low nibble of each byte belongs to the result, and the
+        // insertion keeps just that of the even ones.
+        let (even, odd) = (vuzp1q_u8(low, high), vuzp2q_u8(low, high));
+        store_u8(bytes, vsliq_n_u8::<4>(even, odd));
+    }
+}
+
+/// [`compress4_unchecked`], safe to call with a [`Neon`] token.
+#[inline(always)]
+fn compress4(_: Neon, bytes: &mut [u8; 128], a: &Poly) {
+    // SAFETY: a `Neon` token exists only after detection of `neon`, the
+    // feature the kernel is compiled for.
+    unsafe { compress4_unchecked(bytes, a) }
+}
+
+/// Stores sixteen bytes (`str q`).
+#[inline]
+#[target_feature(enable = "neon")]
+fn store_u8(c: &mut [u8; 16], v: uint8x16_t) {
+    // SAFETY: `c` is an exclusive reference to sixteen bytes, exactly what
+    // `st1` writes, and `st1` of bytes has no alignment requirement.
+    unsafe { vst1q_u8(c.as_mut_ptr(), v) }
 }
 
 /// Loads sixteen bytes (`ldr q`).

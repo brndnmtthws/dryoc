@@ -7,22 +7,23 @@
 //!
 //! # Feature tokens
 //!
-//! [`Avx2`], [`Avx512`], [`Avx512Vl`], [`Avx512Ifma`], [`Avx512IfmaVl`] and
-//! [`Bmi2`] are zero-sized proofs of CPU feature detection: their field is
-//! private to this module and their only constructors are the `new` functions,
-//! which return a token only when `has_x86_feature!` reports every feature it
-//! names (detected at runtime with `std`, taken from the compile-time target
-//! features without it), and the `avx512vl` refinements, which detect the
-//! features an [`Avx512Vl`] adds to the token they are called on. A kernel
-//! compiled with `#[target_feature(enable = ...)]` for a token's features is
-//! reached through a safe wrapper that takes the token by value, so holding
-//! one is what makes that wrapper's single `unsafe` call sound.
+//! [`Avx2`], [`Avx512`], [`Avx512Vl`], [`Avx512Ifma`], [`Avx512IfmaVl`],
+//! [`Avx512Vbmi2`] and [`Bmi2`] are zero-sized proofs of CPU feature detection:
+//! their field is private to this module and their only constructors are the
+//! `new` functions, which return a token only when `has_x86_feature!` reports
+//! every feature it names (detected at runtime with `std`, taken from the
+//! compile-time target features without it), and the `avx512vl` refinements,
+//! which detect the features an [`Avx512Vl`] adds to the token they are called
+//! on. A kernel compiled with `#[target_feature(enable = ...)]` for a token's
+//! features is reached through a safe wrapper that takes the token by value, so
+//! holding one is what makes that wrapper's single `unsafe` call sound.
 
 use core::arch::x86_64::{
-    __m256i, __m512i, _mm256_add_epi32, _mm256_cmpgt_epi32, _mm256_loadu_si256, _mm256_set1_epi32,
-    _mm256_setr_epi32, _mm256_storeu_si256, _mm256_sub_epi32, _mm256_xor_si256, _mm512_add_epi32,
-    _mm512_cmplt_epu32_mask, _mm512_loadu_si512, _mm512_mask_add_epi32, _mm512_set1_epi32,
-    _mm512_setr_epi32, _mm512_storeu_si512,
+    __m128i, __m256i, __m512i, _mm_loadu_si128, _mm_storeu_si128, _mm256_add_epi32,
+    _mm256_cmpgt_epi32, _mm256_loadu_si256, _mm256_set1_epi32, _mm256_setr_epi32,
+    _mm256_storeu_si256, _mm256_sub_epi32, _mm256_xor_si256, _mm512_add_epi32,
+    _mm512_cmplt_epu32_mask, _mm512_loadu_si512, _mm512_mask_add_epi32, _mm512_mask_storeu_epi16,
+    _mm512_maskz_loadu_epi8, _mm512_set1_epi32, _mm512_setr_epi32, _mm512_storeu_si512,
 };
 #[cfg(feature = "alloc")]
 use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -193,6 +194,25 @@ impl Avx512IfmaVl {
     }
 }
 
+/// Proof that the running CPU supports AVX-512F with BW, VBMI and VBMI2, and
+/// AVX2 (see the module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Avx512Vbmi2(());
+
+impl Avx512Vbmi2 {
+    /// The token, if the CPU has `avx512f` (with the `avx2` it implies, as
+    /// for [`Avx512`]), `avx512bw`, `avx512vbmi` and `avx512vbmi2`.
+    #[inline]
+    pub(crate) fn new() -> Option<Self> {
+        (has_x86_feature!("avx512f")
+            && has_x86_feature!("avx2")
+            && has_x86_feature!("avx512bw")
+            && has_x86_feature!("avx512vbmi")
+            && has_x86_feature!("avx512vbmi2"))
+        .then_some(Self(()))
+    }
+}
+
 /// Proof that the running CPU supports BMI2, whose `mulx` lets the compiler
 /// schedule the `u128` products of the Curve25519 field arithmetic without
 /// the fixed `rdx:rax` registers of `mul` (see the module docs).
@@ -313,6 +333,33 @@ pub(crate) fn store(bytes: &mut [u8; 32], v: __m256i) {
     // SAFETY: `bytes` is a valid exclusive reference to exactly 32 writable
     // bytes; `_mm256_storeu_si256` has no alignment requirement.
     unsafe { _mm256_storeu_si256(bytes.as_mut_ptr().cast(), v) }
+}
+
+/// Loads sixteen bytes as a vector.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn load128(bytes: &[u8; 16]) -> __m128i {
+    // SAFETY: `bytes` is a valid reference to exactly 16 readable bytes;
+    // `_mm_loadu_si128` has no alignment requirement.
+    unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
+}
+
+/// Stores a vector as sixteen bytes.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn store128(bytes: &mut [u8; 16], v: __m128i) {
+    // SAFETY: `bytes` is a valid exclusive reference to exactly 16 writable
+    // bytes; `_mm_storeu_si128` has no alignment requirement.
+    unsafe { _mm_storeu_si128(bytes.as_mut_ptr().cast(), v) }
+}
+
+/// Stores a vector as eight `i16` lanes, lane 0 in element 0.
+#[inline]
+#[target_feature(enable = "avx2")]
+pub(crate) fn store128_i16s(lanes: &mut [i16; 8], v: __m128i) {
+    // SAFETY: `lanes` is a valid exclusive reference to exactly 16 writable
+    // bytes; `_mm_storeu_si128` has no alignment requirement.
+    unsafe { _mm_storeu_si128(lanes.as_mut_ptr().cast(), v) }
 }
 
 /// Loads four `u64` words as a vector, word 0 in lane 0.
@@ -556,6 +603,30 @@ pub(crate) fn store512(bytes: &mut [u8; 64], v: __m512i) {
     // SAFETY: `bytes` is a valid exclusive reference to exactly 64 writable
     // bytes; `_mm512_storeu_si512` has no alignment requirement.
     unsafe { _mm512_storeu_si512(bytes.as_mut_ptr().cast(), v) }
+}
+
+/// Loads at most 64 bytes as the low bytes of a vector whose others are zero.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw")]
+pub(crate) fn load_part512(bytes: &[u8]) -> __m512i {
+    assert!(bytes.len() <= 64);
+    let mask = u64::MAX.checked_shr(64 - bytes.len() as u32).unwrap_or(0);
+    // SAFETY: the mask selects the first `bytes.len()` bytes, which `bytes`
+    // makes valid for reads; bytes that are masked out are not accessed.
+    // `_mm512_maskz_loadu_epi8` has no alignment requirement.
+    unsafe { _mm512_maskz_loadu_epi8(mask, bytes.as_ptr().cast()) }
+}
+
+/// Stores the first of a vector's 32 `i16` lanes, at most all of them.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw")]
+pub(crate) fn store_part_i16s512(lanes: &mut [i16], v: __m512i) {
+    assert!(lanes.len() <= 32);
+    let mask = u32::MAX.checked_shr(32 - lanes.len() as u32).unwrap_or(0);
+    // SAFETY: the mask selects the first `lanes.len()` lanes, which `lanes`
+    // makes valid for writes; lanes that are masked out are not accessed.
+    // `_mm512_mask_storeu_epi16` has no alignment requirement.
+    unsafe { _mm512_mask_storeu_epi16(lanes.as_mut_ptr(), mask, v) }
 }
 
 /// The 32-bit lanes `counter + 0 .. counter + 16` of a 64-bit block counter
