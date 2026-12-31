@@ -150,28 +150,13 @@ pub fn crypto_kdf_derive_from_key(
 }
 
 pub(crate) fn validate_subkey_length(length: usize) -> Result<(), Error> {
-    if !(CRYPTO_KDF_BLAKE2B_BYTES_MIN..=CRYPTO_KDF_BLAKE2B_BYTES_MAX).contains(&length) {
-        Err(length_error!(
-            crate::ErrorContext::Subkey,
-            length,
-            range CRYPTO_KDF_BLAKE2B_BYTES_MIN,
-            CRYPTO_KDF_BLAKE2B_BYTES_MAX
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_hkdf_output_len(
-    output_len: usize,
-    min_len: usize,
-    max_len: usize,
-) -> Result<(), Error> {
-    if output_len < min_len || output_len > max_len {
-        Err(length_error!(crate::ErrorContext::Output, output_len, range min_len, max_len))
-    } else {
-        Ok(())
-    }
+    validate_length!(
+        CRYPTO_KDF_BLAKE2B_BYTES_MIN,
+        CRYPTO_KDF_BLAKE2B_BYTES_MAX,
+        length,
+        crate::ErrorContext::Subkey
+    );
+    Ok(())
 }
 
 /// Creates an HKDF-SHA-256 pseudorandom key from input keying material.
@@ -275,7 +260,7 @@ fn hkdf_expand<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
 where
     H: HmacHash<OUT_BYTES>,
 {
-    validate_hkdf_output_len(output.len(), min_len, max_len)?;
+    validate_length!(min_len, max_len, output.len(), crate::ErrorContext::Output);
 
     // The keyed inner/outer states are the same for every block, so derive
     // them once and clone them for each block but the last, which uses them up,
