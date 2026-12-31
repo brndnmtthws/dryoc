@@ -17,22 +17,12 @@
 //! wipe; wiping them would only force them into memory. Control flow and
 //! memory access depend only on the input length.
 
-use super::{carry44, limbs44, limbs64, mul_mod_p, sq_mod_p};
+use super::{carry44, limbs44, limbs64, mul_mod_p, radix64_key, sq_mod_p};
 
 /// Horner lanes of [`blocks`].
 const LANES: usize = 4;
 /// `blocks` takes a non-empty multiple of this: one block per lane.
 pub(super) const CHUNK: usize = 16 * LANES;
-
-/// The clamped 3x44-bit `r` in radix 2^64 with the folded `s1 = r1 + r1 /
-/// 4`, as `poly_block` takes it.
-#[inline(always)]
-fn radix64_key(r: &[u64; 3]) -> [u64; 3] {
-    // `r` is clamped below 2^124, with the low two bits of `r1` clear.
-    let r0 = r[0] | (r[1] << 44);
-    let r1 = (r[1] >> 20) | (r[2] << 24);
-    [r0, r1, r1 + (r1 >> 2)]
-}
 
 /// The scalar block loop over whole 16-byte blocks of `input`: `h` (the
 /// state in radix 2^64, `h[2]` below 8) absorbs each block with the `2^128`

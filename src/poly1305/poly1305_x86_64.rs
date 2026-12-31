@@ -11,7 +11,7 @@
 //! power per block) so that summing the lanes yields exactly the sequential
 //! Horner value.
 //!
-//! The 5x26-bit kernels are two instances of [`poly1305_26!`]: two chains of
+//! The 5x26-bit kernels are two instances of `poly1305_26!`: two chains of
 //! `LANES` blocks each (chain `A` holds the first `LANES` blocks of each
 //! chunk, chain `B` the rest), with four lanes per `__m256i` under AVX2 and
 //! eight per `__m512i` under AVX-512F. Two chains because one chain's carry
@@ -41,13 +41,13 @@ use core::arch::x86_64::{
 
 use zeroize::Zeroize;
 
-use super::{M42, M44, canonical, carry44, limbs26, mul_mod_p};
+use super::{M42, M44, canonical, carry44, limbs26, mul_mod_p, with_limbs44};
 use crate::x86_64::{Avx2, Avx512, Avx512Ifma, load, load512};
 
 /// Minimum run of full blocks worth handing to the AVX2 path; below this the
 /// eight key powers and limb conversions cost more than they save. Must be
 /// at least one [`CHUNK`].
-const AVX2_MIN_BYTES: usize = 512;
+const AVX2_MIN_BYTES: usize = 768;
 
 /// Minimum run of full blocks worth handing to the AVX-512 path, whose
 /// sixteen key powers cost twice the AVX2 path's; below this the AVX2 path
@@ -67,9 +67,9 @@ const IFMA_MIN_BYTES: usize = 256;
 const IFMA2_MIN_BYTES: usize = 1024;
 
 /// Processes the longest kernel-eligible prefix of `input` (a whole number
-/// of full blocks) into `h` with the clamped key limbs `r`, using the best
-/// kernel the CPU supports: the two-chain IFMA kernel with the single chain
-/// taking its remainder, else AVX-512F, else AVX2. Returns the number of
+/// of full blocks) into the radix-2^64 `h` with the clamped 3x44-bit `r`, using
+/// the best kernel the CPU supports: the two-chain IFMA kernel with the single
+/// chain taking its remainder, else AVX-512F, else AVX2. Returns the number of
 /// leading bytes processed; 0 when no kernel applies or the run is shorter
 /// than the kernel's threshold, in which case `h` is untouched.
 #[inline]
@@ -80,7 +80,7 @@ pub(super) fn full_blocks(h: &mut [u64; 3], r: &[u64; 3], input: &[u8]) -> usize
         let mut bulk = 0;
         if input.len() >= IFMA2_MIN_BYTES {
             bulk = input.len() - input.len() % CHUNK_IFMA2;
-            blocks_ifma2(ifma, h, r, &input[..bulk]);
+            with_limbs44(h, |h| blocks_ifma2(ifma, h, r, &input[..bulk]));
         }
         // The single chain takes what is left over from the two-chain run
         // when that is at least one of its chunks: recomputing its powers is
@@ -88,7 +88,7 @@ pub(super) fn full_blocks(h: &mut [u64; 3], r: &[u64; 3], input: &[u8]) -> usize
         let rest = input.len() - bulk;
         if rest >= CHUNK_IFMA {
             let end = input.len() - rest % CHUNK_IFMA;
-            blocks_ifma(ifma, h, r, &input[bulk..end]);
+            with_limbs44(h, |h| blocks_ifma(ifma, h, r, &input[bulk..end]));
             bulk = end;
         }
         return bulk;
@@ -97,14 +97,14 @@ pub(super) fn full_blocks(h: &mut [u64; 3], r: &[u64; 3], input: &[u8]) -> usize
         && let Some(avx512) = Avx512::new()
     {
         let bulk = input.len() - input.len() % CHUNK512;
-        blocks_avx512(avx512, h, r, &input[..bulk]);
+        with_limbs44(h, |h| blocks_avx512(avx512, h, r, &input[..bulk]));
         return bulk;
     }
     if input.len() >= AVX2_MIN_BYTES
         && let Some(avx2) = Avx2::new()
     {
         let bulk = input.len() - input.len() % CHUNK;
-        blocks(avx2, h, r, &input[..bulk]);
+        with_limbs44(h, |h| blocks(avx2, h, r, &input[..bulk]));
         return bulk;
     }
     0
