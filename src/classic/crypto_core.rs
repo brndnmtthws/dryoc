@@ -182,6 +182,18 @@ pub(crate) fn decompress_canonical_ed25519_point(p: &Ed25519Point) -> Option<Poi
     Point::decompress(p)
 }
 
+/// [`decompress_canonical_ed25519_point`] for two public points, so backends
+/// that support it can compute both square roots together.
+pub(crate) fn decompress_canonical_ed25519_point_pair(
+    points: [&Ed25519Point; 2],
+) -> [Option<Point>; 2] {
+    let [p, q] = Point::decompress_pair(points);
+    [
+        p.filter(|_| is_canonical_ed25519_encoding(points[0])),
+        q.filter(|_| is_canonical_ed25519_encoding(points[1])),
+    ]
+}
+
 /// Whether `p` is the unique encoding of the point it decodes to (if any):
 /// its y-coordinate is below the field prime `2^255 - 19`, and its sign bit
 /// is clear when `y` is `1` or `-1`, the only y-coordinates with `x == 0`.

@@ -10,6 +10,10 @@
 //! x86-64 with BMI2, inversion uses Bernstein-Yang divsteps (`safegcd`). Every
 //! operation is branch-free and its memory access pattern is independent of the
 //! values.
+//!
+//! Exponentiations are generic over [`Power`], so that two square roots of
+//! public values can be computed at the same time: on `Fe64` pairs on AArch64,
+//! and on x86-64 with AVX-512IFMA and AVX-512VL in the lanes of `lanes_ifma`.
 
 use zeroize::Zeroize;
 
@@ -32,6 +36,8 @@ pub(crate) mod ifma;
 pub(crate) mod ladder_aarch64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 pub(crate) mod ladder_x86_64;
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(crate) mod lanes_ifma;
 
 #[cfg(any(not(target_arch = "aarch64"), miri, test))]
 mod fe25519_soft;
@@ -223,47 +229,6 @@ impl Fe {
         self.mul_121666().add(b)
     }
 
-    #[inline(always)]
-    pub(crate) fn pow2k(&self, k: u32) -> Fe {
-        let mut r = *self;
-        for _ in 0..k {
-            r = r.square_chain();
-        }
-        r
-    }
-
-    /// Square for long dependent chains ([`Fe::pow2k`]): both backends
-    /// reduce with two parallel carry passes, which shortens the critical
-    /// path of a chain of squarings but needs a bounded input. Chain inputs
-    /// are always multiply or square outputs (limbs below `2^51 + 2^13`), and
-    /// each backend's output satisfies its own input bound again:
-    /// `fe25519_soft::square_chain` takes limbs below `2^51 + 2^13` and
-    /// returns limbs below `2^51 + 2^12`; `fe25519_aarch64::square_chain`
-    /// takes limbs below `2^52` and returns limbs below `2^51 + 2^16`.
-    #[inline(always)]
-    fn square_chain(&self) -> Fe {
-        Fe(backend::square_chain(&self.0))
-    }
-
-    /// `(self^(2^250 - 1), self^11)`, the prefix of the inversion
-    /// exponentiation (and of `self^((p - 5) / 8)`).
-    #[inline(always)]
-    fn pow22501(&self) -> (Fe, Fe) {
-        let t0 = self.square(); // 2
-        let t1 = t0.square().square(); // 8
-        let t2 = self.mul(&t1); // 9
-        let t3 = t0.mul(&t2); // 11
-        let t4 = t3.square(); // 22
-        let t5 = t2.mul(&t4); // 2^5 - 1
-        let t6 = t5.pow2k(5).mul(&t5); // 2^10 - 1
-        let t7 = t6.pow2k(10).mul(&t6); // 2^20 - 1
-        let t8 = t7.pow2k(20).mul(&t7); // 2^40 - 1
-        let t9 = t8.pow2k(10).mul(&t6); // 2^50 - 1
-        let t10 = t9.pow2k(50).mul(&t9); // 2^100 - 1
-        let t11 = t10.pow2k(100).mul(&t10); // 2^200 - 1
-        (t11.pow2k(50).mul(&t9), t3) // 2^250 - 1
-    }
-
     /// `self^-1`, and zero for zero, in constant time.
     ///
     /// AArch64 and x86-64 with BMI2 use ten fixed batches of Bernstein-Yang
@@ -288,7 +253,7 @@ impl Fe {
     #[cfg(any(not(target_arch = "aarch64"), test))]
     #[inline(always)]
     fn invert_impl(&self) -> Fe {
-        let (t19, t3) = self.pow22501();
+        let (t19, t3) = pow22501(self);
         t19.pow2k(5).mul(&t3) // 2^255 - 21
     }
 
@@ -308,67 +273,73 @@ impl Fe {
         unsafe { self.invert_bmi2_unchecked() }
     }
 
-    /// `self^((p - 5) / 8) = self^(2^252 - 3)`.
-    #[inline(always)]
-    fn pow_p58(&self) -> Fe {
-        let (t19, _) = self.pow22501();
-        t19.pow2k(2).mul(self)
-    }
-
-    /// Square root of `u / v` when it exists (dalek's `sqrt_ratio_i`).
+    /// Square roots of the ratios `u / v` that have one (dalek's
+    /// `sqrt_ratio_i`), computed side by side where that is faster.
     ///
-    /// Returns `(true, sqrt(u / v))` when `u / v` is a nonzero square,
+    /// Each is `(true, sqrt(u / v))` when `u / v` is a nonzero square,
     /// `(true, 0)` when `u` is zero, `(false, sqrt(i * u / v))` when `u / v`
     /// is a nonsquare and `(false, 0)` when `v` is zero. The root is the
     /// nonnegative one. Selection is by masks, so timing does not depend on
-    /// the values.
+    /// the values. They may still reach memory; this is for public ones.
     ///
     /// On x86-64 with BMI2 the exponentiation runs in a copy compiled for
     /// `mulx`.
-    pub(crate) fn sqrt_ratio_i(u: &Fe, v: &Fe) -> (bool, Fe) {
+    pub(crate) fn sqrt_ratios_i<const N: usize>(ratios: &[(Fe, Fe); N]) -> [(bool, Fe); N] {
         #[cfg(target_arch = "x86_64")]
         if let Some(bmi2) = crate::x86_64::Bmi2::new() {
-            return Self::sqrt_ratio_i_bmi2(bmi2, u, v);
+            return Self::sqrt_ratios_i_bmi2(bmi2, ratios);
         }
-        Self::sqrt_ratio_i_impl(u, v)
+        Self::sqrt_ratios_i_impl(ratios)
     }
 
     #[inline(always)]
-    fn sqrt_ratio_i_impl(u: &Fe, v: &Fe) -> (bool, Fe) {
+    fn sqrt_ratios_i_impl<const N: usize>(ratios: &[(Fe, Fe); N]) -> [(bool, Fe); N] {
         // Accept sum/difference inputs; `neg` needs a reduced operand.
-        let (u, v) = (&u.reduce(), &v.reduce());
-        let v3 = v.square().mul(v);
-        let v7 = v3.square().mul(v);
-        let mut r = u.mul(&v3).mul(&u.mul(&v7).pow_p58());
-        let check = v.mul(&r.square()).canonical_words();
+        let ratios = ratios.map(|(u, v)| (u.reduce(), v.reduce()));
+        // `u v^3` and `u v^7`.
+        let factors = ratios.map(|(u, v)| {
+            let v3 = v.square().mul(&v);
+            let v7 = v3.square().mul(&v);
+            (u.mul(&v3), u.mul(&v7))
+        });
+        let powers = pow_p58_public(&factors.map(|(_, uv7)| uv7));
 
-        let neg_u = u.neg();
-        let correct_sign = u.equal_to_words(&check);
-        let flipped_sign = neg_u.equal_to_words(&check);
-        let flipped_sign_i = neg_u.mul(&SQRT_M1).equal_to_words(&check);
+        core::array::from_fn(|lane| {
+            let (u, v) = &ratios[lane];
+            let mut r = factors[lane].0.mul(&powers[lane]);
+            let check = v.mul(&r.square()).canonical_words();
 
-        let r_prime = r.mul(&SQRT_M1);
-        r.conditional_assign(&r_prime, flipped_sign | flipped_sign_i);
-        let neg_r = r.neg();
-        r.conditional_assign(&neg_r, 0u64.wrapping_sub(u64::from(r.is_negative())));
+            let neg_u = u.neg();
+            let correct_sign = u.equal_to_words(&check);
+            let flipped_sign = neg_u.equal_to_words(&check);
+            let flipped_sign_i = neg_u.mul(&SQRT_M1).equal_to_words(&check);
 
-        ((correct_sign | flipped_sign) != 0, r)
+            let r_prime = r.mul(&SQRT_M1);
+            r.conditional_assign(&r_prime, flipped_sign | flipped_sign_i);
+            let neg_r = r.neg();
+            r.conditional_assign(&neg_r, 0u64.wrapping_sub(u64::from(r.is_negative())));
+
+            ((correct_sign | flipped_sign) != 0, r)
+        })
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "bmi2")]
-    fn sqrt_ratio_i_bmi2_unchecked(u: &Fe, v: &Fe) -> (bool, Fe) {
-        Self::sqrt_ratio_i_impl(u, v)
+    fn sqrt_ratios_i_bmi2_unchecked<const N: usize>(ratios: &[(Fe, Fe); N]) -> [(bool, Fe); N] {
+        Self::sqrt_ratios_i_impl(ratios)
     }
 
-    /// [`Fe::sqrt_ratio_i_bmi2_unchecked`], safe to call with a
+    /// [`Fe::sqrt_ratios_i_bmi2_unchecked`], safe to call with a
     /// [`crate::x86_64::Bmi2`] token.
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn sqrt_ratio_i_bmi2(_: crate::x86_64::Bmi2, u: &Fe, v: &Fe) -> (bool, Fe) {
+    fn sqrt_ratios_i_bmi2<const N: usize>(
+        _: crate::x86_64::Bmi2,
+        ratios: &[(Fe, Fe); N],
+    ) -> [(bool, Fe); N] {
         // SAFETY: a `Bmi2` token exists only after detection of
         // `bmi2`, the feature the exponentiation copy is compiled for.
-        unsafe { Self::sqrt_ratio_i_bmi2_unchecked(u, v) }
+        unsafe { Self::sqrt_ratios_i_bmi2_unchecked(ratios) }
     }
 
     /// Square root of `self`, or of `2 * self` when `self` is a nonsquare (2 is
@@ -381,7 +352,7 @@ impl Fe {
     pub(crate) fn sqrt_or_sqrt_double(&self) -> (u64, Fe) {
         // With `e = self^((p - 5) / 8)`, `(self e)^2 = chi self` for the
         // fourth root of unity `chi = self^((p - 1) / 4)`.
-        let e = self.pow_p58();
+        let e = pow_p58(self);
         let root = self.mul(&e);
         let chi = root.mul(&e).canonical_words();
         let is_minus_one = MINUS_ONE.equal_to_words(&chi);
@@ -401,7 +372,7 @@ impl Fe {
     /// when `self^((p - 1) / 4) = 1`, and zero otherwise.
     #[inline(always)]
     pub(crate) fn is_nonzero_fourth_power(&self) -> u64 {
-        self.pow_p58().square().mul(self).equal(&Fe::ONE)
+        pow_p58(self).square().mul(self).equal(&Fe::ONE)
     }
 
     /// All ones when both hold the same field element and zero otherwise, in
@@ -493,6 +464,136 @@ impl Fe {
     }
 }
 
+/// The operations of the exponentiations, on one element or on several at
+/// once.
+trait Power: Copy {
+    fn mul(&self, b: &Self) -> Self;
+    fn square(&self) -> Self;
+    /// [`Power::square`] of a multiply or square output.
+    fn square_chain(&self) -> Self;
+
+    /// `self^(2^k)` for a multiply or square output.
+    #[inline(always)]
+    fn pow2k(&self, k: u32) -> Self {
+        let mut r = *self;
+        for _ in 0..k {
+            r = r.square_chain();
+        }
+        r
+    }
+}
+
+impl Power for Fe {
+    #[inline(always)]
+    fn mul(&self, b: &Fe) -> Fe {
+        Fe::mul(self, b)
+    }
+
+    #[inline(always)]
+    fn square(&self) -> Fe {
+        Fe::square(self)
+    }
+
+    /// Both backends reduce with two parallel carry passes, which shortens the
+    /// critical path of a chain of squarings but needs a bounded input. Chain
+    /// inputs are always multiply or square outputs (limbs below `2^51 +
+    /// 2^13`), and each backend's output satisfies its own input bound again:
+    /// `fe25519_soft::square_chain` takes limbs below `2^51 + 2^13` and
+    /// returns limbs below `2^51 + 2^12`; `fe25519_aarch64::square_chain`
+    /// takes limbs below `2^52` and returns limbs below `2^51 + 2^16`.
+    #[inline(always)]
+    fn square_chain(&self) -> Fe {
+        Fe(backend::square_chain(&self.0))
+    }
+}
+
+/// Slower than [`Fe`] for a single chain, whose length its longer carry chains
+/// add to, but faster for several, which fill the multipliers.
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+impl Power for Fe64 {
+    #[inline(always)]
+    fn mul(&self, b: &Fe64) -> Fe64 {
+        Fe64::mul(self, b)
+    }
+
+    #[inline(always)]
+    fn square(&self) -> Fe64 {
+        Fe64::square(self)
+    }
+
+    #[inline(always)]
+    fn square_chain(&self) -> Fe64 {
+        Fe64::square(self)
+    }
+}
+
+/// Independent elements. For public values, as the arrays may stay in memory.
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+impl<T: Power, const N: usize> Power for [T; N] {
+    #[inline(always)]
+    fn mul(&self, b: &Self) -> Self {
+        core::array::from_fn(|lane| self[lane].mul(&b[lane]))
+    }
+
+    #[inline(always)]
+    fn square(&self) -> Self {
+        core::array::from_fn(|lane| self[lane].square())
+    }
+
+    #[inline(always)]
+    fn square_chain(&self) -> Self {
+        core::array::from_fn(|lane| self[lane].square_chain())
+    }
+}
+
+/// `(x^(2^250 - 1), x^11)`, the prefix of the inversion exponentiation (and of
+/// `x^((p - 5) / 8)`).
+#[inline(always)]
+fn pow22501<T: Power>(x: &T) -> (T, T) {
+    let t0 = x.square(); // 2
+    let t1 = t0.square().square(); // 8
+    let t2 = x.mul(&t1); // 9
+    let t3 = t0.mul(&t2); // 11
+    let t4 = t3.square(); // 22
+    let t5 = t2.mul(&t4); // 2^5 - 1
+    let t6 = t5.pow2k(5).mul(&t5); // 2^10 - 1
+    let t7 = t6.pow2k(10).mul(&t6); // 2^20 - 1
+    let t8 = t7.pow2k(20).mul(&t7); // 2^40 - 1
+    let t9 = t8.pow2k(10).mul(&t6); // 2^50 - 1
+    let t10 = t9.pow2k(50).mul(&t9); // 2^100 - 1
+    let t11 = t10.pow2k(100).mul(&t10); // 2^200 - 1
+    (t11.pow2k(50).mul(&t9), t3) // 2^250 - 1
+}
+
+/// `x^((p - 5) / 8) = x^(2^252 - 3)`.
+#[inline(always)]
+fn pow_p58<T: Power>(x: &T) -> T {
+    let (t19, _) = pow22501(x);
+    t19.pow2k(2).mul(x)
+}
+
+/// [`pow_p58`] of independent public values with multiply or square outputs'
+/// limbs.
+///
+/// A chain of squarings waits for its own results most of the time, which
+/// leaves room for more chains: on AArch64 in the multipliers, and in the
+/// other lanes of AVX-512IFMA's vectors. Elsewhere there are too few registers
+/// for two chains, and they run one after the other.
+#[inline(always)]
+fn pow_p58_public<const N: usize>(x: &[Fe; N]) -> [Fe; N] {
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    if N > 1 {
+        return pow_p58(&x.map(|fe| Fe64::from_bytes(&fe.to_bytes()))).map(Fe64::to_fe);
+    }
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if N > 1
+        && let Some(ifma) = crate::x86_64::Avx512IfmaVl::new()
+    {
+        return lanes_ifma::pow_p58(ifma, x);
+    }
+    core::array::from_fn(|lane| pow_p58(&x[lane]))
+}
+
 #[cfg(test)]
 mod tests {
     use num_bigint::BigUint;
@@ -500,6 +601,11 @@ mod tests {
     use super::*;
     use crate::test_prelude::*;
     use crate::utils::test_util::{XorShift64, hex_array as hex};
+
+    fn sqrt_ratio_i(u: Fe, v: Fe) -> (bool, Fe) {
+        let [root] = Fe::sqrt_ratios_i(&[(u, v)]);
+        root
+    }
 
     /// The field prime `2^255 - 19`.
     pub(super) fn prime() -> BigUint {
@@ -727,7 +833,7 @@ mod tests {
 
         for (u, v) in cases {
             let (iu, iv) = (int(&u) % &p, int(&v) % &p);
-            let (is_square, r) = Fe::sqrt_ratio_i(&u, &v);
+            let (is_square, r) = sqrt_ratio_i(u, v);
             let ir = int(&r) % &p;
             assert!(r.is_reduced());
             // A zero numerator is a square with root zero even when `v` is
@@ -916,23 +1022,23 @@ mod tests {
         // 4 / 1 has root 2; 2 is a nonsquare mod p (p = 5 mod 8).
         let four = Fe([4, 0, 0, 0, 0]);
         let two = Fe([2, 0, 0, 0, 0]);
-        let (ok, r) = Fe::sqrt_ratio_i(&four, &Fe::ONE);
+        let (ok, r) = sqrt_ratio_i(four, Fe::ONE);
         assert!(ok);
         assert_eq!(r.to_bytes(), two.to_bytes());
-        let (ok, r) = Fe::sqrt_ratio_i(&two, &Fe::ONE);
+        let (ok, r) = sqrt_ratio_i(two, Fe::ONE);
         assert!(!ok);
         // The returned value is sqrt(i * 2).
         assert_eq!(r.square().to_bytes(), two.mul(&SQRT_M1).to_bytes());
         // 9 / 4 has root 3/2 = 3 * 2^-1.
         let nine = Fe([9, 0, 0, 0, 0]);
-        let (ok, r) = Fe::sqrt_ratio_i(&nine, &four);
+        let (ok, r) = sqrt_ratio_i(nine, four);
         assert!(ok);
         assert_eq!(r.square().mul(&four).to_bytes(), nine.to_bytes());
         // u = 0 is a square with root 0; v = 0 is rejected.
-        let (ok, r) = Fe::sqrt_ratio_i(&Fe::ZERO, &four);
+        let (ok, r) = sqrt_ratio_i(Fe::ZERO, four);
         assert!(ok);
         assert_eq!(r.to_bytes(), Fe::ZERO.to_bytes());
-        let (ok, _) = Fe::sqrt_ratio_i(&four, &Fe::ZERO);
+        let (ok, _) = sqrt_ratio_i(four, Fe::ZERO);
         assert!(!ok);
     }
 }

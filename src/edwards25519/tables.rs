@@ -1,9 +1,9 @@
 //! Precomputed basepoint multiples for [`super::mul_base`] and
-//! [`super::Point::double_scalar_mul_basepoint_vartime`], in canonical affine
-//! Niels form. They are constants rather than tables built on first use, so
-//! they need neither heap allocation nor a lazily initialized static and are
-//! available without the `std` and `alloc` features. The `tests` module in
-//! `super` checks every entry against curve25519-dalek's basepoint multiples.
+//! [`super::verify_equation_vartime`], in canonical affine Niels form. They are
+//! constants rather than tables built on first use, so they need neither heap
+//! allocation nor a lazily initialized static and are available without the
+//! `std` and `alloc` features. The `tests` module in `super` checks every entry
+//! against curve25519-dalek's basepoint multiples.
 
 use super::{Niels, Tables};
 use crate::fe25519::Fe;
@@ -17,8 +17,6 @@ const fn n(y_plus_x: [u64; 5], y_minus_x: [u64; 5], xy2d: [u64; 5]) -> Niels {
     }
 }
 
-/// `base[k][j - 1] = [j * 256^k] B` for `k` in `0..32`, `j` in `1..=8`, and
-/// `odd[j] = [2 j + 1] B` for `j` in `0..64`.
 /// Half-scaled affine coordinates for the four-limb mixed addition. Each
 /// 64-byte group contains one limb of all eight entries, in native byte
 /// order for the NEON register-table lookup.
@@ -1209,5 +1207,263 @@ pub(super) static TABLES: Tables = Tables {
         n([0x66e3f94234b1c, 0x4d36843821f07, 0x711529721ed87, 0x03aa2a599d849, 0x2ba60fa9c3cdc],
           [0x6a138a034513c, 0x5e8df3a73beec, 0x51b92983f9880, 0x1e994571c80c6, 0x44ef4632b581b],
           [0x6491c21d364c9, 0x58ca44944b47a, 0x01c725d1768ee, 0x1e7ab7a88ece0, 0x7054899c44b5f]),
+    ],
+    odd_high: [
+        // [2^128] B
+        n([0x304bfacad8ea2, 0x502917d108b07, 0x043176ca6dd0f, 0x5d5158f2c1d84, 0x2b5449e58eb3b],
+          [0x27562eb3dbe47, 0x291d7b4170be7, 0x5d1ca67dfa8e1, 0x2a88061f298a2, 0x1304e9e71627d],
+          [0x014d26adc9cfe, 0x7f1691ba16f13, 0x5e71828f06eac, 0x349ed07f0fffc, 0x4468de2d7c2dd]),
+        // [3 * 2^128] B
+        n([0x264bf710ecdf6, 0x708c58527896b, 0x42ceae6c53394, 0x4381b21e82b6a, 0x6af93724185b4],
+          [0x6cfab8de73e68, 0x3e6efced4bd21, 0x0056609500dbe, 0x71b7824ad85df, 0x577629c4a7f41],
+          [0x0024509c6a888, 0x2696ab12e6644, 0x0cca27f4b80d8, 0x0c7c1f11b119e, 0x701f25bb0caec]),
+        // [5 * 2^128] B
+        n([0x69bd55db1beee, 0x6e14e47f731bd, 0x1a35e47270eac, 0x66f225478df8e, 0x366d44191cfd3],
+          [0x2d48ffb5720ad, 0x57b7f21a1df77, 0x5550effba0645, 0x5ec6a4098a931, 0x221104eb3f337],
+          [0x41743f2bc8c14, 0x796b0ad8773c7, 0x29fee5cbb689b, 0x122665c178734, 0x4167a4e6bc593]),
+        // [7 * 2^128] B
+        n([0x0e28949770eb8, 0x5559e88147b72, 0x35e1e6e63ef30, 0x35b109aa7ff6f, 0x1f6a3e54f2690],
+          [0x76cd05b9c619b, 0x69654b0901695, 0x7a53710b77f27, 0x79a1ea7d28175, 0x08fc3a4c677d5],
+          [0x4c199d30734ea, 0x6c622cb9acc14, 0x5660a55030216, 0x068f1199f11fb, 0x4f2fad0116b90]),
+        // [9 * 2^128] B
+        n([0x27ef70e37c8cb, 0x2372e3f4f28f8, 0x42f4cdb25caa8, 0x039b3ed4963c3, 0x3bc6a10aa583b],
+          [0x3c5db45dc2c78, 0x0500dc0f475f9, 0x4744178b59aad, 0x5001529064ca0, 0x3fd86de2aebd0],
+          [0x43d82f773aecb, 0x4c3f518d2a046, 0x699683330c311, 0x2162de70b6f90, 0x5326ccb694083]),
+        // [11 * 2^128] B
+        n([0x7f192a0d2da41, 0x68ddb03add844, 0x71ec237d96975, 0x19cd86a727660, 0x4d4ec054daefe],
+          [0x21df92dcc5416, 0x4fc27d07b53ea, 0x0758b12ec6b5c, 0x47ead8a3049e9, 0x336d296b4cdca],
+          [0x6fc516536cb46, 0x46b1a1f65989a, 0x45ef0a45dbdc8, 0x65c72795e27c1, 0x15e397726486f]),
+        // [13 * 2^128] B
+        n([0x53e4ea7c67900, 0x2635ba772b229, 0x1383eaeb47e06, 0x79562356c8dfe, 0x22751f67f4f51],
+          [0x2b749181b45c7, 0x306207459d2c9, 0x485013397893c, 0x788153ad3db19, 0x306cf6d5c4b1b],
+          [0x366fa22060ed4, 0x5682d7c4b1586, 0x54937b9980b67, 0x617ec016868e7, 0x71bd6e5254388]),
+        // [15 * 2^128] B
+        n([0x032923fa62600, 0x324b28ff0708f, 0x5200f517d969e, 0x6ee59a06905bf, 0x63585a3c041f3],
+          [0x08e93d9457638, 0x075d2d13b014f, 0x7b9040f62eecd, 0x6dd3420e9a011, 0x0ff6d3f433920],
+          [0x34ee871911c90, 0x319a82e7e09e4, 0x41abcfc6b71e8, 0x4c6c2668f8731, 0x311875e37124b]),
+        // [17 * 2^128] B
+        n([0x7f2e698108bc3, 0x2069d2300c3e1, 0x3df29d48a9c9f, 0x3f1b2d8b79911, 0x01507bdbfd15d],
+          [0x3902ba576c31e, 0x66584478535dc, 0x47673e961bc7d, 0x21a37175f686a, 0x4e66ac10fd10d],
+          [0x16ee64bc41599, 0x200ad8e422607, 0x70e44af172259, 0x1c20d781feeef, 0x438f9bd6192b4]),
+        // [19 * 2^128] B
+        n([0x2585daccd272f, 0x087a511695d86, 0x59c1aa11f265c, 0x5881334de80c8, 0x015c0ef329180],
+          [0x05a0bcbe14a0d, 0x6abf8db4626ce, 0x6fbf742a7603f, 0x330384c356f6b, 0x4145064c98da4],
+          [0x0a888b7d09367, 0x16bed285884b2, 0x3b72e0690ab64, 0x3d681c0705c11, 0x56e25ac10737b]),
+        // [21 * 2^128] B
+        n([0x1d2b8026b8590, 0x1cf63aa44f600, 0x5adb45df0f391, 0x5776c12afd63e, 0x632c55dd101c8],
+          [0x71580342a6fe1, 0x49c3c859c4d2f, 0x11c4b21f87428, 0x5b4e5d5adc1f2, 0x2c8a5e973ef7d],
+          [0x6c193876345c2, 0x4e38af02ca89a, 0x249d19a3ccfbd, 0x02485b4b59bf3, 0x3a5a6262b1a1a]),
+        // [23 * 2^128] B
+        n([0x19c42facd1780, 0x3cc2ebf9ac0fa, 0x2a7c5b754fb71, 0x521ac19c1c36c, 0x15f8ae4ed49e8],
+          [0x5fca0b051ef04, 0x2c31311a4b5fd, 0x4465822d2e285, 0x02bdbdf9e7138, 0x19a524af38331],
+          [0x527cce400e185, 0x07863e2a4c079, 0x46b2b80d56c5f, 0x018d74ad18ee1, 0x36673a998c9ac]),
+        // [25 * 2^128] B
+        n([0x09ca34e10ecfb, 0x319afad6706b1, 0x55477d9360893, 0x4a0c063a22941, 0x1ce5a759e08b7],
+          [0x710d0b964a572, 0x6bd4eb8ac0191, 0x30ead1a8bd79c, 0x5d5f91a1ff3ba, 0x444d4a2c22c35],
+          [0x66e793cb6768e, 0x28a769ac02292, 0x06e0ce12ba740, 0x4e634e53b284d, 0x7fb66e8309c4c]),
+        // [27 * 2^128] B
+        n([0x3c8b356ff458d, 0x32e8b33b9a29f, 0x3eb8f04e60e1d, 0x343538444e2b3, 0x7f3ef8f7b5560],
+          [0x5ce99fd251dd3, 0x5222db7e09452, 0x610839761daa2, 0x729361251d90a, 0x322e6c8b12009],
+          [0x34cc4aa042df9, 0x2919d1153229f, 0x0fd5472609a62, 0x11182b5554a53, 0x77e06912f5320]),
+        // [29 * 2^128] B
+        n([0x13f9b22c65837, 0x7911d259e0fa8, 0x583f1c7af0714, 0x69dd02c135262, 0x3585c71403cff],
+          [0x572e5e0d95853, 0x064f7222664d6, 0x5eb06a7262f0f, 0x3c3c0383689d3, 0x22d879bddc127],
+          [0x681d236a6a6cd, 0x5b6fd496a0325, 0x4782965a953c5, 0x1df7dec0a1f14, 0x3d574f25add60]),
+        // [31 * 2^128] B
+        n([0x6256ee47de376, 0x72d5086dc5577, 0x469a4dd28c5bb, 0x3123ce639fd4f, 0x244dc732037d6],
+          [0x1f82bcff9065b, 0x62ff389309787, 0x183e727939e54, 0x722da291b93a3, 0x03843b767d26f],
+          [0x673abe9cb5a6a, 0x7ff106cf8d535, 0x6a0cb9e81c0d9, 0x2f8a939326d2c, 0x440796ea38911]),
+        // [33 * 2^128] B
+        n([0x1bc3cb162a2bb, 0x48bd172f98b27, 0x5f2fbd91b266a, 0x6e7d28f2d06f8, 0x57e43c54014a2],
+          [0x056b845f227fc, 0x277bf55711cc3, 0x1a4d52df4a3c1, 0x6b33e47dd2470, 0x61ad6337f65bb],
+          [0x762279774ac84, 0x0fc935c706d24, 0x655ca1878ab51, 0x70d235bcc73e5, 0x3a65f7dd94d55]),
+        // [35 * 2^128] B
+        n([0x3ed969bc070a1, 0x37837998db1b5, 0x07da52508e67b, 0x78b61b4d3d716, 0x0e7e86ee8743d],
+          [0x055144757a6b6, 0x3eae334bb9c40, 0x342179992bfe6, 0x187960ec0fb61, 0x7b523191c96d6],
+          [0x5d626a40bf9a7, 0x4430ab7f8eb98, 0x64aad5ff30b03, 0x0a1973bd16a5c, 0x5a3bdac13ee0e]),
+        // [37 * 2^128] B
+        n([0x2be74ea341cfe, 0x1b52bc46e5d66, 0x28bdde688f446, 0x66c942f4f20ae, 0x2e2dbcf8ee8b1],
+          [0x791c45a90de4e, 0x2cdf7c2a1f246, 0x630725ef8fa1e, 0x11d774784b465, 0x2438accd12b3a],
+          [0x438165e7d9718, 0x0c6a8626bbe62, 0x13d6506861a2c, 0x23f06b1ab72e6, 0x422533da4f81c]),
+        // [39 * 2^128] B
+        n([0x48f3afda677c8, 0x2414b28ec7d59, 0x17fe318477256, 0x297555637789e, 0x191a5a7a068d1],
+          [0x5b76578afe5c2, 0x64faa1cd96757, 0x6efd8390ef9be, 0x6d0f51a341e6c, 0x3b7412cb9a7fb],
+          [0x3873dccf344d2, 0x179b167c94977, 0x5e1a482011098, 0x188d6f08ff311, 0x460c73b39c1a5]),
+        // [41 * 2^128] B
+        n([0x0112ca4f0f4f6, 0x6a93a9be16f8e, 0x30a99a575a56a, 0x256d9e41a098e, 0x4389281dffb6e],
+          [0x05036c8b413ee, 0x57a9f07fcb9cf, 0x48a91a9a6b931, 0x6d6d27a7ab5c8, 0x12fa9323f7e5b],
+          [0x52c7e0f016661, 0x65dc23447b44e, 0x76bdea35e11dc, 0x5afaaecf7a068, 0x62fe4f3291fd6]),
+        // [43 * 2^128] B
+        n([0x5f1a481edeb9b, 0x2198c39a56646, 0x1cdfd864e3805, 0x737bb744d6419, 0x589b10bc4ac89],
+          [0x0ab3c808aaf43, 0x7df4c52d86ad0, 0x76014a4a0624d, 0x1eacff6f24636, 0x256b2752571aa],
+          [0x600941a089098, 0x7ed3e7505b187, 0x48dab5da74691, 0x518e7a445f58a, 0x1d5dd5b4ca3c5]),
+        // [45 * 2^128] B
+        n([0x7b0aab96c6533, 0x5793a332eb759, 0x6ffef3dc76ffd, 0x38c3b1afe41c2, 0x4bc64f58d2b8c],
+          [0x7fe2411806b63, 0x310f0ebfb4bff, 0x523867b5d5e98, 0x068f35eec7af1, 0x5644538565c13],
+          [0x3dcb4702c6e41, 0x0bc8c5d40692a, 0x6765ead7fcd04, 0x1d512214f2fc0, 0x2c732edb160dd]),
+        // [47 * 2^128] B
+        n([0x2222cc0d07bab, 0x754a69659eb02, 0x69923351bf2c6, 0x5448b09d54b82, 0x15ade612e6705],
+          [0x365bf0e5ed659, 0x3ad875a8f901f, 0x64ebb840a4375, 0x476ebc2880d47, 0x61c92798070e7],
+          [0x0cd68c78711d3, 0x7a4c081417967, 0x09f966c5549d7, 0x2a7bfc7e15d6c, 0x0963e77388ee2]),
+        // [49 * 2^128] B
+        n([0x2264005dc8586, 0x75c22c6975db0, 0x359a12853732a, 0x63528519b6c66, 0x66dc12d7d57aa],
+          [0x63efec21c94c1, 0x58c644dcf2b35, 0x24b60fdfbf1ff, 0x07dadbc6618c4, 0x6db201a6feaab],
+          [0x4f29891a13848, 0x161d6bce4d3e2, 0x31cce45d4b6f7, 0x69998b40375d3, 0x6ff28eedde2f0]),
+        // [51 * 2^128] B
+        n([0x100059da1c56a, 0x1ade51e62b120, 0x0e89b456c1898, 0x5cff5ca4363ab, 0x39c3757ed5767],
+          [0x502ba3c9be64b, 0x37444a609c642, 0x6cb50ee7528e3, 0x3bc19d6be4016, 0x4ca73314cb2e8],
+          [0x4ef5ee736feb6, 0x588115e8349cb, 0x08d0d695d7b99, 0x6b0c4a4f52c56, 0x29b77da7cfa38]),
+        // [53 * 2^128] B
+        n([0x2e519eb3bc54c, 0x7de6041d4de3b, 0x3fec1561e0826, 0x64e6640073b2b, 0x077ac5d895f34],
+          [0x46ae5a0af5405, 0x24c988f74c13e, 0x4f4b2d8f77bbb, 0x0b1e207cf9ab7, 0x19cb6e163a013],
+          [0x32d49cd928467, 0x0716f18a57a0b, 0x13e4d5643e221, 0x124753868d031, 0x28cf075cfbfc7]),
+        // [55 * 2^128] B
+        n([0x1f10e761c1c78, 0x731e6ca073a4c, 0x6c567a169e44f, 0x3f841f0db959e, 0x463667375232d],
+          [0x6b9c4b96ff18d, 0x2d9fc21896fd5, 0x3416902044111, 0x4bfccb475d9c1, 0x13cdcd90e4a52],
+          [0x161b0544b9705, 0x08316848737bc, 0x0c3c571cde36c, 0x70aec9336d8ad, 0x63cc2a7767140]),
+        // [57 * 2^128] B
+        n([0x4eb5c5ffbf0b3, 0x2545761884688, 0x1214403700cb3, 0x5a3276d444b01, 0x0addf10182f7a],
+          [0x162eb41f9ecc0, 0x6a4313280c201, 0x168552e781f08, 0x7461324a00c60, 0x2e8544994b549],
+          [0x1c4803721e2ae, 0x41f7faf610b5c, 0x48196fa3b3ad3, 0x4f281691dc602, 0x6ae105ca6cc97]),
+        // [59 * 2^128] B
+        n([0x529058c9c2292, 0x52556461e47c1, 0x417e1e5ae1743, 0x1d91359498c60, 0x5f5013fc96f98],
+          [0x0ce59e4571614, 0x58502eebe5ddc, 0x0ebe109fe92db, 0x71d4972193423, 0x5441142a05935],
+          [0x63b8b840cdcc4, 0x12c7c2aa2b24b, 0x6e5d40c38dd08, 0x248d99f26eb14, 0x192ca5e2c5141]),
+        // [61 * 2^128] B
+        n([0x34a2eae439c17, 0x16dbe892f534b, 0x02ae5ff3722c5, 0x241b1a60023b5, 0x5ffc080de83d2],
+          [0x7577cb7836d46, 0x4ebdffe76183e, 0x447b260e9e190, 0x0b5aa71a22989, 0x35328da078d73],
+          [0x7f3b741e8b96a, 0x2efedbf8142fc, 0x06ca9b172234f, 0x5bea4f32f7b68, 0x79f2a61578d3b]),
+        // [63 * 2^128] B
+        n([0x019357f78bb71, 0x1dad81eb70cf0, 0x1db04ab4c367d, 0x257582289ec53, 0x68d85d91b1e9e],
+          [0x7dda43a9bc6fc, 0x6e591f951480a, 0x2f526c479e13b, 0x5ef3e886e07a6, 0x2dc637f3ee129],
+          [0x489f50b888e89, 0x2e70c706cb1d6, 0x2368045088096, 0x099c461d46dfa, 0x0c821cbd654fb]),
+        // [65 * 2^128] B
+        n([0x20b6133773c6e, 0x2a5db69199423, 0x20ec9a0aa0c90, 0x2004725e896d7, 0x26af14ce80ef9],
+          [0x16e471620b44b, 0x68f75abfa1c1f, 0x252221780b9a2, 0x7dcf2c8b859d2, 0x5b6fe223f8be0],
+          [0x2eb3fa6a86903, 0x6336f2b116c8b, 0x36d238cc4d3d4, 0x7aecb71f6acab, 0x67fc7892129c4]),
+        // [67 * 2^128] B
+        n([0x6655bd9226831, 0x46bdc568bbcc9, 0x495f82d462973, 0x2d3ff2bbedc55, 0x6ebd014a93c05],
+          [0x76b4086746a71, 0x2ba325bc747ac, 0x06024dca44399, 0x4f6df5d814a07, 0x5136a3dbbb0c0],
+          [0x5c74ebff2faca, 0x61e92ea57970f, 0x13643afd5a516, 0x21d1c1c62f29d, 0x0091554ea7068]),
+        // [69 * 2^128] B
+        n([0x008495f253f01, 0x71a5228c33324, 0x1b858bb3fa671, 0x281b32073d35d, 0x37270d11f4958],
+          [0x592e9dc1c8c68, 0x0c02440ad643b, 0x49e0892f1afe5, 0x15c911683d63a, 0x00a5318660cdc],
+          [0x65aa2f7f65b6a, 0x1ca90b65d67a3, 0x0993e726e37d1, 0x0a67f53746244, 0x36b70e4338c7c]),
+        // [71 * 2^128] B
+        n([0x30b25eb1b9c25, 0x600e16fe6a3a6, 0x413af4916df77, 0x0fe4931b89468, 0x6c4c541e117c8],
+          [0x2f0ed3b153653, 0x0f33b2f848d37, 0x4ed2f9ea9f53f, 0x2ae4cdf92dfd1, 0x180951a5a6449],
+          [0x16b8c38715aab, 0x48e8b837bfbae, 0x24a1b43a9133e, 0x5af82a520b764, 0x16705af858bdb]),
+        // [73 * 2^128] B
+        n([0x560245fdf76d3, 0x749201b4b0ee7, 0x518a55466cc5a, 0x20c7aa88791de, 0x285844e9a843d],
+          [0x41e14f084bb5a, 0x760fc958d06fa, 0x5fcec5dcab25d, 0x61ebf7a0ce076, 0x005bf318f5a7b],
+          [0x038e501008a22, 0x0d830c90aa68a, 0x24cf465b2acdd, 0x62cf0bd1d7254, 0x0fcd8e47e8b20]),
+        // [75 * 2^128] B
+        n([0x632cd9840f275, 0x703f90441b5b7, 0x1920642a6fd51, 0x28dd7d871e815, 0x39de622e01cf7],
+          [0x41a95f5039cad, 0x4fa980224d54d, 0x0fd9ad84198da, 0x1cd8eccec21cf, 0x3593147877974],
+          [0x2a5a0f6276e82, 0x3bdc64a20768d, 0x48a91d1f269b1, 0x0c048d7294607, 0x05d3f42fceb35]),
+        // [77 * 2^128] B
+        n([0x4e9b90930cfa6, 0x1d8e6a15412a4, 0x61ac85c306cb9, 0x6cf0b9818ff71, 0x7a7b4576c1cb2],
+          [0x5f2fb86849808, 0x0f9498a1aa987, 0x123ac6f89581c, 0x481e5b1fd54b8, 0x3cff4a6d6b871],
+          [0x61e398743f358, 0x543c9d3f26add, 0x28542a6d43e93, 0x18285c9bd01e7, 0x1c67590de4ad1]),
+        // [79 * 2^128] B
+        n([0x4261c28e704d5, 0x508519e0efd48, 0x6d6214ba7483f, 0x6608a3d65da35, 0x72d0bf753d37a],
+          [0x26f694b03f948, 0x702c48fa6bfc6, 0x1cfa664705a6f, 0x66e40b66465a3, 0x3b711ce40c644],
+          [0x117425b339af3, 0x4a362d61b8a13, 0x04321da266cd1, 0x33cdcffb1594d, 0x45343ecfdadd8]),
+        // [81 * 2^128] B
+        n([0x32d664d9505b8, 0x150ca61c43310, 0x09272b4e362a9, 0x3e782b6cf902e, 0x7f7fba6b7173e],
+          [0x50b36cdd082b4, 0x5309a3eb03f9a, 0x0531a80a37d43, 0x369376ed341d1, 0x446a8f5e29857],
+          [0x3d1409d33dba3, 0x76fb2fabb1602, 0x2a90d756ecea4, 0x7094d5eee3f35, 0x5d67ea0b8dbfc]),
+        // [83 * 2^128] B
+        n([0x22044e8218048, 0x15eb9fb3af433, 0x76c61436e4403, 0x285b00f95b3bc, 0x71b026f712a60],
+          [0x2804e516e1b4d, 0x1fe8059d26e5f, 0x3cdaa4e96aabf, 0x023d9c0d93e0e, 0x7b55fb7917da7],
+          [0x028451b69561e, 0x494a812e13870, 0x2194f5c2c9b84, 0x16fa5e242b7af, 0x5d01ac36a6662]),
+        // [85 * 2^128] B
+        n([0x2e0281a46ca70, 0x041cbddd35e21, 0x702ca52ef0d31, 0x059515d712458, 0x196183aa795fc],
+          [0x295932f102d40, 0x1f4492a9a9679, 0x14020d4fcd3cc, 0x25abc3d63a268, 0x2eb114aec23f8],
+          [0x4136e0b23a9ed, 0x7146a6070db1b, 0x319d11388d4ea, 0x65e6b99f32dae, 0x5a915343b59b6]),
+        // [87 * 2^128] B
+        n([0x4572f0b5dfb79, 0x28728f334402b, 0x76f362943e38d, 0x656e1454c4946, 0x7f300cad5dac7],
+          [0x40c1622535a00, 0x1fad95424ca40, 0x5987508b62943, 0x05e44fa461d55, 0x4dc59862e63bb],
+          [0x0b77126c201bf, 0x5feecddfa45f5, 0x689f5b3ab3f43, 0x1e7f4069043ce, 0x2957f549a4217]),
+        // [89 * 2^128] B
+        n([0x2365fb6e924ce, 0x244e232366d63, 0x2fbe6cfe0d00d, 0x35de0c145f50f, 0x4ed242899fb4b],
+          [0x2a61d7a521c69, 0x53cb4d69b7329, 0x6267b698d37f8, 0x3b8df4a26094b, 0x653ad5f23c5c7],
+          [0x686039d0054a3, 0x38a6469d1b272, 0x0ee592ba87a54, 0x24119cea56d1e, 0x10fd55370fe9b]),
+        // [91 * 2^128] B
+        n([0x56b648c52c076, 0x34b51dddfd0a8, 0x166349641b84e, 0x209abf8d10ae9, 0x7dad1bb9ab6dd],
+          [0x4f6dd8a1ca025, 0x4f1c2ff59e789, 0x3cb05ae9ec1f5, 0x07fb4c58d66d0, 0x14953209777d7],
+          [0x53a5d85677655, 0x771ceb5466497, 0x5e9f22bfd0b9f, 0x5223aed97c89a, 0x27d65e1051cc4]),
+        // [93 * 2^128] B
+        n([0x2e9382a758741, 0x3cab17a3011ea, 0x7bd6ea855e31f, 0x2aa7ad59394fc, 0x675b3a3b0fc46],
+          [0x541bdb2a7069b, 0x32182d73dc7f5, 0x531140b5249ee, 0x60d8b7f3555b9, 0x0f04ea063a5b4],
+          [0x473a689935053, 0x52f1dc7859076, 0x7de82b1420f2e, 0x35bfd955a36e2, 0x07127cc38c060]),
+        // [95 * 2^128] B
+        n([0x2e94c764eb5e7, 0x4fedba2f36c16, 0x4c35839132bc0, 0x6ffd56fed5d83, 0x71f7d55d87575],
+          [0x7da22f519f0d7, 0x190f32359403c, 0x33e09dd166b65, 0x421e553485190, 0x0ae5e95b6f28a],
+          [0x6e46fc7289143, 0x0ee0e0b5c7d2b, 0x7c7ad8ff530d8, 0x040d05bc87f2f, 0x3a849d9cd4506]),
+        // [97 * 2^128] B
+        n([0x35d8fd0642a34, 0x4bbf3b386ea30, 0x57fc577962f6c, 0x296b7dfd75267, 0x34beb34c06297],
+          [0x4f45bfbd1062b, 0x0165e4762d167, 0x2dc20f9c86fb7, 0x70ed60c3afce2, 0x41f358b5b5a43],
+          [0x0c98f64d30a0a, 0x37549d40e2d1f, 0x04d8dc42745b2, 0x33c1951b8da19, 0x1859632d17934]),
+        // [99 * 2^128] B
+        n([0x242d1a17e861c, 0x59b89594b944f, 0x064017084d2e6, 0x1b31869b7ed75, 0x2a13bf4a60348],
+          [0x2ec44a5f80c6a, 0x0316114e047bc, 0x123c04f29d733, 0x0285927919129, 0x74ef931d1a19a],
+          [0x4a68d49bd2850, 0x12b3cd9e7e561, 0x41fd0a9812fec, 0x60e478f7505aa, 0x4494625a32f02]),
+        // [101 * 2^128] B
+        n([0x625ea0d1684d6, 0x78c20e777a7d9, 0x03c589e699f39, 0x1d2e15aad66e1, 0x07e69340e482e],
+          [0x3cdbadfdc8018, 0x47bb049f69a96, 0x461fc76f9656d, 0x5991d228e54d4, 0x0846f130e2bfb],
+          [0x1696ef2fb2d6b, 0x730f1f32e23a3, 0x055674d78793c, 0x38ea0e80c49b7, 0x30b970d8396d9]),
+        // [103 * 2^128] B
+        n([0x19eea2d09e269, 0x56218109aa752, 0x48b3943675f8e, 0x4de3e16121e02, 0x2decf0cfb0e49],
+          [0x24669cce219da, 0x5a96a1b715f04, 0x32735ceceaede, 0x7d028e34e04f6, 0x522d74d578b55],
+          [0x30b9a9d441a6f, 0x10f5d6cfcbd9f, 0x2be12c2e5062a, 0x3654510376f79, 0x506aed6b823e8]),
+        // [105 * 2^128] B
+        n([0x72edaa9e9aac1, 0x599f378d82414, 0x108b67fa4d30d, 0x41c46ed266409, 0x66ce5e68a8b9b],
+          [0x3dd9e4f122d3a, 0x0d361c1b3b83d, 0x63c61359e9ca4, 0x1f539e2d19cdc, 0x394c8172d6bf0],
+          [0x5dca78a04fcae, 0x00c33ae0e9018, 0x0a3ba9e9be263, 0x1e02229900090, 0x44db63f177a94]),
+        // [107 * 2^128] B
+        n([0x3e4dbc5335801, 0x1e106acac9a7d, 0x1a0ed67939241, 0x5ab85f45179fd, 0x2a28e5a255dd7],
+          [0x371002d74ef51, 0x22bea6045aaf4, 0x42c31967045a2, 0x41df88758c297, 0x4933fd0e19c4f],
+          [0x3220778ffb3e3, 0x60127e0cbaa14, 0x7ee7c7d8b30b4, 0x17d93c6c577b4, 0x3e57c069c4dfb]),
+        // [109 * 2^128] B
+        n([0x724f16af55204, 0x4bd38e03b617b, 0x0c392ff20e04c, 0x67f46c6dd23b0, 0x289ce804b5a04],
+          [0x77a6a7e2d687a, 0x268cdaf7999d0, 0x4ae87b2e448d7, 0x389786db8af53, 0x70e76c79e7c1c],
+          [0x4213e7da5b704, 0x1ab89b6c22f99, 0x211fe95e2cc45, 0x551cfaae1e52f, 0x5c2dc3d489cc0]),
+        // [111 * 2^128] B
+        n([0x595c1feecc7d2, 0x343591b868051, 0x3904700466e82, 0x03fc6c6c99877, 0x31dd202779881],
+          [0x2ca446af65ab7, 0x1576d20ad5350, 0x11ad051b19abc, 0x0326764b83e22, 0x413cac62c7e3e],
+          [0x40d2dabb76f12, 0x5e77de1551119, 0x4a3c085672d1b, 0x0880bca1fdec5, 0x7fcd3d569b8af]),
+        // [113 * 2^128] B
+        n([0x4038acaefc9f2, 0x0bc5c64c035a8, 0x1372598540604, 0x6c9a9973891f4, 0x0b61ef074cd56],
+          [0x3ce23831283db, 0x0ef5a3e55b648, 0x5b35f2dc40332, 0x384bc8333b945, 0x082d52871df93],
+          [0x617b22ef04de3, 0x19f5ae25df5c8, 0x5629f3f43033e, 0x53b63474f9241, 0x305310d73b1b1]),
+        // [115 * 2^128] B
+        n([0x10c22166be1c5, 0x34de72c2a7cdd, 0x0c7e1a885a293, 0x1fa70e79e3c32, 0x6fc3107a2ec7a],
+          [0x2337592adc935, 0x72662ddd6f43d, 0x4b07adc701c4f, 0x1dda8aed1a094, 0x56b8aff4fd00f],
+          [0x733305cc6b16c, 0x623cc10e74804, 0x7eccbcf3d48c8, 0x5ca2301a9245d, 0x6d47ed4cb9e35]),
+        // [117 * 2^128] B
+        n([0x7a991c4255980, 0x00086078f495d, 0x519b8fc77bb5c, 0x019d4269d496b, 0x3a29d14b9f046],
+          [0x44d42769b947b, 0x2e29adb034709, 0x72e480bcde194, 0x62735e6d81af5, 0x186199cc214fd],
+          [0x2254510cfd170, 0x75877b22e5184, 0x2ca5b375861c2, 0x68066ba603a06, 0x6cfaea8204bcb]),
+        // [119 * 2^128] B
+        n([0x6a92421ad7a8e, 0x106f2e792025a, 0x1b4b8a64e5be1, 0x54c95a6fc7060, 0x71a38c70abf15],
+          [0x77ab271c98a60, 0x1defeb829ed2b, 0x2178a020a851c, 0x646fc9639bfa0, 0x67de6c312be61],
+          [0x5228da1d7233b, 0x70bd1e445464c, 0x680a14c0d0fb1, 0x0e0c57a76d171, 0x29410b294eebe]),
+        // [121 * 2^128] B
+        n([0x37daeae0963f8, 0x08e1ddefbccf7, 0x57ffcc83101b5, 0x537c9edc1235d, 0x3955a4155c7e2],
+          [0x38b15d44d89bc, 0x3bdc47e27b11d, 0x0fda2ab0774cb, 0x213c0ebfd5b0c, 0x6e9e311ba1a48],
+          [0x72c60a617ccbc, 0x195bf5a7c6751, 0x2346a37c18674, 0x6b154c962cca0, 0x01d4da15b6681]),
+        // [123 * 2^128] B
+        n([0x024a584b52d4f, 0x03dcfc8573454, 0x273b05f84d0f5, 0x67e34716383a6, 0x0b039e58ea4c5],
+          [0x091fc22c50780, 0x2eebe1cb4dc9f, 0x0b2dde71bb9ff, 0x1c9f6bb1f3ad4, 0x7ad9168ec824b],
+          [0x0cefc694d14f0, 0x297df630aaa58, 0x3adcb3a17ee83, 0x11719cd7e304d, 0x41cd4c6de973f]),
+        // [125 * 2^128] B
+        n([0x0249f51179e25, 0x77095b00f4187, 0x678e92effee2d, 0x415cb8e7ab706, 0x070c5b49623e9],
+          [0x003e06ecd6b8a, 0x0beaf58405174, 0x4c980f404ff6a, 0x28feda7f288b6, 0x0654be67b6d24],
+          [0x375d54ce8c1dc, 0x454947d659b05, 0x3de90beb320a5, 0x6e07a6cf9470d, 0x6b077e0c9fd99]),
+        // [127 * 2^128] B
+        n([0x3b239351a2542, 0x0788c9e04ba32, 0x1ff8ff46f4d54, 0x7d182174b52e6, 0x2dfdb8c7bfe55],
+          [0x5ef92371965de, 0x77a79cf80d249, 0x03a8ebb2cbd29, 0x2e5afda9a041f, 0x25eb698e1577f],
+          [0x127189a4488b1, 0x451f6ac76dfca, 0x4c87e9758cc21, 0x027dd76ab59ac, 0x30de2e18d1b4e]),
     ],
 };

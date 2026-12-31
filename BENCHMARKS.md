@@ -417,6 +417,37 @@ cargo +nightly bench --lib --features nightly -- \
     crypto_core::benches::ed25519 crypto_core::benches::libsodium_ed25519
 ```
 
+## Ed25519 signature verification
+
+Verification now decodes `R` and checks an equivalent equation with scalars
+typically half as long. This roughly halves the number of point doublings.
+AArch64 and x86-64 with AVX-512IFMA and AVX-512VL compute the square roots for
+`R` and the public key together. The x86-64 vector path also processes all four
+point coordinates in parallel.
+
+Medians of three alternating runs per revision with `RUSTFLAGS` unset, on core 7 on
+the Linux machines and without CPU affinity on macOS. Before is `d866cc5` plus these
+benches; after is the change that added this section. Each verification benchmark
+cycles through 256 signatures of a 64-byte message. Bundled libsodium 1.0.23 (`libsodium-sys-stable`
+1.25.0). The compilers were `rustc 1.102.0-nightly` `5989b83b1` (M3) and `d25cb0721`
+(V3), and `rustc 1.103.0-nightly` `528ecff3e` (Xeon). Spreads were at most 0.3% on the
+Linux machines and 3.5% on the M3.
+
+| CPU | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Apple M3 Max | 20,537.72 ns | 16,328.82 ns | 1.26× | 27,887.00 ns | 1.71× |
+| Neoverse V3 | 28,301.86 ns | 21,475.43 ns | 1.32× | 40,294.73 ns | 1.88× |
+| Xeon 6975P-C | 29,779.98 ns | 15,388.09 ns | 1.94× | 39,535.36 ns | 2.57× |
+| Xeon 6975P-C, IFMA verification disabled | 29,779.98 ns | 24,343.53 ns | 1.22× | 39,535.36 ns | 1.62× |
+
+The last row isolates the BMI2 fallback on the same Xeon. Signing took 5.06 µs
+on the M3 (libsodium 8.02 µs), 6.58 µs on the V3 (10.99 µs) and 5.96 µs on the
+Xeon (10.72 µs).
+
+```sh
+cargo +nightly bench --lib --features nightly -- crypto_sign_ed25519::benches
+```
+
 ## Argon2id memory costs on Intel
 
 The AVX-512 kernel now runs all eight 16-word states at once in registers, both
