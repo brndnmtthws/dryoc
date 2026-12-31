@@ -494,3 +494,81 @@ mod tests {
         assert_eq!(plaintext, MESSAGE);
     }
 }
+
+#[cfg(all(test, feature = "nightly", dryoc_native_tests))]
+mod benches {
+    extern crate test;
+
+    use core::hint::black_box;
+
+    use super::*;
+    use crate::native_test_util as sodium;
+
+    const KEY: Key = [9; CRYPTO_AEAD_CHACHA20POLY1305_IETF_KEYBYTES];
+    const NONCE: Nonce = [7; CRYPTO_AEAD_CHACHA20POLY1305_IETF_NPUBBYTES];
+
+    fn bench_encrypt<const SODIUM: bool>(b: &mut test::Bencher, len: usize) {
+        let message = vec![0x42; len];
+        let mut ciphertext = vec![0; len + CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES];
+        crypto_aead_chacha20poly1305_ietf_encrypt(&mut ciphertext, &message, None, &NONCE, &KEY)
+            .expect("encrypt");
+        assert_eq!(
+            ciphertext,
+            sodium::crypto_aead_chacha20poly1305_ietf_encrypt(&message, None, &NONCE, &KEY)
+        );
+
+        b.bytes = len as u64;
+        b.iter(|| {
+            let input = black_box(message.as_slice());
+            if SODIUM {
+                // SAFETY: the output has room for the input plus ABYTES, the
+                // key and nonce have libsodium's sizes, and the length, the
+                // associated data and `nsec` pointers may be null.
+                let rc = unsafe {
+                    libsodium_sys::crypto_aead_chacha20poly1305_ietf_encrypt(
+                        ciphertext.as_mut_ptr(),
+                        core::ptr::null_mut(),
+                        input.as_ptr(),
+                        input.len() as u64,
+                        core::ptr::null(),
+                        0,
+                        core::ptr::null(),
+                        NONCE.as_ptr(),
+                        KEY.as_ptr(),
+                    )
+                };
+                assert_eq!(rc, 0);
+            } else {
+                crypto_aead_chacha20poly1305_ietf_encrypt(
+                    &mut ciphertext,
+                    input,
+                    None,
+                    &NONCE,
+                    &KEY,
+                )
+                .unwrap();
+            }
+            black_box(ciphertext.as_slice());
+        });
+    }
+
+    #[bench]
+    fn encrypt_64b_bench(b: &mut test::Bencher) {
+        bench_encrypt::<false>(b, 64);
+    }
+
+    #[bench]
+    fn encrypt_256b_bench(b: &mut test::Bencher) {
+        bench_encrypt::<false>(b, 256);
+    }
+
+    #[bench]
+    fn libsodium_encrypt_64b_bench(b: &mut test::Bencher) {
+        bench_encrypt::<true>(b, 64);
+    }
+
+    #[bench]
+    fn libsodium_encrypt_256b_bench(b: &mut test::Bencher) {
+        bench_encrypt::<true>(b, 256);
+    }
+}
