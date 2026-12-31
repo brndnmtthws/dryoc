@@ -285,6 +285,7 @@ pub(super) fn permute_xor<const ROUNDS: usize>(state: &mut [u64; 25], block: &[u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::test_util::XorShift64;
 
     /// The lazy-rotation rounds equal the `keccak` crate's Keccak-p\[1600\]
     /// with 24 and 12 rounds, and the table returns every lane to its place
@@ -292,13 +293,8 @@ mod tests {
     #[test]
     fn test_permute_matches_crate() {
         fn check<const ROUNDS: usize>(seed: u64) {
-            let mut seed = seed;
-            let mut state: [u64; 25] = core::array::from_fn(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                seed
-            });
+            let mut rng = XorShift64::new(seed);
+            let mut state: [u64; 25] = core::array::from_fn(|_| rng.next_u64());
             let keccak = keccak::Keccak::new();
             for _ in 0..4 {
                 let mut expected = state;

@@ -648,7 +648,7 @@ pub(crate) mod test_util {
         );
     }
 
-    /// `len` bytes with no short period, for inputs whose value is irrelevant.
+    /// `len` bytes with no short period. Known answers depend on their values.
     pub(crate) fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 31 % 251) as u8).collect()
     }
