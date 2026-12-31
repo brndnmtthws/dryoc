@@ -302,77 +302,6 @@ mod tests {
         assert_eq!(too_short_inplace, original_too_short_inplace);
     }
 
-    #[cfg(dryoc_native_tests)]
-    #[test]
-    fn test_crypto_secretbox_easy() {
-        for i in 0..20 {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-
-            use crate::native_test_util::{secretbox_easy, secretbox_open_easy};
-
-            let key: Key = crypto_secretbox_keygen();
-            let nonce = Nonce::generate();
-
-            let words = vec!["love Doge".to_string(); i];
-            let message = words.join(" <3 ");
-
-            let mut ciphertext = vec![0u8; message.len() + CRYPTO_SECRETBOX_MACBYTES];
-            crypto_secretbox_easy(&mut ciphertext, message.as_bytes(), &nonce, &key)
-                .expect("encrypt failed");
-            let so_ciphertext = secretbox_easy(message.as_bytes(), &nonce, &key);
-            assert_eq!(
-                general_purpose::STANDARD.encode(&ciphertext),
-                general_purpose::STANDARD.encode(&so_ciphertext)
-            );
-
-            let mut decrypted = vec![0u8; message.len()];
-            crypto_secretbox_open_easy(&mut decrypted, &ciphertext, &nonce, &key)
-                .expect("decrypt failed");
-            let so_decrypted = secretbox_open_easy(&ciphertext, &nonce, &key).unwrap();
-
-            assert_eq!(decrypted, message.as_bytes());
-            assert_eq!(decrypted, so_decrypted);
-        }
-    }
-
-    #[cfg(dryoc_native_tests)]
-    #[test]
-    fn test_crypto_secretbox_easy_inplace() {
-        for i in 0..20 {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-
-            use crate::native_test_util::{secretbox_easy, secretbox_open_easy};
-
-            let key = crypto_secretbox_keygen();
-            let nonce = Nonce::generate();
-
-            let words = vec!["love Doge".to_string(); i];
-            let message: Vec<u8> = words.join(" <3 ").into();
-            let message_copy = message.clone();
-
-            let mut ciphertext = message.clone();
-            ciphertext.resize(message.len() + CRYPTO_SECRETBOX_MACBYTES, 0);
-            crypto_secretbox_easy_inplace(&mut ciphertext, &nonce, &key).expect("encrypt failed");
-            let so_ciphertext = secretbox_easy(&message_copy, &nonce, &key);
-            assert_eq!(
-                general_purpose::STANDARD.encode(&ciphertext),
-                general_purpose::STANDARD.encode(&so_ciphertext)
-            );
-
-            let mut decrypted = ciphertext.clone();
-            crypto_secretbox_open_easy_inplace(&mut decrypted, &nonce, &key)
-                .expect("decrypt failed");
-            decrypted.resize(ciphertext.len() - CRYPTO_SECRETBOX_MACBYTES, 0);
-            let so_decrypted =
-                secretbox_open_easy(&ciphertext, &nonce, &key).expect("decrypt failed");
-
-            assert_eq!(&decrypted, &message_copy);
-            assert_eq!(decrypted, so_decrypted);
-        }
-    }
-
     #[test]
     fn test_crypto_secretbox_detached_only_touches_message_len() {
         let key = crypto_secretbox_keygen();
@@ -504,10 +433,12 @@ mod tests {
     /// Message lengths around the Poly1305 and Salsa20 blocks, and around
     /// the XSalsa20 kernel chunks (5, 8 and 16 blocks): the message's
     /// keystream starts 32 bytes into block 0, so a chunk boundary falls 32
-    /// bytes before a multiple of the chunk.
+    /// bytes before a multiple of the chunk. The short lengths in steps of 13
+    /// cross those boundaries at varying offsets.
     #[cfg(dryoc_native_tests)]
     fn boundary_lens() -> Vec<usize> {
         let mut lens = vec![0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65];
+        lens.extend((9..256).step_by(13));
         for chunk in [5 * 64, 8 * 64, 16 * 64] {
             lens.extend([
                 chunk - 33,
@@ -527,12 +458,13 @@ mod tests {
     }
 
     /// Every seal function must produce libsodium's `crypto_secretbox_easy`
-    /// and `crypto_secretbox_detached` output, and every open function must
-    /// recover the message from it, at every length in [`boundary_lens`].
+    /// and `crypto_secretbox_detached` output, and libsodium and every open
+    /// function must recover the message from it, at every length in
+    /// [`boundary_lens`].
     #[cfg(dryoc_native_tests)]
     #[test]
     fn test_matches_libsodium_at_boundary_lengths() {
-        use libc::c_ulonglong;
+        use crate::native_test_util::{secretbox_easy, secretbox_open_easy};
 
         crate::native_test_util::init();
 
@@ -540,32 +472,20 @@ mod tests {
             let (key, nonce, message) = fixture(len);
             let mut expected = vec![0u8; len];
             let mut expected_mac = Mac::default();
-            let mut expected_easy = vec![0u8; len + CRYPTO_SECRETBOX_MACBYTES];
-            // SAFETY: every buffer is valid for the length passed beside it;
-            // `mac`, `nonce` and `key` are exact-size arrays.
-            unsafe {
-                assert_eq!(
-                    libsodium_sys::crypto_secretbox_detached(
-                        expected.as_mut_ptr(),
-                        expected_mac.as_mut_ptr(),
-                        message.as_ptr(),
-                        len as c_ulonglong,
-                        nonce.as_ptr(),
-                        key.as_ptr(),
-                    ),
-                    0
-                );
-                assert_eq!(
-                    libsodium_sys::crypto_secretbox_easy(
-                        expected_easy.as_mut_ptr(),
-                        message.as_ptr(),
-                        len as c_ulonglong,
-                        nonce.as_ptr(),
-                        key.as_ptr(),
-                    ),
-                    0
-                );
-            }
+            // SAFETY: both message buffers are `len` bytes; `mac`, `nonce` and
+            // `key` are exact-size arrays.
+            let rc = unsafe {
+                libsodium_sys::crypto_secretbox_detached(
+                    expected.as_mut_ptr(),
+                    expected_mac.as_mut_ptr(),
+                    message.as_ptr(),
+                    len as libc::c_ulonglong,
+                    nonce.as_ptr(),
+                    key.as_ptr(),
+                )
+            };
+            assert_eq!(rc, 0);
+            let expected_easy = secretbox_easy(&message, &nonce, &key);
             assert_eq!(expected_easy[..CRYPTO_SECRETBOX_MACBYTES], expected_mac);
             assert_eq!(expected_easy[CRYPTO_SECRETBOX_MACBYTES..], expected);
 
@@ -591,6 +511,11 @@ mod tests {
             let mut easy = vec![0u8; len + CRYPTO_SECRETBOX_MACBYTES];
             crypto_secretbox_easy(&mut easy, &message, &nonce, &key).expect("easy");
             assert_eq!(easy, expected_easy, "len {len}: easy");
+            assert_eq!(
+                secretbox_open_easy(&easy, &nonce, &key).as_ref(),
+                Ok(&message),
+                "len {len}: libsodium open"
+            );
 
             let mut data = message.clone();
             data.resize(len + CRYPTO_SECRETBOX_MACBYTES, 0);
