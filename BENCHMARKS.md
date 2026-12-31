@@ -16,7 +16,9 @@ separate Cargo workspace.
 On the Xeon 6975P-C (at `f33b8f8`, same pinning/median), dryoc's runtime-detected AVX2/AVX-512
 kernels beat libsodium 1.0.22 on every workload with `-Ctarget-cpu=native`,
 and on everything but the memory-bound Argon2id 1 MiB row (plus the opt-in
-portable-SIMD BLAKE2b row, which needs native to lead) with no build flags:
+portable-SIMD BLAKE2b row, which needs native to lead) with no build flags.
+Argon2id has become faster since; see
+[Argon2id memory costs on Intel](#argon2id-memory-costs-on-intel).
 
 | Workload | dryoc | libsodium | dryoc vs libsodium |
 | --- | ---: | ---: | ---: |
@@ -358,6 +360,52 @@ kernels; why they differ hasn't been profiled.
 X-Wing encapsulation and decapsulation take `30.53 µs` and `35.32 µs`
 respectively. Both derive the X25519 shared secret and public key with one
 field inversion; decapsulation also regenerates the ML-KEM key.
+
+## Argon2id memory costs on Intel
+
+The AVX-512 kernel now runs all eight 16-word states at once in registers, both
+x86-64 kernels prefetch the next reference block, the first pass zeroes each block
+right before computing it instead of zeroing the whole region up front, and on Linux
+the region asks for transparent huge pages. `t=2`, `p=1`; dryoc's times include wiping
+the region afterwards, which libsodium does not do.
+
+Medians of three alternating runs per revision on the Xeon 6975P-C with `RUSTFLAGS`
+unset, on core 7. Before is `769cbf2` plus the 8 and 64 MiB benches; after is `1e1fbae`
+(`src/` tree `a393be62e6e4`). Bundled libsodium 1.0.23 (`libsodium-sys-stable` 1.25.0).
+The compiler was `rustc 1.103.0-nightly` `86e1353db`. Spreads were below 0.7%, except 64
+KiB libsodium (2.9%) and 64 MiB (dryoc 5.8%, libsodium 2.1%).
+
+| Memory cost | Before | After | Before / after | libsodium | libsodium / after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 KiB | 31.21 µs | 23.17 µs | 1.35× | 35.87 µs | 1.55× |
+| 1 MiB | 360.52 µs | 219.07 µs | 1.65× | 358.21 µs | 1.64× |
+| 8 MiB | 3.47 ms | 2.07 ms | 1.67× | 2.88 ms | 1.39× |
+| 64 MiB | 35.50 ms | 24.11 ms | 1.47× | 28.10 ms | 1.17× |
+
+That machine backs every large allocation with huge pages
+(`/sys/kernel/mm/transparent_hugepage/enabled` is `always`). Many distributions
+default to `madvise`, where only programs that ask get them and libsodium doesn't. For
+both settings, medians of three runs of `crypto_pwhash` with one library per process
+(`rustc 1.101.0`):
+
+| Setting | Memory cost | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `always` | 8 MiB | 3.47 ms | 2.08 ms | 1.67× | 2.89 ms | 1.39× |
+| `always` | 64 MiB | 34.45 ms | 23.51 ms | 1.47× | 27.00 ms | 1.15× |
+| `always` | 256 MiB | 243.76 ms | 152.67 ms | 1.60× | 153.81 ms | 1.01× |
+| `madvise` | 8 MiB | 3.52 ms | 2.08 ms | 1.69× | 3.48 ms | 1.67× |
+| `madvise` | 64 MiB | 51.51 ms | 23.64 ms | 2.18× | 34.91 ms | 1.48× |
+| `madvise` | 256 MiB | 321.57 ms | 150.93 ms | 2.13× | 195.63 ms | 1.30× |
+
+With both libraries held to AVX2 on the same machine (`always`), dryoc went from
+1.07× libsodium's speed to 1.20× at 64 KiB, 0.97× to 1.17× at 1 MiB, 0.86× to 1.15× at 8
+MiB, 0.79× to 1.05× at 64 MiB and 0.68× to 0.99× at 256 MiB. The memory handling also
+applies to AArch64, where it gains 1–2% on the Apple M3 Max and 1–3% on the
+Neoverse V3.
+
+```sh
+cargo +nightly bench --lib --features nightly -- argon2id
+```
 
 ## X25519 and secretstream on Intel
 
