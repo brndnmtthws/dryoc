@@ -1,5 +1,7 @@
 use zeroize::Zeroize;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::classic::crypto_secretbox::{Key, Mac, Nonce};
 use crate::constant_time::verify_ct;
 use crate::error::Error;
@@ -23,8 +25,10 @@ fn seal(output: &mut [u8], input: Option<&[u8]>, mac: &mut Mac, nonce: &Nonce, k
     debug_assert!(input.is_none_or(|input| input.len() == output.len()));
 
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    if output.len() >= FRONT + 2 * XSalsa20::POLY_CHUNK && XSalsa20::poly_stitched() {
-        return seal_stitched(output, input, mac, nonce, key);
+    if output.len() >= FRONT + 2 * XSalsa20::POLY_CHUNK
+        && let Some(sve2) = Sve2::new()
+    {
+        return seal_stitched(sve2, output, input, mac, nonce, key);
     }
     seal_sequential(output, input, mac, nonce, key);
 }
@@ -81,11 +85,17 @@ fn seal_sequential(
 
 /// [`seal`] with the stitched AArch64 kernel (SVE2): the first run gives the
 /// MAC key block and the keystream of the first `FRONT + POLY_CHUNK` message
-/// bytes; every later run of whole blocks also MACs a chunk of the
-/// ciphertext before it ([`XSalsa20::apply_keystream_poly`]), and the rest
-/// is MACed at the end. The output and tag are those of [`seal`].
+/// bytes, and [`XSalsa20::apply_keystream_poly`] encrypts the rest and MACs
+/// all of it. The output and tag are those of [`seal_sequential`].
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-fn seal_stitched(output: &mut [u8], input: Option<&[u8]>, mac: &mut Mac, nonce: &Nonce, key: &Key) {
+fn seal_stitched(
+    sve2: Sve2,
+    output: &mut [u8],
+    input: Option<&[u8]>,
+    mac: &mut Mac,
+    nonce: &Nonce,
+    key: &Key,
+) {
     let first = FRONT + XSalsa20::POLY_CHUNK;
     let mut cipher = XSalsa20::new(key, nonce);
     let mut mac_key = Poly1305Key::default();
@@ -98,12 +108,7 @@ fn seal_stitched(output: &mut [u8], input: Option<&[u8]>, mac: &mut Mac, nonce: 
     let mut computed_mac = Poly1305::new(&mac_key);
     mac_key.zeroize();
 
-    let (done, mac_done) = cipher.apply_keystream_poly(input, output, first, 0, &mut computed_mac);
-    match input {
-        Some(input) => cipher.apply_keystream_b2b(&input[done..], &mut output[done..]),
-        None => cipher.apply_keystream(&mut output[done..]),
-    }
-    computed_mac.update(&output[mac_done..]);
+    cipher.apply_keystream_poly(sve2, input, output, first, &mut computed_mac);
     computed_mac.finalize(mac);
 }
 

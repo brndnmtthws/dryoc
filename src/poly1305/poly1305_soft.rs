@@ -48,7 +48,7 @@ fn mul(x: u64, y: u64) -> u128 {
 pub type Key = StackByteArray<32>;
 
 /// The key of the two Poly1305 lanes that the stitched ChaCha20 kernel runs
-/// over whole 512-byte chunks (`chacha20_neon::Kernel::xor_chunk_poly`):
+/// over whole 512-byte chunks (`chacha20_neon::xor_chunk_sve2_poly`):
 /// `r` in radix 2^64 with the folded `s1 = r1 + r1 / 4`, and `r^16`, which
 /// joins the first lane's 16 blocks to the second's. Wiped on drop.
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]

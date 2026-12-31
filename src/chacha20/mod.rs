@@ -11,6 +11,8 @@
 //! keystream runs of the chunk after it (`apply_keystream_poly`), on the
 //! integer pipes the vector rounds leave idle.
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::stream::{BufferToBuffer, InPlace, Sink};
 use crate::utils::{SIGMA, load_key_words, load_u32_le, zeroize_bytes};
 
@@ -307,42 +309,33 @@ impl ChaCha20 {
         self.apply(BufferToBuffer { input, output });
     }
 
-    /// Whether [`apply_keystream_poly`](Self::apply_keystream_poly) runs the
-    /// stitched kernel on this CPU (SVE2).
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    pub(crate) fn poly_stitched() -> bool {
-        matches!(vector::detect(), Some(vector::Kernel::Sve2(_)))
+    /// [`apply_keystream_b2b`](Self::apply_keystream_b2b) from `message`, or
+    /// [`apply_keystream`](Self::apply_keystream) when it is `None`.
+    #[inline(always)]
+    pub(crate) fn apply_keystream_from(&mut self, message: Option<&[u8]>, data: &mut [u8]) {
+        match message {
+            Some(message) => self.apply_keystream_b2b(message, data),
+            None => self.apply_keystream(data),
+        }
     }
 
-    /// Encrypts `ciphertext[done..]` (from `message[done..]`, or in place)
-    /// in whole [`POLY_CHUNK`](Self::POLY_CHUNK)s, each run also absorbing
-    /// the chunk of ciphertext before it, `ciphertext[done - POLY_CHUNK..
-    /// done]`, into `mac`, which holds the ciphertext up to `mac_done ==
-    /// done - POLY_CHUNK`; then absorbs the last chunk with the stitch key's
-    /// powers. Returns the new `(done, mac_done)`, equal: everything before
-    /// is in `mac`, nothing from there on is encrypted. Returns them
-    /// unchanged without the stitched kernel or a whole chunk on either side.
-    /// `mac` must be at a block boundary; the cipher always is.
+    /// Encrypts the whole [`POLY_CHUNK`](Self::POLY_CHUNK)s of `ciphertext`
+    /// (from `message`, or in place) after the first, which is already
+    /// encrypted, and absorbs them and the first into `mac`, which must be at
+    /// a block boundary: each stitched run encrypts a chunk and absorbs the
+    /// one before it, and the last chunk takes the stitch key's powers.
+    /// Returns the length of those chunks. The tail is left to the caller:
+    /// with it in this function, LLVM spilled the last chunk's MAC lanes.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn apply_keystream_poly(
         &mut self,
+        sve2: Sve2,
         message: Option<&[u8]>,
         ciphertext: &mut [u8],
-        mut done: usize,
-        mac_done: usize,
         mac: &mut crate::poly1305::Poly1305,
-    ) -> (usize, usize) {
+    ) -> usize {
         const CHUNK: usize = vector::POLY_CHUNK;
-        let Some(kernel) = vector::detect() else {
-            return (done, mac_done);
-        };
-        if done < CHUNK
-            || done - mac_done != CHUNK
-            || ciphertext.len() - done < CHUNK
-            || !Self::poly_stitched()
-        {
-            return (done, mac_done);
-        }
+        let mut done = CHUNK;
         let key = mac.stitch_key();
         while ciphertext.len() - done >= CHUNK {
             let mut lanes = mac.stitch_lanes();
@@ -350,7 +343,8 @@ impl ChaCha20 {
             let mac_input = &before[done - CHUNK..].as_chunks::<CHUNK>().0[0];
             let output = &mut rest.as_chunks_mut::<CHUNK>().0[0];
             let input = message.map(|m| &m[done..].as_chunks::<CHUNK>().0[0]);
-            let stitched = kernel.xor_chunk_poly(
+            vector::xor_chunk_sve2_poly(
+                sve2,
                 &self.state,
                 self.counter(),
                 input,
@@ -359,14 +353,13 @@ impl ChaCha20 {
                 &key.r,
                 mac_input,
             );
-            debug_assert!(stitched);
             mac.stitch_join(&lanes, &key);
             zeroize::Zeroize::zeroize(&mut lanes);
             self.advance_counter((CHUNK / 64) as u64);
             done += CHUNK;
         }
         mac.stitch_finish(&key, &ciphertext[done - CHUNK..].as_chunks::<CHUNK>().0[0]);
-        (done, done)
+        done
     }
 
     /// Encrypts `message` into `ciphertext` (in place when `message` is
@@ -381,23 +374,17 @@ impl ChaCha20 {
         mac: &mut crate::poly1305::Poly1305,
     ) {
         #[allow(unused_mut)]
-        let (mut done, mut mac_from) = (0, 0);
+        let mut done = 0;
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        if ciphertext.len() >= 2 * Self::POLY_CHUNK && Self::poly_stitched() {
+        if ciphertext.len() >= 2 * Self::POLY_CHUNK
+            && let Some(sve2) = Sve2::new()
+        {
             let first = Self::POLY_CHUNK;
-            match message {
-                Some(message) => {
-                    self.apply_keystream_b2b(&message[..first], &mut ciphertext[..first])
-                }
-                None => self.apply_keystream(&mut ciphertext[..first]),
-            }
-            (done, mac_from) = self.apply_keystream_poly(message, ciphertext, first, 0, mac);
+            self.apply_keystream_from(message.map(|m| &m[..first]), &mut ciphertext[..first]);
+            done = self.apply_keystream_poly(sve2, message, ciphertext, mac);
         }
-        match message {
-            Some(message) => self.apply_keystream_b2b(&message[done..], &mut ciphertext[done..]),
-            None => self.apply_keystream(&mut ciphertext[done..]),
-        }
-        mac.update(&ciphertext[mac_from..]);
+        self.apply_keystream_from(message.map(|m| &m[done..]), &mut ciphertext[done..]);
+        mac.update(&ciphertext[done..]);
     }
 
     /// HChaCha20: the first and last rows of the permuted state, without the
@@ -909,7 +896,7 @@ mod tests {
         let nonce = [0x24u8; 12];
         let mut mac_key = MacKey::default();
         mac_key.copy_from_slice(&[0x5au8; 32]);
-        for len in [0, 100, 1023, 1024, 1025, 1536, 1537, 3000, 8192] {
+        for len in [0, 100, 1023, 1024, 1025, 1535, 1536, 1537, 2048, 3000, 8192] {
             let message = pattern(len);
             for in_place in [false, true] {
                 let mut reference = ChaCha20::ietf(&key, &nonce, 2);

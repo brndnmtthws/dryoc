@@ -78,39 +78,10 @@ pub(super) fn detect() -> Option<Kernel> {
 }
 
 /// Bytes of keystream one stitched run produces, and of MAC input it
-/// absorbs ([`Kernel::xor_chunk_poly`]).
+/// absorbs ([`xor_chunk_sve2_poly`]).
 pub(super) const POLY_CHUNK: usize = SVE2_BLOCKS as usize * 64;
 
 impl Kernel {
-    /// With SVE2, XORs the keystream of blocks `counter..counter +
-    /// POLY_CHUNK / 64` into `output` (from `input`, or in place) while the
-    /// same asm block advances two Poly1305 lanes over the 32 blocks of
-    /// `mac_input`: `lanes[0]` over its first 16 and `lanes[1]` over its
-    /// last 16, each in radix 2^64 (`h0 + h1 2^64 + h2 2^128`, `h2` small)
-    /// with the key `r = [r0, r1, r1 + r1 / 4]`. The multiplies run on the
-    /// integer pipes the lane sets leave idle, so they cost little beside
-    /// the rounds. Returns `false`, doing nothing, without SVE2.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn xor_chunk_poly(
-        self,
-        state: &[u32; 16],
-        counter: u64,
-        input: Option<&[u8; POLY_CHUNK]>,
-        output: &mut [u8; POLY_CHUNK],
-        lanes: &mut [[u64; 3]; 2],
-        r: &[u64; 3],
-        mac_input: &[u8; POLY_CHUNK],
-    ) -> bool {
-        match self {
-            Kernel::Neon(_) => false,
-            Kernel::Sve2(sve2) => {
-                xor_chunk_sve2_poly(sve2, state, counter, input, output, lanes, r, mac_input);
-                true
-            }
-        }
-    }
-
     /// Every kernel the running CPU supports.
     #[cfg(test)]
     pub(super) fn all() -> alloc::vec::Vec<Kernel> {
@@ -746,7 +717,7 @@ macro_rules! sve2_poly_double_rounds {
 }
 
 /// [`double_rounds_sve2`] plus the two Poly1305 lanes over `mac_input`; see
-/// [`Kernel::xor_chunk_poly`].
+/// [`xor_chunk_sve2_poly`].
 #[inline]
 #[target_feature(enable = "neon,sve2")]
 fn double_rounds_sve2_poly(
@@ -787,8 +758,8 @@ fn double_rounds_sve2_poly(
     }
 }
 
-/// [`Kernel::xor_chunk_poly`] on SVE2: [`xor_chunk_sve2_unchecked`] for one
-/// whole chunk, with the Poly1305 lanes in its asm block.
+/// [`xor_chunk_sve2_unchecked`] for one whole chunk, with two Poly1305 lanes
+/// in its asm block; see [`xor_chunk_sve2_poly`].
 #[target_feature(enable = "neon,sve2")]
 #[allow(clippy::too_many_arguments)]
 fn xor_chunk_sve2_poly_unchecked(
@@ -813,10 +784,16 @@ fn xor_chunk_sve2_poly_unchecked(
     finish_lanes!(b, &initial_b, SET_BLOCKS as usize, &mut dest);
 }
 
-/// [`xor_chunk_sve2_poly_unchecked`], safe to call with an [`Sve2`] token.
+/// XORs the keystream of blocks `counter..counter + POLY_CHUNK / 64` into
+/// `output` (from `input`, or in place) while the same asm block advances two
+/// Poly1305 lanes over the 32 blocks of `mac_input`: `lanes[0]` over its
+/// first 16 and `lanes[1]` over its last 16, each in radix 2^64 (`h0 + h1
+/// 2^64 + h2 2^128`, `h2` small) with the key `r = [r0, r1, r1 + r1 / 4]`. The
+/// multiplies run on the integer pipes the lane sets leave idle, so they cost
+/// little beside the rounds. Safe to call with an [`Sve2`] token.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn xor_chunk_sve2_poly(
+pub(super) fn xor_chunk_sve2_poly(
     _: Sve2,
     state: &[u32; 16],
     counter: u64,

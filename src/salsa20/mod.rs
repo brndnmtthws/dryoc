@@ -13,6 +13,8 @@
 
 use zeroize::Zeroize;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::classic::crypto_core::hsalsa20_words;
 use crate::stream::{BufferToBuffer, InPlace, Sink};
 #[cfg(target_arch = "x86_64")]
@@ -234,52 +236,50 @@ impl XSalsa20 {
         self.apply(BufferToBuffer { input, output });
     }
 
-    /// Whether [`apply_keystream_poly`](Self::apply_keystream_poly) runs the
-    /// stitched kernel on this CPU (SVE2).
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    pub(crate) fn poly_stitched() -> bool {
-        vector::detect().is_some_and(|kernel| kernel.stitches_poly())
-    }
-
-    /// Encrypts `ciphertext[done..]` (from `input[done..]`, or in place)
-    /// in whole [`POLY_CHUNK`](Self::POLY_CHUNK)s with the stitched kernel,
-    /// each run also absorbing `ciphertext[mac_done..mac_done + POLY_CHUNK]`
-    /// into `mac`, while `mac_done + POLY_CHUNK <= done`; returns the new
-    /// `(done, mac_done)`. The keystream must be at a block boundary
-    /// (nothing buffered) and `mac` too. Returns them unchanged without the
-    /// stitched kernel.
+    /// Encrypts the rest of `ciphertext` (from `input`, or in place), whose
+    /// first `first >= POLY_CHUNK` bytes are already encrypted, and absorbs all
+    /// of it into `mac`: each stitched run encrypts a chunk and absorbs the
+    /// [`POLY_CHUNK`](Self::POLY_CHUNK) that starts `first` bytes before it,
+    /// and the tail follows on its own. The keystream must be at a block
+    /// boundary (nothing buffered) and `mac` too.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn apply_keystream_poly(
         &mut self,
+        sve2: Sve2,
         input: Option<&[u8]>,
         ciphertext: &mut [u8],
-        mut done: usize,
-        mut mac_done: usize,
+        first: usize,
         mac: &mut crate::poly1305::Poly1305,
-    ) -> (usize, usize) {
+    ) {
         const CHUNK: usize = vector::POLY_CHUNK;
-        let Some(kernel) = vector::detect() else {
-            return (done, mac_done);
-        };
-        if self.pos != 64 || !kernel.stitches_poly() {
-            return (done, mac_done);
-        }
+        debug_assert_eq!(self.pos, 64);
+        let mut done = first;
         let mut r = mac.stitch_r();
         let h = mac.stitch_lane_mut();
-        while ciphertext.len() - done >= CHUNK && done - mac_done >= CHUNK {
+        while ciphertext.len() - done >= CHUNK {
             let (before, rest) = ciphertext.split_at_mut(done);
-            let mac_input = &before[mac_done..].as_chunks::<CHUNK>().0[0];
+            let mac_input = &before[done - first..].as_chunks::<CHUNK>().0[0];
             let output = &mut rest.as_chunks_mut::<CHUNK>().0[0];
             let input = input.map(|input| &input[done..].as_chunks::<CHUNK>().0[0]);
-            let stitched =
-                kernel.xor_chunk_poly(&self.state, self.counter, input, output, h, &r, mac_input);
-            debug_assert!(stitched);
+            vector::xor_chunk_sve2_poly(
+                sve2,
+                &self.state,
+                self.counter,
+                input,
+                output,
+                h,
+                &r,
+                mac_input,
+            );
             self.advance_counter((CHUNK / 64) as u64);
             done += CHUNK;
-            mac_done += CHUNK;
         }
         r.zeroize();
-        (done, mac_done)
+        match input {
+            Some(input) => self.apply_keystream_b2b(&input[done..], &mut ciphertext[done..]),
+            None => self.apply_keystream(&mut ciphertext[done..]),
+        }
+        mac.update(&ciphertext[done - first..]);
     }
 
     /// On a fresh keystream (no block started), writes the raw keystream of

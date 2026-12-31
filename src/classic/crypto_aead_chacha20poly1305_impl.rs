@@ -9,6 +9,8 @@
 
 use zeroize::Zeroize;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::chacha20::ChaCha20;
 use crate::constant_time::verify_ct;
 use crate::constants::{CRYPTO_ONETIMEAUTH_POLY1305_BYTES, CRYPTO_ONETIMEAUTH_POLY1305_KEYBYTES};
@@ -92,9 +94,11 @@ pub(crate) fn encrypt_and_mac(
     mac: &mut Tag,
 ) {
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    if ciphertext.len() >= 2 * ChaCha20::POLY_CHUNK && ChaCha20::poly_stitched() {
+    if ciphertext.len() >= 2 * ChaCha20::POLY_CHUNK
+        && let Some(sve2) = Sve2::new()
+    {
         let mut cipher = cipher;
-        encrypt_and_mac_stitched(&mut cipher, message, ciphertext, ad, mac);
+        encrypt_and_mac_stitched(sve2, &mut cipher, message, ciphertext, ad, mac);
         return;
     }
     let mut mac_key = encrypt_with_poly1305_key(cipher, message, ciphertext);
@@ -107,6 +111,7 @@ pub(crate) fn encrypt_and_mac(
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 #[inline(never)]
 fn encrypt_and_mac_stitched(
+    sve2: Sve2,
     cipher: &mut ChaCha20,
     message: Option<&[u8]>,
     ciphertext: &mut [u8],
@@ -121,12 +126,9 @@ fn encrypt_and_mac_stitched(
     mac_key.zeroize();
     state.update(ad);
     state.update(&PAD0[..pad16(ad.len())]);
-    let (done, mac_done) = cipher.apply_keystream_poly(message, ciphertext, first, 0, &mut state);
-    match message {
-        Some(message) => cipher.apply_keystream_b2b(&message[done..], &mut ciphertext[done..]),
-        None => cipher.apply_keystream(&mut ciphertext[done..]),
-    }
-    state.update(&ciphertext[mac_done..]);
+    let done = cipher.apply_keystream_poly(sve2, message, ciphertext, &mut state);
+    cipher.apply_keystream_from(message.map(|m| &m[done..]), &mut ciphertext[done..]);
+    state.update(&ciphertext[done..]);
     finish_mac(mac, &mut state, ciphertext.len(), ad.len());
 }
 
