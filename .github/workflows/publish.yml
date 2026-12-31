@@ -16,6 +16,7 @@ on:
       # The wheels compile the root crate.
       - Cargo.toml
       - build.rs
+      - build/**
       - src/**
   workflow_dispatch:
 
