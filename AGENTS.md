@@ -311,7 +311,8 @@ annotated tag, which starts `publish.yml`.
 - `src/blake2b/`, `src/poly1305/`, `src/argon2/`, `src/salsa20/`,
   `src/chacha20/`, `src/sha256/`, `src/sha512/`, `src/fe25519/`,
   `src/edwards25519/` (with the precomputed basepoint tables in
-  `tables.rs`), `src/scalarmult_curve25519.rs`: primitive
+  `tables.rs` and arithmetic modulo the basepoint order in `scalar.rs`),
+  `src/scalarmult_curve25519.rs`: primitive
   implementations and backend selection. An algorithm directory holds a
   `mod.rs` that selects the backend, plus one file per backend it has, named
   `<algo>_soft.rs` (portable Rust), `<algo>_simd.rs` (nightly portable SIMD),

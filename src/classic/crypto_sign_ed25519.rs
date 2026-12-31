@@ -34,7 +34,6 @@
 //! assert_eq!(extracted_public_key, public_key);
 //! ```
 
-use curve25519_dalek::scalar::Scalar;
 use zeroize::Zeroize;
 
 use super::crypto_core::{
@@ -46,7 +45,7 @@ use crate::constants::{
     CRYPTO_SIGN_ED25519_PUBLICKEYBYTES, CRYPTO_SIGN_ED25519_SECRETKEYBYTES,
     CRYPTO_SIGN_ED25519_SEEDBYTES,
 };
-use crate::edwards25519::mul_base;
+use crate::edwards25519::{mul_base, scalar};
 use crate::error::Error;
 use crate::scalarmult_curve25519::clamp_scalar;
 use crate::sha512::Sha512;
@@ -264,11 +263,10 @@ fn crypto_sign_ed25519_detached_impl(
         None => signature[32..].copy_from_slice(&public_key_from_clamped(&clamped)),
     }
 
-    let mut r = Scalar::from_bytes_mod_order_wide(&nonce);
-    let mut r_bytes = r.to_bytes();
-    let mut r_point = mul_base(&r_bytes);
+    let mut r = [0u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES];
+    scalar::reduce_wide(&mut r, &nonce);
+    let mut r_point = mul_base(&r);
     let big_r = r_point.compress();
-    zeroize_bytes(&mut r_bytes);
     r_point.zeroize();
 
     signature[..32].copy_from_slice(&big_r);
@@ -281,20 +279,17 @@ fn crypto_sign_ed25519_detached_impl(
     hasher.update(message);
     let mut hram: [u8; CRYPTO_HASH_SHA512_BYTES] = hasher.finalize();
 
-    let mut k = Scalar::from_bytes_mod_order_wide(&hram);
-    let mut signing_scalar = Scalar::from_bytes_mod_order(clamped);
+    let mut k = [0u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES];
+    scalar::reduce_wide(&mut k, &hram);
+    let s = &mut signature.as_chunks_mut::<32>().0[1];
+    scalar::mul_add(s, &k, &clamped, &r);
+
     zeroize_bytes(&mut clamped);
-    let mut sig = (k * signing_scalar) + r;
-
-    signature[32..].copy_from_slice(sig.as_bytes());
-
     zeroize_bytes(&mut az);
     zeroize_bytes(&mut nonce);
     zeroize_bytes(&mut hram);
-    r.zeroize();
-    k.zeroize();
-    signing_scalar.zeroize();
-    sig.zeroize();
+    zeroize_bytes(&mut r);
+    zeroize_bytes(&mut k);
 }
 
 pub(crate) fn crypto_sign_ed25519_verify_detached(
@@ -311,12 +306,12 @@ fn crypto_sign_ed25519_verify_detached_impl(
     public_key: &PublicKey,
     prehashed: bool,
 ) -> Result<(), Error> {
-    let s_bytes = *<&[u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES]>::try_from(&signature[32..])
-        .map_err(|_| Error::AuthenticationFailed)?;
-    let s = Option::<Scalar>::from(Scalar::from_canonical_bytes(s_bytes))
-        .ok_or(Error::AuthenticationFailed)?;
-    let r_bytes = <&[u8; CRYPTO_SIGN_ED25519_PUBLICKEYBYTES]>::try_from(&signature[..32])
-        .map_err(|_| Error::AuthenticationFailed)?;
+    let [r_bytes, s] = signature.as_chunks::<32>().0 else {
+        return Err(Error::AuthenticationFailed);
+    };
+    if !scalar::is_canonical(s) {
+        return Err(Error::AuthenticationFailed);
+    }
     // `R` is not decompressed on the accepting path (see the final check);
     // when `A` is rejected it is, so that an invalid or small-order `R` is
     // still reported first.
@@ -340,12 +335,11 @@ fn crypto_sign_ed25519_verify_detached_impl(
     hasher.update(message);
     let h: [u8; CRYPTO_HASH_SHA512_BYTES] = hasher.finalize();
 
-    let k = Scalar::from_bytes_mod_order_wide(&h);
+    let mut k = [0u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES];
+    scalar::reduce_wide(&mut k, &h);
 
     // R' = [k](-A) + [s]B must equal R; both sides are public.
-    let sig_r = pk
-        .neg()
-        .double_scalar_mul_basepoint_vartime(&k.to_bytes(), &s.to_bytes());
+    let sig_r = pk.neg().double_scalar_mul_basepoint_vartime(&k, s);
 
     // `R` must be the canonical encoding of a point of order above 8 equal
     // to `R'`. The canonical encoding of `R'` is `R`'s bytes exactly when they
@@ -1091,6 +1085,7 @@ mod tests {
     fn test_mixed_order_points_match_libsodium() {
         use curve25519_dalek::constants::{ED25519_BASEPOINT_TABLE, EIGHT_TORSION};
         use curve25519_dalek::edwards::CompressedEdwardsY;
+        use curve25519_dalek::scalar::Scalar;
 
         let seed = [16u8; 32];
         let (public_key, _) = crypto_sign_ed25519_seed_keypair(&seed);
