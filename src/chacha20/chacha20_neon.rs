@@ -38,11 +38,12 @@ const SCALAR_BLOCKS: u64 = 2;
 const NEON_BLOCKS: u64 = SET_BLOCKS + ROW_BLOCKS + SCALAR_BLOCKS;
 /// Blocks produced per chunk by the SVE2 kernel: two lane sets.
 const SVE2_BLOCKS: u64 = 2 * SET_BLOCKS;
-/// Blocks (including a trailing partial one) a run may hold to take the
-/// single-lane-set SVE2 kernel: the rounds of one set are latency bound at
-/// the same cost as the throughput-bound two sets, so a short run on one set
-/// costs half the instructions for the same time, and the driver can fold a
-/// head block into it.
+/// Blocks (including a trailing partial one) a run may hold to take a
+/// single-lane-set kernel. With SVE2 the rounds of one set are latency bound
+/// at the same cost as the throughput-bound two sets, so a short run on one
+/// set costs half the instructions for the same time; the NEON chunk's nine
+/// blocks take longer than one set alone. The driver can fold a head block
+/// into such a run.
 pub(super) const SMALL_BLOCKS: usize = SET_BLOCKS as usize;
 
 /// A vector kernel the running CPU has been verified to support: each
@@ -143,6 +144,13 @@ impl super::Kernel for Kernel {
         }
     }
 
+    /// Two blocks already cost less together than one after the other: as
+    /// interleaved scalar blocks on NEON, as one lane set on SVE2.
+    #[inline]
+    fn small_min_blocks(self) -> usize {
+        2
+    }
+
     /// Out of line at opt-level `z`, which adds no copy: it only forwards `&`
     /// to the cipher's own state, which `ChaCha20` wipes on drop, and the
     /// caller's buffers.
@@ -189,8 +197,9 @@ impl super::Kernel for Kernel {
         }
     }
 
-    /// The SVE2 kernel serves a small run with a single lane set for the
-    /// same latency and half the instructions.
+    /// A single lane set, except for two blocks on NEON: SIMD instructions
+    /// have about twice the latency of integer ones, so two interleaved
+    /// scalar blocks finish before a lane set does.
     #[inline]
     fn xor_small(
         self,
@@ -202,7 +211,12 @@ impl super::Kernel for Kernel {
     ) {
         debug_assert!(output.len() / 64 + usize::from(partial.is_some()) <= SMALL_BLOCKS);
         match self {
-            Kernel::Neon(_) => self.xor_chunk(state, counter, input, output, partial),
+            Kernel::Neon(_) if output.len() / 64 + usize::from(partial.is_some()) <= 2 => {
+                xor_scalar_pair(state, counter, input, output, partial)
+            }
+            Kernel::Neon(neon) => {
+                xor_chunk_neon_small(neon, state, counter, input, output, partial)
+            }
             Kernel::Sve2(sve2) => {
                 xor_chunk_sve2_small(sve2, state, counter, input, output, partial)
             }
@@ -469,6 +483,77 @@ fn xor_chunk_neon(
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { xor_chunk_neon_unchecked(state, counter, input, output, partial) }
+}
+
+/// XORs the keystream for blocks `counter .. counter + SMALL_BLOCKS` into
+/// `output`; see [`xor_chunk_neon_unchecked`] for the `output`/`partial`
+/// contract. The lane set alone, without the row and scalar blocks that share
+/// the loop of a full chunk.
+#[inline(never)]
+#[target_feature(enable = "neon")]
+fn xor_chunk_neon_small_unchecked(
+    state: &[u32; 16],
+    counter: u64,
+    input: Option<&[u8]>,
+    output: &mut [u8],
+    partial: Option<&mut [u8; 64]>,
+) {
+    let mut dest = Dest::new(SMALL_BLOCKS, input, output, partial);
+
+    let rot8 = load(&ROT8_TABLE);
+    let initial = input_lanes!(state, counter);
+    let mut v = initial;
+    for _ in 0..10 {
+        super::chacha20_double_round!(quarter_round, v, rot8);
+    }
+    finish_lanes!(v, &initial, 0, &mut dest);
+}
+
+/// [`xor_chunk_neon_small_unchecked`], safe to call with a [`Neon`] token.
+#[inline(always)]
+fn xor_chunk_neon_small(
+    _: Neon,
+    state: &[u32; 16],
+    counter: u64,
+    input: Option<&[u8]>,
+    output: &mut [u8],
+    partial: Option<&mut [u8; 64]>,
+) {
+    // SAFETY: a `Neon` token exists only after detection of `neon`, the
+    // feature the kernel is compiled for.
+    unsafe { xor_chunk_neon_small_unchecked(state, counter, input, output, partial) }
+}
+
+/// XORs the keystream for blocks `counter` and `counter + 1` into `output`;
+/// see [`xor_chunk_neon_unchecked`] for the `output`/`partial` contract. A
+/// block's rounds are one dependent chain that leaves most of the integer
+/// pipes idle; the two independent chains are interleaved, so the pair costs
+/// well under two blocks. Out of line so that its schedule does not change
+/// with the inlining context.
+#[inline(never)]
+fn xor_scalar_pair(
+    state: &[u32; 16],
+    counter: u64,
+    input: Option<&[u8]>,
+    output: &mut [u8],
+    partial: Option<&mut [u8; 64]>,
+) {
+    let mut dest = Dest::new(2, input, output, partial);
+
+    let initial_a = soft::block_input(state, counter);
+    let initial_b = soft::block_input(state, counter.wrapping_add(1));
+    let mut a = initial_a;
+    let mut b = initial_b;
+    for _ in 0..10 {
+        super::chacha20_double_round!(scalar_quarter_round, a);
+        super::chacha20_double_round!(scalar_quarter_round, b);
+    }
+    if let Some((source, out)) = dest.block(0) {
+        finish_scalar_block(&a, &initial_a, source, out);
+    }
+    if let Some((source, out)) = dest.block(1) {
+        finish_scalar_block(&b, &initial_b, source, out);
+    }
 }
 
 /// One ChaCha20 quarter-round step on lane-set registers: `a += b; d = (d ^

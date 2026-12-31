@@ -5,7 +5,8 @@ the same buffers. Two machines: an Intel Xeon 6975P-C (Granite Rapids,
 AVX-512/IFMA) and an Arm Neoverse V3 (NEON, SVE2, SHA-2/SHA-3 extensions), both
 against libsodium 1.0.22. The [environment table](#environment) covers the
 original comparisons; the [Intel tuning results](#x25519-and-secretstream-on-intel)
-use a newer build. The timings are not portable performance guarantees.
+use a newer build, and the [SHA-3 results](#sha-3-on-apple-silicon) are from
+an Apple M3 Max. The timings are not portable performance guarantees.
 
 The [SLH-DSA-SHAKE-128s benchmark](benchmarks/slh-dsa/README.md) compares
 key generation, hedged signing, and verification against OpenSSL in a
@@ -316,6 +317,34 @@ The portable-SIMD backend took `792,792.70 ns/iter` with native flags and
 `1,402,285.20 ns/iter` without. That is 1.89× and 3.37× the time of the
 respective default builds; the default is faster on this CPU.
 
+## SHA-3 on Apple silicon
+
+SHA-3, SHAKE and TurboSHAKE permute one Keccak state at a time. On an Apple
+M3 Max the SHA3-extension kernel does that faster than the scalar permutation
+even with its second half idle, so Apple targets use it. Neoverse V3 is the
+other way around and keeps the scalar permutation. ML-KEM and ML-DSA gain where
+they hash or sample a single state; their batched sampling is unchanged.
+
+Medians of three alternating runs per revision, `RUSTFLAGS` unset, without CPU
+affinity. Before is `769cbf2`; after is `5272548` (`src/` tree `b63cb086a958`). macOS
+27.3.1, `rustc 1.102.0-nightly (5989b83b1)`, bundled libsodium 1.0.23
+(`libsodium-sys-stable` 1.25.0), which uses its own SHA3-extension Keccak here.
+All spreads were below 1.5%.
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SHA3-256, 64 B | 230.39 ns | 141.40 ns | 1.63× | 144.19 ns | 1.02× |
+| SHA3-256, 16 KiB | 26,452.76 ns | 16,625.62 ns | 1.59× | 16,800.64 ns | 1.01× |
+| ML-KEM-768 key generation | 6,627.46 ns | 5,787.98 ns | 1.15× | 9,948.02 ns | 1.72× |
+| ML-KEM-768 encapsulation | 6,005.96 ns | 5,800.60 ns | 1.04× | 11,568.44 ns | 1.99× |
+| ML-KEM-768 decapsulation | 6,498.67 ns | 6,372.40 ns | 1.02× | 12,986.46 ns | 2.04× |
+| ML-DSA-65 signing, 16 cases | 1,077.43 µs | 999.68 µs | 1.08× | – | – |
+| ML-DSA-87 signing, 16 cases | 1,576.92 µs | 1,416.28 µs | 1.11× | – | – |
+
+```sh
+cargo +nightly bench --lib --features nightly -- sha3::benches crypto_kem_mlkem768 mldsa::bench
+```
+
 ## Key Encapsulation: ML-KEM-768 and X-Wing
 
 `classic::crypto_kem_mlkem768` / `crypto_kem_xwing`: seed keygen,
@@ -360,6 +389,33 @@ kernels; why they differ hasn't been profiled.
 X-Wing encapsulation and decapsulation take `30.53 µs` and `35.32 µs`
 respectively. Both derive the X25519 shared secret and public key with one
 field inversion; decapsulation also regenerates the ML-KEM key.
+
+## Ed25519 point validation
+
+`crypto_core_ed25519_is_valid_point` and `crypto_sign_ed25519_pk_to_curve25519`
+check that a point lies in the prime-order subgroup. The check now halves the point
+and tests a quartic residue instead of multiplying by the group order; libsodium
+1.0.23 uses the same method. Signature verification does not run this check.
+
+Medians of three alternating runs per revision with `RUSTFLAGS` unset, on core 7 on
+the Linux machines and without CPU affinity on macOS. Before is `769cbf2`; after is
+`5487d5f` (`src/` tree `0fe90f4183ee`). Bundled libsodium 1.0.23 (`libsodium-sys-stable`
+1.25.0). The compilers were `rustc 1.102.0-nightly` `5989b83b1` (M3) and `d25cb0721`
+(V3), and `rustc 1.103.0-nightly` `86e1353db` (Xeon). All spreads were below 0.5%.
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Point validation, Apple M3 Max | 16,625.53 ns | 8,502.26 ns | 1.96× | 9,726.99 ns | 1.14× |
+| Point validation, Neoverse V3 | 23,278.87 ns | 10,834.90 ns | 2.15× | 17,647.67 ns | 1.63× |
+| Point validation, Xeon 6975P-C | 22,052.84 ns | 9,735.06 ns | 2.27× | 15,635.75 ns | 1.61× |
+| Public key to X25519, Apple M3 Max | 17,670.05 ns | 9,586.73 ns | 1.84× | 10,786.87 ns | 1.13× |
+| Public key to X25519, Neoverse V3 | 24,327.31 ns | 11,891.20 ns | 2.05× | 19,129.68 ns | 1.61× |
+| Public key to X25519, Xeon 6975P-C | 23,792.67 ns | 11,536.18 ns | 2.06× | 17,096.26 ns | 1.48× |
+
+```sh
+cargo +nightly bench --lib --features nightly -- \
+    crypto_core::benches::ed25519 crypto_core::benches::libsodium_ed25519
+```
 
 ## Argon2id memory costs on Intel
 
@@ -406,6 +462,7 @@ Neoverse V3.
 ```sh
 cargo +nightly bench --lib --features nightly -- argon2id
 ```
+||||||| 769cbf2
 
 ## X25519 and secretstream on Intel
 
@@ -484,6 +541,33 @@ below 0.5%. To run these pairs alone:
 taskset -c 7 cargo +nightly bench --lib --features nightly -- \
     'classic::crypto_core::benches::' \
     'classic::crypto_secretstream_xchacha20poly1305::tests::native_tests::benches::'
+```
+
+## Short ChaCha20 messages on NEON
+
+AArch64 CPUs without SVE2, such as Apple silicon, use the NEON ChaCha20 kernel,
+whose full chunk is nine blocks. Runs of two blocks now use two interleaved scalar
+blocks, and runs of three or four use a single four-block lane set. That covers
+short ChaCha20-Poly1305 and secretstream messages, plus the short tail of longer
+ones.
+
+These are Apple M3 Max timings: medians of three alternating runs per revision,
+`RUSTFLAGS` unset, without CPU affinity. Before is `769cbf2`; after is `70657e6`
+(`src/` tree `d963d473a398`). macOS 27.3.1, `rustc 1.102.0-nightly (5989b83b1)`,
+bundled libsodium 1.0.23 (`libsodium-sys-stable` 1.25.0). Spreads were at most 1.1%
+for dryoc and 2.4% for libsodium.
+
+| Operation | Before | After | Before / after | libsodium | libsodium / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ChaCha20-Poly1305 encrypt, 64 B | 234.92 ns | 160.86 ns | 1.46× | 208.08 ns | 1.29× |
+| ChaCha20-Poly1305 encrypt, 256 B | 337.34 ns | 299.16 ns | 1.13× | 477.59 ns | 1.60× |
+| Secretstream push, 64 B | 330.98 ns | 218.55 ns | 1.51× | 309.68 ns | 1.42× |
+| Secretstream push, 16 KiB | 7,675.81 ns | 7,592.24 ns | 1.01× | 23,749.01 ns | 3.13× |
+
+```sh
+cargo +nightly bench --lib --features nightly -- \
+    crypto_aead_chacha20poly1305_ietf::benches \
+    crypto_secretstream_xchacha20poly1305
 ```
 
 ## Without `target-cpu=native`
