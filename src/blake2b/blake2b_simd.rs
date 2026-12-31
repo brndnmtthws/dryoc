@@ -122,249 +122,60 @@ fn compress_simd(
 
     let iv0 = *a;
     let iv1 = *b;
-    let mut t0;
-    let mut t1;
-    let mut b0;
 
-    // round 1
-    t0 = simd_swizzle!(m[0], m[1], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[2], m[3], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[0], m[1], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[2], m[3], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[7], m[4], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[5], m[6], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[7], m[4], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[5], m[6], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
+    // Message words `$w` as a vector: word `w` is lane `w % 2` (and again
+    // `w % 2 + 2`) of `m[w / 2]`.
+    macro_rules! words {
+        ($w0:literal, $w1:literal, $w2:literal, $w3:literal) => {{
+            const LOW: [usize; 4] = [$w0 % 2, $w1 % 2 + 4, $w0 % 2 + 2, $w1 % 2 + 6];
+            const HIGH: [usize; 4] = [$w2 % 2, $w3 % 2 + 4, $w2 % 2 + 2, $w3 % 2 + 6];
+            let low = simd_swizzle!(m[$w0 / 2], m[$w1 / 2], LOW);
+            let high = simd_swizzle!(m[$w2 / 2], m[$w3 / 2], HIGH);
+            simd_swizzle!(low, high, [0, 1, 6, 7])
+        }};
+    }
+    // One full round; `$s*` are its SIGMA permutation entries. The diagonal
+    // words start from the last pair because `permute` leaves `b` in place.
+    macro_rules! round {
+        (
+            $s0:literal,
+            $s1:literal,
+            $s2:literal,
+            $s3:literal,
+            $s4:literal,
+            $s5:literal,
+            $s6:literal,
+            $s7:literal,
+            $s8:literal,
+            $s9:literal,
+            $s10:literal,
+            $s11:literal,
+            $s12:literal,
+            $s13:literal,
+            $s14:literal,
+            $s15:literal
+        ) => {
+            g1(a, b, &mut c, &mut d, &words!($s0, $s2, $s4, $s6));
+            g2(a, b, &mut c, &mut d, &words!($s1, $s3, $s5, $s7));
+            permute(a, &mut c, &mut d);
+            g1(a, b, &mut c, &mut d, &words!($s14, $s8, $s10, $s12));
+            g2(a, b, &mut c, &mut d, &words!($s15, $s9, $s11, $s13));
+            unpermute(a, &mut c, &mut d);
+        };
+    }
 
-    // round 2
-    t0 = simd_swizzle!(m[7], m[2], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[4], m[6], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[5], m[4], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[3], m[7], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[2], m[0], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[5], m[0], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[6], m[1], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[3], m[1], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 3
-    t0 = simd_swizzle!(m[6], m[5], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[2], m[7], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[4], m[0], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[6], m[1], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[5], m[4], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[1], m[3], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[2], m[7], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[0], m[3], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 4
-    t0 = simd_swizzle!(m[3], m[1], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[6], m[5], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[4], m[0], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[6], m[7], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[1], m[7], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[2], [1, 0, 3, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[4], m[3], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[5], m[0], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 5
-    t0 = simd_swizzle!(m[4], m[2], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[1], m[5], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[3], m[0], [4, 1, 6, 3]);
-    t1 = simd_swizzle!(m[7], m[2], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[7], m[1], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[3], m[5], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[6], m[0], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[6], m[4], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 6
-    t0 = simd_swizzle!(m[1], m[3], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[0], m[4], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[6], m[5], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[5], m[1], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[2], m[0], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[3], m[7], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[4], m[6], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[7], m[2], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 7
-    t0 = simd_swizzle!(m[0], m[6], [4, 1, 6, 3]);
-    t1 = simd_swizzle!(m[7], m[2], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[2], m[7], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[5], m[6], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[4], m[0], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[4], m[3], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[5], m[3], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[1], [1, 0, 3, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 8
-    t0 = simd_swizzle!(m[6], m[3], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[1], m[6], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[7], m[5], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[0], m[4], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[2], m[1], [4, 1, 6, 3]);
-    t1 = simd_swizzle!(m[4], m[7], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[5], m[0], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[2], m[3], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 9
-    t0 = simd_swizzle!(m[3], m[7], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[0], m[5], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[7], m[4], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[4], m[1], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[5], m[6], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[6], m[0], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[1], m[2], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[2], m[3], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 10
-    t0 = simd_swizzle!(m[5], m[4], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[3], m[0], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[1], m[2], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[2], m[3], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[6], m[7], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[4], m[1], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[5], m[0], [4, 1, 6, 3]);
-    t1 = simd_swizzle!(m[7], m[6], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 11
-    t0 = simd_swizzle!(m[0], m[1], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[2], m[3], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[0], m[1], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[2], m[3], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[7], m[4], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[5], m[6], [0, 4, 2, 6]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[7], m[4], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[5], m[6], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
-
-    // round 12
-    t0 = simd_swizzle!(m[7], m[2], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[4], m[6], [1, 5, 3, 7]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[5], m[4], [0, 4, 2, 6]);
-    t1 = simd_swizzle!(m[3], m[7], [5, 0, 7, 2]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    permute(a, &mut c, &mut d);
-    t0 = simd_swizzle!(m[2], m[0], [1, 5, 3, 7]);
-    t1 = simd_swizzle!(m[5], m[0], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g1(a, b, &mut c, &mut d, &b0);
-    t0 = simd_swizzle!(m[6], m[1], [5, 0, 7, 2]);
-    t1 = simd_swizzle!(m[3], m[1], [4, 1, 6, 3]);
-    b0 = simd_swizzle!(t0, t1, [0, 1, 6, 7]);
-    g2(a, b, &mut c, &mut d, &b0);
-    unpermute(a, &mut c, &mut d);
+    round!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    round!(14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
+    round!(11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4);
+    round!(7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8);
+    round!(9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13);
+    round!(2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9);
+    round!(12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11);
+    round!(13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10);
+    round!(6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5);
+    round!(10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0);
+    round!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    round!(14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3);
 
     *a ^= c;
     *b ^= d;
