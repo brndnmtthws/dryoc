@@ -307,11 +307,7 @@ impl Arith {
         }
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
         if let Self::Neon(token) = self {
-            mldsa_neon::multiply(token, out, a, b);
-            self.inverse_product(out);
-            for x in &mut out.0 {
-                *x = centered(*x);
-            }
+            mldsa_neon::product(token, out, a, b);
             return;
         }
         for ((out, &a), &b) in out.0.iter_mut().zip(&a.0).zip(&b.0) {

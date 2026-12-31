@@ -24,10 +24,16 @@ fn store(words: &mut [i32; 4], value: int32x4_t) {
     unsafe { vst1q_s32(words.as_mut_ptr(), value) }
 }
 
+/// Maps `(-q, q)` to `[0, q)`: of a number and the number plus `q`, the
+/// smaller as unsigned numbers.
 #[inline]
 #[target_feature(enable = "neon")]
 fn nonnegative(x: int32x4_t) -> int32x4_t {
-    vaddq_s32(x, vandq_s32(vshrq_n_s32::<31>(x), vdupq_n_s32(Q)))
+    let sum = vaddq_s32(x, vdupq_n_s32(Q));
+    vreinterpretq_s32_u32(vminq_u32(
+        vreinterpretq_u32_s32(x),
+        vreinterpretq_u32_s32(sum),
+    ))
 }
 
 #[inline]
@@ -40,6 +46,8 @@ fn canonicalize_forward(x: int32x4_t) -> int32x4_t {
     nonnegative(vmlsq_n_s32(x, quotient, Q))
 }
 
+/// The Montgomery product of canonical coefficients. It is only as large as
+/// `q^2 / 2^32 + q / 2 < 0.502 q` in magnitude.
 #[inline]
 #[target_feature(enable = "neon")]
 fn mul(x: int32x4_t, y: int32x4_t) -> int32x4_t {
@@ -50,7 +58,7 @@ fn mul(x: int32x4_t, y: int32x4_t) -> int32x4_t {
     // Neither doubling multiply saturates: y and q are in [0, q].
     let xy = vqdmulhq_s32(x, y);
     let correction = vqdmulhq_s32(low, q);
-    nonnegative(vhsubq_s32(xy, correction))
+    vhsubq_s32(xy, correction)
 }
 
 // For a known Montgomery root, convert once to its ordinary representative
@@ -60,16 +68,25 @@ fn mul(x: int32x4_t, y: int32x4_t) -> int32x4_t {
 const fn twiddle(mont: i32) -> [i32; 2] {
     let q = Q as i64;
     let r_inv = q + ((1 - q * QINV as i64) >> 32);
-    let root = mont as i64 * r_inv % q;
+    scaled(mont as i64 * r_inv % q)
+}
+
+const fn scaled(root: i64) -> [i32; 2] {
+    let q = Q as i64;
     [root as i32, (((root << 31) + q / 2) / q) as i32]
 }
 
-const TWIDDLES: [[i32; 2]; 64] = {
-    let mut out = [[0; 2]; 64];
-    let mut i = 0;
-    while i < out.len() {
-        out[i] = twiddle(ZETAS[i]);
-        i += 1;
+/// The roots of two fused layers for a group of the outer one, `ZETAS[p]`:
+/// its own [`twiddle`], and those of its halves, `ZETAS[2 * p]` and
+/// `ZETAS[2 * p + 1]`.
+const PAIRS: [[[i32; 4]; 2]; 32] = {
+    let mut out = [[[0; 4]; 2]; 32];
+    let mut p = 0;
+    while p < out.len() {
+        let [root, scaled] = twiddle(ZETAS[p]);
+        let ([a, b], [c, d]) = (twiddle(ZETAS[2 * p]), twiddle(ZETAS[2 * p + 1]));
+        out[p] = [[root, scaled, 0, 0], [a, b, c, d]];
+        p += 1;
     }
     out
 };
@@ -110,11 +127,89 @@ fn mul_roots(x: int32x4_t, roots: &[[i32; 4]; 2]) -> int32x4_t {
     vmlsq_n_s32(vmulq_s32(x, load(&roots[0])), quot, Q)
 }
 
+/// The product of `x` and the [`twiddle`] in lanes `R` and `S` of `roots`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn mul_root_centered(x: int32x4_t, root: i32, scaled: i32) -> int32x4_t {
-    let quot = vqrdmulhq_n_s32(x, scaled);
-    vmlsq_n_s32(vmulq_n_s32(x, root), quot, Q)
+fn mul_root<const R: i32, const S: i32>(x: int32x4_t, roots: int32x4_t) -> int32x4_t {
+    let quot = vqrdmulhq_laneq_s32::<S>(x, roots);
+    vmlsq_n_s32(vmulq_laneq_s32::<R>(x, roots), quot, Q)
+}
+
+/// Applies `f` to the corresponding vectors of the four quarters of `group`,
+/// `LEN` coefficients each.
+#[inline]
+#[target_feature(enable = "neon")]
+fn map_quarters<const LEN: usize>(group: &mut [i32], f: impl Fn([int32x4_t; 4]) -> [int32x4_t; 4]) {
+    let (ab, cd) = group.split_at_mut(2 * LEN);
+    let (a, b) = ab.split_at_mut(LEN);
+    let (c, d) = cd.split_at_mut(LEN);
+    let [a, b, c, d] = [a, b, c, d].map(|x| x.as_chunks_mut::<4>().0);
+    for (((a, b), c), d) in a.iter_mut().zip(b).zip(c).zip(d) {
+        let [w, x, y, z] = f([load(a), load(b), load(c), load(d)]);
+        store(a, w);
+        store(b, x);
+        store(c, y);
+        store(d, z);
+    }
+}
+
+/// The forward layers of the spans `2 * LEN` and `LEN`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn forward_layers<const LEN: usize>(poly: &mut Poly) {
+    let groups = const { N / (4 * LEN) };
+    let roots = &PAIRS[groups..2 * groups];
+    for (group, [parent, halves]) in poly.0.chunks_exact_mut(4 * LEN).zip(roots) {
+        let (parent, halves) = (load(parent), load(halves));
+        map_quarters::<LEN>(group, |[a, b, c, d]| {
+            let c = mul_root::<0, 1>(c, parent);
+            let d = mul_root::<0, 1>(d, parent);
+            let (x, z) = (vaddq_s32(a, c), vsubq_s32(a, c));
+            let y = mul_root::<0, 1>(vaddq_s32(b, d), halves);
+            let w = mul_root::<2, 3>(vsubq_s32(b, d), halves);
+            [
+                vaddq_s32(x, y),
+                vsubq_s32(x, y),
+                vaddq_s32(z, w),
+                vsubq_s32(z, w),
+            ]
+        });
+    }
+}
+
+/// Two layers of inverse butterflies on one vector of each quarter of a
+/// group, with the row of [`PAIRS`] of its outer layer. The roots of the
+/// inverse transform are the negated forward ones in reverse order, hence
+/// the swapped differences. `$r` and `$s` are the lanes of `$parent` with its
+/// root.
+///
+/// A macro: a function is out of line at opt-level `z`, where the vectors
+/// would go through memory.
+macro_rules! inverse_pair {
+    ($x:expr, $parent:expr, $halves:expr, $r:literal, $s:literal) => {{
+        let [a, b, c, d] = $x;
+        let (x, y) = (vaddq_s32(a, b), vaddq_s32(c, d));
+        let z = mul_root::<2, 3>(vsubq_s32(b, a), $halves);
+        let w = mul_root::<0, 1>(vsubq_s32(d, c), $halves);
+        [
+            vaddq_s32(x, y),
+            vaddq_s32(z, w),
+            mul_root::<$r, $s>(vsubq_s32(y, x), $parent),
+            mul_root::<$r, $s>(vsubq_s32(w, z), $parent),
+        ]
+    }};
+}
+
+/// The inverse layers of the spans `LEN` and `2 * LEN`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn inverse_layers<const LEN: usize>(poly: &mut Poly) {
+    let groups = const { N / (4 * LEN) };
+    let roots = PAIRS[groups..2 * groups].iter().rev();
+    for (group, [parent, halves]) in poly.0.chunks_exact_mut(4 * LEN).zip(roots) {
+        let (parent, halves) = (load(parent), load(halves));
+        map_quarters::<LEN>(group, |x| inverse_pair!(x, parent, halves, 0, 1));
+    }
 }
 
 #[inline(always)]
@@ -127,31 +222,11 @@ pub(super) fn forward(_: Neon, poly: &mut Poly) {
 // disjoint in-bounds slices.
 #[target_feature(enable = "neon")]
 unsafe fn forward_unchecked(poly: &mut Poly) {
-    let mut len = N / 2;
-    while len >= 4 {
-        let groups = N / (2 * len);
-        for (group, &[root, scaled]) in poly
-            .0
-            .chunks_exact_mut(2 * len)
-            .zip(&TWIDDLES[groups..2 * groups])
-        {
-            let (left, right) = group.split_at_mut(len);
-            for (left, right) in left
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(right.as_chunks_mut::<4>().0)
-            {
-                let x = load(left);
-                // Each centered root product has magnitude < q. Starting
-                // from canonical input, eight butterflies stay below 9*q.
-                let t = mul_root_centered(load(right), root, scaled);
-                store(right, vsubq_s32(x, t));
-                store(left, vaddq_s32(x, t));
-            }
-        }
-        len >>= 1;
-    }
+    // Each centered root product has magnitude < q. Starting from canonical
+    // input, eight butterflies stay below 9*q.
+    forward_layers::<64>(poly);
+    forward_layers::<16>(poly);
+    forward_layers::<4>(poly);
     // Register transpose in the reverse order of the inverse kernel: two
     // length-2 butterflies per half, then four independent adjacent pairs.
     for ((group, r2), r1) in poly
@@ -186,13 +261,13 @@ unsafe fn forward_unchecked(poly: &mut Poly) {
 #[inline(always)]
 pub(super) fn inverse_product(_: Neon, poly: &mut Poly) {
     // SAFETY: The token proves that the processor supports NEON.
-    unsafe { inverse_product_unchecked(poly) }
+    unsafe { inverse_unchecked::<false>(poly) }
 }
 
-// SAFETY: The caller must ensure this CPU supports NEON. All accesses use
-// disjoint in-bounds slices.
+// Entered through `inverse_product`, and from `product_unchecked`, which is
+// compiled for the same feature and so needs no `unsafe` for the call.
 #[target_feature(enable = "neon")]
-unsafe fn inverse_product_unchecked(poly: &mut Poly) {
+fn inverse_unchecked<const CENTERED: bool>(poly: &mut Poly) {
     // Unzip four adjacent butterflies, then interleave their sums and
     // differences for length 2. Keeping both stages in registers avoids
     // a second read/write of the polynomial. Input residues are canonical;
@@ -224,48 +299,30 @@ unsafe fn inverse_product_unchecked(poly: &mut Poly) {
         store(lo, vreinterpretq_s32_s64(vzip1q_s64(sum, diff)));
         store(hi, vreinterpretq_s32_s64(vzip2q_s64(sum, diff)));
     }
-    // Fuse lengths len and 2*len. Stage one consumes consecutive pairs
-    // of roots in reverse order; stage two uses their parent. Preserve the
-    // same lazy bounds as the separate stages without storing intermediates.
-    let mut len = 4;
-    while len < N {
-        let groups = N / (4 * len);
-        for (i, group) in poly.0.chunks_exact_mut(4 * len).enumerate() {
-            let parent = 2 * groups - 1 - i;
-            let [r0, s0] = TWIDDLES[2 * parent + 1];
-            let [r1, s1] = TWIDDLES[2 * parent];
-            let [r2, s2] = TWIDDLES[parent];
-            let (ab, cd) = group.split_at_mut(2 * len);
-            let (a, b) = ab.split_at_mut(len);
-            let (c, d) = cd.split_at_mut(len);
-            for (((a, b), c), d) in a
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(b.as_chunks_mut::<4>().0)
-                .zip(c.as_chunks_mut::<4>().0)
-                .zip(d.as_chunks_mut::<4>().0)
-            {
-                let (x, y, z, w) = (load(a), load(b), load(c), load(d));
-                let ab = vaddq_s32(x, y);
-                let cd = vaddq_s32(z, w);
-                let dab = mul_root_centered(vsubq_s32(x, y), -r0, -s0);
-                let dcd = mul_root_centered(vsubq_s32(z, w), -r1, -s1);
-                store(a, vaddq_s32(ab, cd));
-                store(b, vaddq_s32(dab, dcd));
-                store(c, mul_root_centered(vsubq_s32(ab, cd), -r2, -s2));
-                store(d, mul_root_centered(vsubq_s32(dab, dcd), -r2, -s2));
-            }
+    inverse_layers::<4>(poly);
+    inverse_layers::<16>(poly);
+    // The last two layers, with the final scaling merged into the root of the
+    // last one.
+    const LAST: [i32; 4] = {
+        let [scale, scale_scaled] = twiddle(INVERSE_SCALE);
+        let [root, root_scaled] = scaled(PAIRS[1][0][0] as i64 * scale as i64 % Q as i64);
+        [scale, scale_scaled, root, root_scaled]
+    };
+    let (last, halves) = (load(&LAST), load(&PAIRS[1][1]));
+    map_quarters::<{ N / 4 }>(&mut poly.0, |x| {
+        let [a, b, c, d] = inverse_pair!(x, last, halves, 2, 3);
+        let (a, b) = (mul_root::<0, 1>(a, last), mul_root::<0, 1>(b, last));
+        if CENTERED {
+            [a, b, c, d]
+        } else {
+            [
+                nonnegative(a),
+                nonnegative(b),
+                nonnegative(c),
+                nonnegative(d),
+            ]
         }
-        len *= 4;
-    }
-    let [root, scaled] = const { twiddle(INVERSE_SCALE) };
-    for words in poly.0.as_chunks_mut::<4>().0 {
-        store(
-            words,
-            nonnegative(mul_root_centered(load(words), root, scaled)),
-        );
-    }
+    });
 }
 
 #[inline(always)]
@@ -315,20 +372,25 @@ unsafe fn row_product_unchecked<const L: usize>(
 }
 
 #[inline(always)]
-pub(super) fn multiply(_: Neon, out: &mut Poly, a: &Poly, b: &Poly) {
+pub(super) fn product(_: Neon, out: &mut Poly, a: &Poly, b: &Poly) {
     // SAFETY: The token proves that the processor supports NEON.
-    unsafe { multiply_unchecked(out, a, b) }
+    unsafe { product_unchecked(out, a, b) }
 }
 
+// From products below 0.502*q the sums of the inverse transform stay below
+// 256*0.502*q < 0.252*2^32. SQRDMULH then estimates the quotients of the final
+// products with an error below 1/2 + 0.252, which leaves less than 0.76*q.
+//
 // SAFETY: The caller must ensure this CPU supports NEON. The output slice is
 // exclusively borrowed.
 #[target_feature(enable = "neon")]
-unsafe fn multiply_unchecked(out: &mut Poly, a: &Poly, b: &Poly) {
+unsafe fn product_unchecked(out: &mut Poly, a: &Poly, b: &Poly) {
     let (a, _) = a.0.as_chunks::<4>();
     let (b, _) = b.0.as_chunks::<4>();
     for ((out, a), b) in out.0.as_chunks_mut::<4>().0.iter_mut().zip(a).zip(b) {
         store(out, mul(load(a), load(b)));
     }
+    inverse_unchecked::<true>(out);
 }
 
 #[inline(always)]
