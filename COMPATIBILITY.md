@@ -13,6 +13,11 @@ against libsodium 1.0.23.
 The exceptions are deliberate, documented at each function, and summarized
 here.
 
+The Classic API is not deprecated. The Rustaceous and Python calls that generate
+X25519 or Ed25519 key pairs, or create X25519 boxes, X25519 session keys or
+Ed25519 signatures, are [deprecated since 2.2](PUBLIC_KEY_APIS.md#deprecated-in-22).
+They still produce libsodium's formats.
+
 ## Implemented
 
 Supported libsodium operations are checked against

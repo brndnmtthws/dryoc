@@ -1,6 +1,7 @@
 //! `dryoc.kx`: libsodium's `crypto_kx` key exchange.
 
 use dryoc::kx::{SessionKey, StackSession};
+use pyo3::exceptions::PyDeprecationWarning;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyIterator, PyTuple};
 
@@ -68,7 +69,17 @@ impl SessionKeys {
 /// Returns `SessionKeys`: decrypt with `rx`, encrypt with `tx`. The server's
 /// `tx` equals the client's `rx` and vice versa. Raises `InvalidInputError` if
 /// `server_public_key` is a low-order point.
+///
+/// Deprecated since 2.2.
 #[pyfunction]
+#[pyo3(warn(
+    message = "dryoc.kx.client_session_keys is deprecated since 2.2: \
+               X25519 has no post-quantum protection. \
+               To migrate and still authenticate the peer, see \
+               https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration",
+    category = PyDeprecationWarning
+))]
+#[allow(deprecated)]
 pub fn client_session_keys(
     client: &Bound<'_, KeyPair>,
     server_public_key: &Bound<'_, PublicKey>,
@@ -83,7 +94,17 @@ pub fn client_session_keys(
 ///
 /// Returns `SessionKeys`: decrypt with `rx`, encrypt with `tx`. Raises
 /// `InvalidInputError` if `client_public_key` is a low-order point.
+///
+/// Deprecated since 2.2.
 #[pyfunction]
+#[pyo3(warn(
+    message = "dryoc.kx.server_session_keys is deprecated since 2.2: \
+               X25519 has no post-quantum protection. \
+               To migrate and still authenticate the peer, see \
+               https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration",
+    category = PyDeprecationWarning
+))]
+#[allow(deprecated)]
 pub fn server_session_keys(
     server: &Bound<'_, KeyPair>,
     client_public_key: &Bound<'_, PublicKey>,

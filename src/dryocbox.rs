@@ -15,6 +15,9 @@
 //! [`DryocSealedBox`](crate::dryocsealedbox::DryocSealedBox) if you control
 //! both ends and want post-quantum protection.
 //!
+//! Since 2.2, encrypting and sealing here are [deprecated](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22).
+//! Decrypting and opening existing boxes are not.
+//!
 //! ## Encrypt between two parties
 //!
 //! With [`DryocBox::encrypt`], never reuse a nonce with the same pair of keys,
@@ -262,6 +265,10 @@ impl<
     /// Returns an error if the message is too long, `recipient_public_key` is
     /// an unacceptable low-order key, or the output storage does not resize to
     /// the message length.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; to migrate and still authenticate the sender, see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
     pub fn encrypt<
         Message: Bytes + ?Sized,
         Nonce: ByteArray<CRYPTO_BOX_NONCEBYTES>,
@@ -300,6 +307,10 @@ impl<
     ///
     /// Returns an error if the message is too long or the output storage does
     /// not resize to the message length.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; to migrate and still authenticate the sender, see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
     pub fn precalc_encrypt<
         Message: Bytes + ?Sized,
         Nonce: ByteArray<CRYPTO_BOX_NONCEBYTES>,
@@ -349,6 +360,12 @@ impl<
     ///
     /// Panics if the operating system's random number generator fails while
     /// creating the ephemeral keypair.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; use `DryocSealedBox::seal` with the \
+                recipient's X-Wing key"
+    )]
+    #[allow(deprecated)]
     pub fn seal<
         Message: Bytes + ?Sized,
         RecipientPublicKey: ByteArray<CRYPTO_BOX_PUBLICKEYBYTES>,
@@ -616,6 +633,11 @@ impl DryocBox<PublicKey, Mac, Vec<u8>> {
     ///
     /// Returns an error if the message is too long or `recipient_public_key` is
     /// an unacceptable low-order key.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; to migrate and still authenticate the sender, see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
+    #[allow(deprecated)]
     pub fn encrypt_to_vecbox<
         Message: Bytes + ?Sized,
         Nonce: ByteArray<CRYPTO_BOX_NONCEBYTES>,
@@ -637,6 +659,11 @@ impl DryocBox<PublicKey, Mac, Vec<u8>> {
     ///
     /// Returns an error if the message is too long or the output storage cannot
     /// hold the ciphertext.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; to migrate and still authenticate the sender, see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
+    #[allow(deprecated)]
     pub fn precalc_encrypt_to_vecbox<
         Message: Bytes + ?Sized,
         Nonce: ByteArray<CRYPTO_BOX_NONCEBYTES>,
@@ -662,6 +689,12 @@ impl DryocBox<PublicKey, Mac, Vec<u8>> {
     ///
     /// Panics if the operating system's random number generator fails while
     /// creating the ephemeral keypair.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; use `DryocSealedBox::seal_to_vecbox` with \
+                the recipient's X-Wing key"
+    )]
+    #[allow(deprecated)]
     pub fn seal_to_vecbox<
         Message: Bytes + ?Sized,
         RecipientPublicKey: ByteArray<CRYPTO_BOX_PUBLICKEYBYTES>,
@@ -749,6 +782,7 @@ impl<
 }
 
 #[cfg(all(test, feature = "alloc"))]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::constants::CRYPTO_BOX_SEEDBYTES;

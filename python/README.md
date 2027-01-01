@@ -73,6 +73,11 @@ protection. For anonymous delivery, both parties can switch to
 [migrate at the protocol level](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration):
 neither sealed box authenticates the sender.
 
+Generating X25519 keys and encrypting with either class are
+[deprecated since 2.2](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22)
+and emit a `DeprecationWarning`. Loading stored keys and decrypting are not
+deprecated.
+
 ```python
 from dryoc.box import Box, KeyPair, SealedBox
 
@@ -188,6 +193,11 @@ Python bindings are available starting in 2.1.1.
 `dryoc.sign.Ed25519ph` only if the verifier also uses Ed25519ph.
 Neither scheme provides post-quantum protection.
 
+Generating Ed25519 keys and signing are
+[deprecated since 2.2](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22)
+and emit a `DeprecationWarning`. Loading stored keys and verifying are not
+deprecated.
+
 ```python
 from dryoc import CryptoError
 from dryoc.sign import SigningKey
@@ -227,6 +237,11 @@ protection. Obtain peer public keys through a trusted channel. When
 [migrating sessions](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration),
 use a protocol that authenticates the peers and derives separate keys for
 each direction. A KEM alone provides neither property.
+
+Generating key pairs and deriving session keys are
+[deprecated since 2.2](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22)
+and emit a `DeprecationWarning`. Loading stored keys is not deprecated, but
+recomputing old session keys uses the same functions, so it warns too.
 
 ```python
 from dryoc import kx

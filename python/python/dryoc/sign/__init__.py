@@ -4,6 +4,8 @@ For new applications, prefer ``mldsa65`` when the protocol allows it.
 Both ``mldsa65`` and ``mldsa87`` provide FIPS 204 Pure ML-DSA detached
 signatures. This module's ``SigningKey`` uses Ed25519 for libsodium
 compatibility. Ed25519 and Ed25519ph lack post-quantum protection.
+Generating Ed25519 keys and signing with them are deprecated since 2.2.
+Loading stored keys and verifying are not.
 
 Example::
 

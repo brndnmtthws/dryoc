@@ -10,7 +10,7 @@ use dryoc::dryocbox::{DryocBox, Nonce, VecBox};
 use dryoc::keypair::StackKeyPair;
 use dryoc::precalc::PrecalcSecretKey;
 use dryoc::types::{NewByteArray, StackByteArray};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyDeprecationWarning, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 use zeroize::Zeroizing;
@@ -26,9 +26,27 @@ public_key_class! {
 }
 
 secret_key_class! {
+    no_generate: "Creates the key from its raw bytes.",
     /// An X25519 secret key. Most code uses a `KeyPair` instead.
     SecretKey, "SecretKey", "dryoc.box", SIZE = CRYPTO_BOX_SECRETKEYBYTES, "secret key"
     {
+        /// Generates a new random key.
+        ///
+        /// Deprecated since 2.2.
+        #[classmethod]
+        #[pyo3(warn(
+            message = "dryoc.box.SecretKey.generate is deprecated since 2.2: \
+                       X25519 has no post-quantum protection. \
+                       Use dryoc.kem.xwing keys with dryoc.sealedbox.SealedBox, or see \
+                       https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration",
+            category = PyDeprecationWarning
+        ))]
+        fn generate(_cls: &Bound<'_, PyType>) -> Self {
+            Self {
+                key: StackByteArray::generate(),
+            }
+        }
+
         /// The public key matching this secret key.
         #[getter]
         fn public_key(&self) -> PublicKey {
@@ -90,7 +108,17 @@ impl KeyPair {
     const __hash__: Option<Py<PyAny>> = None;
 
     /// Generates a new random key pair.
+    ///
+    /// Deprecated since 2.2.
     #[classmethod]
+    #[pyo3(warn(
+        message = "dryoc.box.KeyPair.generate is deprecated since 2.2: \
+                   X25519 has no post-quantum protection. \
+                   Use dryoc.kem.xwing keys with dryoc.sealedbox.SealedBox, or see \
+                   https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration",
+        category = PyDeprecationWarning
+    ))]
+    #[allow(deprecated)]
     fn generate(_cls: &Bound<'_, PyType>) -> Self {
         Self {
             pair: StackKeyPair::generate(),
@@ -186,7 +214,17 @@ impl PublicBox {
     ///
     /// A random nonce is generated when `nonce` is omitted. The ciphertext is
     /// libsodium's `crypto_box_easy` format (tag then encrypted data).
+    ///
+    /// Deprecated since 2.2.
     #[pyo3(signature = (plaintext, nonce = None))]
+    #[pyo3(warn(
+        message = "dryoc.box.Box.encrypt is deprecated since 2.2: \
+                   X25519 has no post-quantum protection. \
+                   To migrate and still authenticate the sender, see \
+                   https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration",
+        category = PyDeprecationWarning
+    ))]
+    #[allow(deprecated)]
     fn encrypt<'py>(
         &self,
         py: Python<'py>,
@@ -276,6 +314,15 @@ impl SealedBox {
 
     /// Encrypts `plaintext` for the recipient, returning
     /// `ephemeral_public_key || tag || ciphertext`.
+    ///
+    /// Deprecated since 2.2.
+    #[pyo3(warn(
+        message = "dryoc.box.SealedBox.encrypt is deprecated since 2.2: \
+                   X25519 has no post-quantum protection. \
+                   Use dryoc.sealedbox.SealedBox with the recipient's X-Wing key.",
+        category = PyDeprecationWarning
+    ))]
+    #[allow(deprecated)]
     fn encrypt<'py>(&self, py: Python<'py>, plaintext: Buf<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let message = plaintext.as_slice();
         let sealed = maybe_detach(py, message.len(), || {

@@ -45,6 +45,10 @@
 //! post-quantum protection. See the [NIST transition dates](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#nist-transition-dates)
 //! and [release-signing key rotation example](https://github.com/brndnmtthws/dryoc/blob/main/POST_QUANTUM.md#rotating-a-release-signing-root).
 //!
+//! Since 2.2, generating Ed25519 key pairs and signing with them are
+//! [deprecated](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22).
+//! Loading stored keys and verifying signatures are not.
+//!
 //! ```
 //! # #[cfg(feature = "alloc")]
 //! # {
@@ -293,6 +297,11 @@ impl<
 {
     /// Generates a random signing keypair.
     #[must_use]
+    #[deprecated(
+        since = "2.2.0",
+        note = "NIST disallows new standalone Ed25519 signatures from 2028; use `sign::mldsa65` \
+                if your protocol allows it"
+    )]
     pub fn generate() -> Self {
         let mut public_key = PublicKey::new_byte_array();
         let mut secret_key = SecretKey::new_byte_array();
@@ -508,6 +517,11 @@ pub mod protected {
         /// Panics if either page-aligned allocation cannot be created, its
         /// size cannot be represented with guard pages, or the operating
         /// system's random number generator fails.
+        #[deprecated(
+            since = "2.2.0",
+            note = "NIST disallows new standalone Ed25519 signatures from 2028; use \
+                    `sign::mldsa65` if your protocol allows it"
+        )]
         pub fn generate_locked_keypair() -> Result<Self, Error> {
             let (public_key, secret_key) = generate_locked_parts()?;
 
@@ -536,6 +550,11 @@ pub mod protected {
         /// Panics if either page-aligned allocation cannot be created, its
         /// size cannot be represented with guard pages, or the operating
         /// system's random number generator fails.
+        #[deprecated(
+            since = "2.2.0",
+            note = "NIST disallows new standalone Ed25519 signatures from 2028; use \
+                    `sign::mldsa65` if your protocol allows it"
+        )]
         pub fn generate_readonly_locked_keypair() -> Result<Self, Error> {
             let (public_key, secret_key) = generate_locked_parts()?;
 
@@ -573,6 +592,11 @@ impl<
     /// seed so public-field mutation cannot introduce inconsistent signing
     /// keys. See the [signing cost](SigningKeyPair#signing-cost).
     #[must_use]
+    #[deprecated(
+        since = "2.2.0",
+        note = "NIST disallows new standalone Ed25519 signatures from 2028; use `sign::mldsa65` \
+                if your protocol allows it"
+    )]
     pub fn sign<Signature: NewByteArray<CRYPTO_SIGN_BYTES> + Zeroize, Message: Bytes + Zeroize>(
         &self,
         message: Message,
@@ -591,6 +615,12 @@ impl<
     /// Convenience wrapper for [`SigningKeyPair::sign`].
     #[cfg(feature = "alloc")]
     #[must_use]
+    #[deprecated(
+        since = "2.2.0",
+        note = "NIST disallows new standalone Ed25519 signatures from 2028; use `sign::mldsa65` \
+                if your protocol allows it"
+    )]
+    #[allow(deprecated)]
     pub fn sign_to_vecbox<Message: Bytes + ?Sized>(&self, message: &Message) -> VecSignedMessage {
         self.sign(Vec::from(message.as_slice()))
     }
@@ -630,6 +660,11 @@ impl Ed25519phSigner {
     /// signature of the accumulated message. The embedded public key is
     /// re-derived from the seed, as in [`SigningKeyPair::sign`].
     #[must_use]
+    #[deprecated(
+        since = "2.2.0",
+        note = "NIST disallows new standalone Ed25519 signatures from 2028; use `sign::mldsa65` \
+                if your protocol allows it"
+    )]
     pub fn finalize<
         Signature: NewByteArray<CRYPTO_SIGN_BYTES>,
         SecretKey: ByteArray<CRYPTO_SIGN_SECRETKEYBYTES>,
@@ -782,6 +817,7 @@ impl<Signature: ByteArray<CRYPTO_SIGN_BYTES> + Zeroize, Message: Bytes + Zeroize
 }
 
 #[cfg(all(test, feature = "alloc"))]
+#[allow(deprecated)]
 mod tests {
     use super::*;
 
@@ -1251,6 +1287,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod key_consistency_tests {
     #[test]
     fn signing_key_import_rejects_inconsistent_public_keys() {

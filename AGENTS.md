@@ -378,6 +378,10 @@ annotated tag, which starts `publish.yml`.
   (from the `libsodium-sys-stable` dev-dependency, currently libsodium
   1.0.23) shared by the `dryoc_native_tests` compatibility tests.
 - `tests/integration_tests.rs`: public behavior and feature integration.
+- `tests/deprecations.rs` and `python/tests/test_deprecations.py`: which X25519
+  and Ed25519 calls are deprecated (creating new data) and which must never be
+  (reading existing data, loading stored keys, the Classic API). The Python
+  warning and the stub's `@deprecated` message must match.
 - `fuzz/`: cargo-fuzz target workspace.
 - `python/`: PyPI package `dryoc`, built with PyO3 and maturin as one
   extension module (`dryoc._dryoc`) in three wheels per platform:

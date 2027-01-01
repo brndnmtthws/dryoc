@@ -53,9 +53,17 @@ python-source = "python"
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers"]
 xfail_strict = true
+# `tests/test_deprecations.py` checks these warnings; other tests still need the
+# calls.
+filterwarnings = ['ignore:dryoc\..* is deprecated since:DeprecationWarning']
 
 [tool.ty.terminal]
 error-on-warning = true
+
+# The re-exports of deprecated functions, and the tests that still call them.
+[[tool.ty.overrides]]
+include = ["python/dryoc/_dryoc.pyi", "python/dryoc/kx.py", "tests/**"]
+rules = { deprecated = "ignore" }
 
 [tool.uv]
 # `uv sync` and `uv run` rebuild the extension when these change (by default

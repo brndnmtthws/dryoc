@@ -16,6 +16,11 @@
 //! A [KEM](crate::kem) by itself neither authenticates the peer nor
 //! derives separate send and receive keys.
 //!
+//! Since 2.2, [`Session::new_client`] and [`Session::new_server`] are
+//! [deprecated](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22).
+//! Recomputing the keys of an old session uses the same calls, so it warns
+//! too.
+//!
 //! ## Derive the send and receive keys
 //!
 //! ```
@@ -166,6 +171,10 @@ impl<SessionKey: NewByteArray<CRYPTO_KX_SESSIONKEYBYTES> + Zeroize + ZeroizeOnDr
     ///
     /// Returns an error if `server_public_key` is unacceptable, including a
     /// low-order point that would produce an all-zero shared secret.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; to migrate and still authenticate the peer, see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
     pub fn new_client<
         PublicKey: ByteArray<CRYPTO_KX_PUBLICKEYBYTES> + Zeroize,
         SecretKey: ByteArray<CRYPTO_KX_SECRETKEYBYTES> + Zeroize,
@@ -194,6 +203,10 @@ impl<SessionKey: NewByteArray<CRYPTO_KX_SESSIONKEYBYTES> + Zeroize + ZeroizeOnDr
     ///
     /// Returns an error if `client_public_key` is unacceptable, including a
     /// low-order point that would produce an all-zero shared secret.
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; to migrate and still authenticate the peer, see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
     pub fn new_server<
         PublicKey: ByteArray<CRYPTO_KX_PUBLICKEYBYTES> + Zeroize,
         SecretKey: ByteArray<CRYPTO_KX_SECRETKEYBYTES> + Zeroize,
@@ -252,6 +265,7 @@ impl<SessionKey: ByteArray<CRYPTO_KX_SESSIONKEYBYTES> + Zeroize + ZeroizeOnDrop>
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::classic::crypto_kx::{crypto_kx_client_session_keys, crypto_kx_server_session_keys};

@@ -6,6 +6,8 @@
 //!
 //! This X25519 exchange lacks post-quantum protection. See [`crate::kx`]
 //! for guidance on migrating sessions while preserving peer authentication.
+//! Since 2.2, deriving session keys with [`crate::kx::Session`] is deprecated.
+//! These functions remain for libsodium compatibility and are not deprecated.
 //!
 //! ## Classic API example
 //!
