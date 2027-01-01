@@ -1,0 +1,9 @@
+coverage:
+  status:
+    # dryoc picks its kernels by CPU feature at runtime, and GitHub's runners
+    # do not all have AVX-512. Total coverage therefore moves by several points
+    # with the machine the job lands on, so report it without failing.
+    # `codecov/patch` still checks the lines a pull request changes.
+    project:
+      default:
+        informational: true
