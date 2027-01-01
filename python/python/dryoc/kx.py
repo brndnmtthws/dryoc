@@ -2,6 +2,7 @@
 
 This exchange lacks post-quantum protection. Follow your protocol's migration
 guidance: a KEM alone neither authenticates peers nor derives directional keys.
+Generating key pairs and deriving session keys are deprecated since 2.2.
 
 Both sides use :class:`dryoc.box.KeyPair` key pairs. Example::
 

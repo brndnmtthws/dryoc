@@ -10,6 +10,9 @@
 //! secret seed, not a password. For signing or post-quantum sealed
 //! boxes, generate keys with the [signature API](crate::sign) or
 //! [sealed box API](crate::dryocsealedbox) instead.
+//!
+//! Since 2.2, generating random X25519 key pairs is [deprecated](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22).
+//! Loading stored keys is not.
 #![doc = ""]
 #![cfg_attr(
     feature = "alloc",
@@ -85,6 +88,10 @@ impl<
 {
     /// Generates a random keypair.
     #[must_use]
+    #[deprecated(
+        since = "2.2.0",
+        note = "X25519 has no post-quantum protection; use `kem::xwing` keys with `DryocSealedBox`, or see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+    )]
     pub fn generate() -> Self {
         use crate::classic::crypto_box::crypto_box_keypair_inplace;
 
@@ -262,6 +269,10 @@ mod protected {
         /// Panics if either page-aligned allocation cannot be created, its
         /// size cannot be represented with guard pages, or the operating
         /// system's random number generator fails.
+        #[deprecated(
+            since = "2.2.0",
+            note = "X25519 has no post-quantum protection; use `kem::xwing` keys with `DryocSealedBox`, or see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+        )]
         pub fn generate_locked_keypair() -> Result<Self, Error> {
             let mut res = Self {
                 public_key: HeapByteArray::<CRYPTO_BOX_PUBLICKEYBYTES>::new_locked()?,
@@ -319,6 +330,10 @@ mod protected {
         /// Panics if either page-aligned allocation cannot be created, its
         /// size cannot be represented with guard pages, or the operating
         /// system's random number generator fails.
+        #[deprecated(
+            since = "2.2.0",
+            note = "X25519 has no post-quantum protection; use `kem::xwing` keys with `DryocSealedBox`, or see <https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration>"
+        )]
         pub fn generate_readonly_locked_keypair() -> Result<Self, Error> {
             let mut public_key = HeapByteArray::<CRYPTO_BOX_PUBLICKEYBYTES>::new_locked()?;
             let mut secret_key = HeapByteArray::<CRYPTO_BOX_SECRETKEYBYTES>::new_locked()?;
@@ -375,6 +390,7 @@ impl<
 }
 
 #[cfg(test)]
+#[allow(deprecated)]
 mod tests {
     use super::*;
     use crate::utils::test_util::nacl_box::{ALICE_PK, ALICE_SK, BOB_PK, BOB_SK, SHARED_KEY};

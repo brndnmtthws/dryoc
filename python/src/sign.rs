@@ -9,6 +9,7 @@ use dryoc::sign::{
     Ed25519phSigner, SecretKey, Seed, Signature, StackSigningKeyPair, VecSignedMessage,
 };
 use dryoc::types::NewByteArray;
+use pyo3::exceptions::PyDeprecationWarning;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 
@@ -110,7 +111,16 @@ impl SigningKey {
     }
 
     /// Generates a new random signing key.
+    ///
+    /// Deprecated since 2.2.
     #[classmethod]
+    #[pyo3(warn(
+        message = "dryoc.sign.SigningKey.generate is deprecated since 2.2: \
+                   NIST disallows new standalone Ed25519 signatures from 2028. \
+                   Use dryoc.sign.mldsa65 if your protocol allows it.",
+        category = PyDeprecationWarning
+    ))]
+    #[allow(deprecated)]
     fn generate(_cls: &Bound<'_, PyType>) -> Self {
         Self {
             pair: StackSigningKeyPair::generate(),
@@ -132,6 +142,14 @@ impl SigningKey {
     }
 
     /// Returns the 64-byte detached Ed25519 signature of `message`.
+    ///
+    /// Deprecated since 2.2.
+    #[pyo3(warn(
+        message = "dryoc.sign.SigningKey.sign is deprecated since 2.2: \
+                   NIST disallows new standalone Ed25519 signatures from 2028. \
+                   Use dryoc.sign.mldsa65 if your protocol allows it.",
+        category = PyDeprecationWarning
+    ))]
     fn sign<'py>(&self, py: Python<'py>, message: Buf<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let message = message.as_slice();
         let mut signature = Signature::new_byte_array();
@@ -144,6 +162,15 @@ impl SigningKey {
     }
 
     /// Returns `signature || message` (libsodium's `crypto_sign` format).
+    ///
+    /// Deprecated since 2.2.
+    #[pyo3(warn(
+        message = "dryoc.sign.SigningKey.sign_combined is deprecated since 2.2: \
+                   NIST disallows new standalone Ed25519 signatures from 2028. \
+                   Use dryoc.sign.mldsa65 if your protocol allows it.",
+        category = PyDeprecationWarning
+    ))]
+    #[allow(deprecated)]
     fn sign_combined<'py>(
         &self,
         py: Python<'py>,
@@ -223,6 +250,15 @@ impl Ed25519ph {
     }
 
     /// Signs the absorbed message, returning a 64-byte signature.
+    ///
+    /// Deprecated since 2.2.
+    #[pyo3(warn(
+        message = "dryoc.sign.Ed25519ph.sign is deprecated since 2.2: \
+                   NIST disallows new standalone Ed25519 signatures from 2028. \
+                   Use dryoc.sign.mldsa65 if your protocol allows it.",
+        category = PyDeprecationWarning
+    ))]
+    #[allow(deprecated)]
     fn sign<'py>(
         &self,
         py: Python<'py>,

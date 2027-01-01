@@ -1,4 +1,6 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown", feature = "alloc"))]
+// `tests/deprecations.rs` checks what is deprecated.
+#![allow(deprecated)]
 
 #[path = "support/vectors.rs"]
 mod vector_file;

@@ -50,14 +50,15 @@
 //!   [`DryocBox::seal`](dryocbox::DryocBox::seal). For libsodium boxes that
 //!   authenticate the sender to the recipient, use
 //!   [`DryocBox::encrypt`](dryocbox::DryocBox::encrypt). Both `DryocBox`
-//!   formats rely on X25519 and lack post-quantum protection.
+//!   formats rely on X25519 and lack post-quantum protection, so creating new
+//!   boxes with them is [deprecated](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22).
 //! - **Encrypt a file in chunks:** [`dryocstream`] checks each chunk in order.
 //!   Check for the final tag before treating the file as complete.
 //! - **Let others verify a file you publish:** [`sign`] provides digital
 //!   signatures. Readers need a trusted copy of your public key. For new
 //!   applications, prefer [`sign::mldsa65`] when your protocol allows it. dryoc
 //!   also supports [`sign::mldsa87`], [`slh_dsa`] and libsodium's Ed25519
-//!   signature format.
+//!   signature format, though signing with Ed25519 is deprecated.
 //! - **Check a message without hiding it:** use [`auth`] if you share a secret
 //!   key. For a fingerprint that anyone can compute, use [`generichash`]. An
 //!   unkeyed hash alone doesn’t prove who sent the message.

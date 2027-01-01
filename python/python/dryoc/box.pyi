@@ -1,6 +1,6 @@
 from typing import ClassVar, Self, final
 
-from typing_extensions import Buffer
+from typing_extensions import Buffer, deprecated
 
 from dryoc._types import EncryptedMessage as EncryptedMessage
 
@@ -35,8 +35,17 @@ class SecretKey:
     def from_bytes(cls, key: Buffer) -> Self:
         """Creates the key from its raw bytes."""
     @classmethod
+    @deprecated(
+        "dryoc.box.SecretKey.generate is deprecated since 2.2: "
+        "X25519 has no post-quantum protection. "
+        "Use dryoc.kem.xwing keys with dryoc.sealedbox.SealedBox, or see "
+        "https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration"
+    )
     def generate(cls) -> Self:
-        """Generates a new random key."""
+        """Generates a new random key.
+
+        Deprecated since 2.2.
+        """
     @property
     def public_key(self) -> PublicKey:
         """The public key matching this secret key."""
@@ -57,8 +66,17 @@ class KeyPair:
     """Length of a seed accepted by `from_seed` in bytes."""
     __hash__: ClassVar[None]
     @classmethod
+    @deprecated(
+        "dryoc.box.KeyPair.generate is deprecated since 2.2: "
+        "X25519 has no post-quantum protection. "
+        "Use dryoc.kem.xwing keys with dryoc.sealedbox.SealedBox, or see "
+        "https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration"
+    )
     def generate(cls) -> Self:
-        """Generates a new random key pair."""
+        """Generates a new random key pair.
+
+        Deprecated since 2.2.
+        """
     @classmethod
     def from_seed(cls, seed: Buffer) -> Self:
         """Deterministically derives a key pair from a 32-byte `seed`
@@ -98,11 +116,19 @@ class Box:
 
         Raises `InvalidInputError` if `public_key` is a low-order point.
         """
+    @deprecated(
+        "dryoc.box.Box.encrypt is deprecated since 2.2: "
+        "X25519 has no post-quantum protection. "
+        "To migrate and still authenticate the sender, see "
+        "https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#choosing-a-migration"
+    )
     def encrypt(self, plaintext: Buffer, nonce: Buffer | None = None) -> EncryptedMessage:
         """Encrypts `plaintext`, returning `EncryptedMessage(ciphertext, nonce)`.
 
         A random nonce is generated when `nonce` is omitted. The ciphertext is
         libsodium's `crypto_box_easy` format (tag then encrypted data).
+
+        Deprecated since 2.2.
         """
     def decrypt(self, ciphertext: Buffer, nonce: Buffer) -> bytes:
         """Decrypts and authenticates `ciphertext` produced with `nonce`.
@@ -132,9 +158,16 @@ class SealedBox:
     @property
     def public_key(self) -> PublicKey:
         """The recipient's public key."""
+    @deprecated(
+        "dryoc.box.SealedBox.encrypt is deprecated since 2.2: "
+        "X25519 has no post-quantum protection. "
+        "Use dryoc.sealedbox.SealedBox with the recipient's X-Wing key."
+    )
     def encrypt(self, plaintext: Buffer) -> bytes:
         """Encrypts `plaintext` for the recipient, returning
         `ephemeral_public_key || tag || ciphertext`.
+
+        Deprecated since 2.2.
         """
     def decrypt(self, ciphertext: Buffer) -> bytes:
         """Decrypts a sealed box. Requires the recipient's key pair.

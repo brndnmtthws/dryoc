@@ -48,3 +48,37 @@ and Ed25519ph signatures, they offer no post-quantum protection. See the
   whether that key can approve this release. It provides no evidence about the
   network sender. Keep the role binding across a key change using the
   [tested TUF rotation](POST_QUANTUM.md#rotating-a-release-signing-root).
+
+## Deprecated in 2.2
+
+Starting with 2.2, dryoc warns when you create new data with APIs that rely on
+X25519 alone or on Ed25519. Their output has not changed, and they stay
+available in every 2.x release.
+
+| Deprecated | Rust | Python | Use instead |
+| --- | --- | --- | --- |
+| Encrypting an authenticated box | `DryocBox::encrypt`, `precalc_encrypt` and their `_to_vecbox` versions | `box.Box.encrypt` | No direct replacement. [Migrate the protocol](#choosing-a-migration) to keep sender authentication. |
+| Sealing a classical box | `DryocBox::seal`, `seal_to_vecbox` | `box.SealedBox.encrypt` | `DryocSealedBox`, or `sealedbox.SealedBox` in Python, with an X-Wing key |
+| Deriving session keys | `kx::Session::new_client`, `new_server` | `kx.client_session_keys`, `server_session_keys` | No direct replacement. [Migrate the protocol](#choosing-a-migration) to keep peer authentication. |
+| Signing with Ed25519 or Ed25519ph | `SigningKeyPair::sign`, `sign_to_vecbox`, `Ed25519phSigner::finalize` | `sign.SigningKey.sign`, `sign_combined`, `sign.Ed25519ph.sign` | `sign::mldsa65`, or `sign.mldsa65` in Python, if your protocol allows it |
+| Generating X25519 or Ed25519 key pairs | `generate`, `generate_locked_keypair` and `generate_readonly_locked_keypair` on `keypair::KeyPair` and `sign::SigningKeyPair` | `box.KeyPair.generate`, `box.SecretKey.generate`, `sign.SigningKey.generate` | X-Wing keys for sealed boxes, ML-DSA-65 keys for signatures |
+
+**Reading existing data is not deprecated.** You can still decrypt and open
+boxes, verify signatures, and load stored keys from a seed or secret key
+without warnings. The one exception is `kx`: recomputing old session keys uses
+the same calls as deriving new ones, so it warns too.
+
+**If a protocol requires these formats,** you can keep using them:
+
+- In Rust, put `#[allow(deprecated)]` on the calling item. The
+  libsodium-compatible Classic API is not deprecated and does not warn.
+- In Python, ignore the warnings by message:
+
+  ```python
+  import warnings
+
+  warnings.filterwarnings("ignore", message=r"dryoc\..* is deprecated", category=DeprecationWarning)
+  ```
+
+Builds and tests that treat warnings as errors, such as `-D warnings` in Rust
+or `-W error` in Python, fail until you allow these warnings or migrate.

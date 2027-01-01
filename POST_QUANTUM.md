@@ -55,8 +55,9 @@ are available in Rust and Python.
   If your policy requires NIST-approved key establishment, use ML-KEM-768 and
   read the [compliance limits](#security-and-compliance-boundaries).
 
-dryoc keeps the libsodium-compatible APIs and leaves enforcement to
-applications. Check the timeline or its [JSON catalog](https://csrc.nist.gov/csrc/media/Projects/crypto-transitions/data/crypto-status.json)
+Since 2.2, dryoc [deprecates creating new data](PUBLIC_KEY_APIS.md#deprecated-in-22)
+with Ed25519 or X25519 alone. It keeps those APIs for libsodium compatibility
+and leaves enforcement to applications. Check the timeline or its [JSON catalog](https://csrc.nist.gov/csrc/media/Projects/crypto-transitions/data/crypto-status.json)
 for updates if your system follows NIST policy.
 
 ## Where dryoc fits

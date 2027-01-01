@@ -5,6 +5,9 @@ Neither box provides post-quantum protection. For anonymous delivery,
 consider :class:`dryoc.sealedbox.SealedBox` with fresh X-Wing keys.
 Switching from ``Box`` to a sealed box loses sender authentication.
 
+Generating keys and encrypting are deprecated since 2.2. Loading stored keys
+and decrypting are not.
+
 Example::
 
     from dryoc.box import Box, KeyPair, SealedBox

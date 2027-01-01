@@ -6,7 +6,9 @@
 //!
 //! These X25519 boxes lack post-quantum protection. See [`crate::dryocbox`]
 //! for migration guidance. Switching to a sealed box loses sender
-//! authentication.
+//! authentication. Since 2.2, encrypting and sealing with
+//! [`crate::dryocbox`] are deprecated. These functions remain for libsodium
+//! compatibility and are not deprecated.
 //!
 //! Nonces are public, but a nonce must never repeat for the same sender and
 //! recipient keypair. See the [libsodium documentation](https://doc.libsodium.org/public-key_cryptography/authenticated_encryption)

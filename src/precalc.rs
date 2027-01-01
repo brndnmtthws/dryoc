@@ -10,6 +10,9 @@
 //! Precomputation does not change the box format and is compatible with
 //! libsodium's `crypto_box_beforenm`.
 //!
+//! Since 2.2, encrypting with a precomputed key is [deprecated](https://github.com/brndnmtthws/dryoc/blob/main/PUBLIC_KEY_APIS.md#deprecated-in-22).
+//! Precomputing a key and decrypting with it are not.
+//!
 //! ## Reuse the key, not the nonce
 //!
 //! ```

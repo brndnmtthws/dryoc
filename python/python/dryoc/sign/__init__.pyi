@@ -1,6 +1,6 @@
 from typing import ClassVar, Self, final
 
-from typing_extensions import Buffer
+from typing_extensions import Buffer, deprecated
 
 from dryoc.sign import mldsa65, mldsa87
 
@@ -61,17 +61,41 @@ class SigningKey:
     def from_seed(cls, seed: Buffer) -> Self:
         """Deterministically derives a signing key from a 32-byte `seed`."""
     @classmethod
+    @deprecated(
+        "dryoc.sign.SigningKey.generate is deprecated since 2.2: "
+        "NIST disallows new standalone Ed25519 signatures from 2028. "
+        "Use dryoc.sign.mldsa65 if your protocol allows it."
+    )
     def generate(cls) -> Self:
-        """Generates a new random signing key."""
+        """Generates a new random signing key.
+
+        Deprecated since 2.2.
+        """
     @property
     def verify_key(self) -> VerifyKey:
         """The matching public key."""
     def to_seed(self) -> bytes:
         """Exports the 32-byte seed. Handle the result as a secret."""
+    @deprecated(
+        "dryoc.sign.SigningKey.sign is deprecated since 2.2: "
+        "NIST disallows new standalone Ed25519 signatures from 2028. "
+        "Use dryoc.sign.mldsa65 if your protocol allows it."
+    )
     def sign(self, message: Buffer) -> bytes:
-        """Returns the 64-byte detached Ed25519 signature of `message`."""
+        """Returns the 64-byte detached Ed25519 signature of `message`.
+
+        Deprecated since 2.2.
+        """
+    @deprecated(
+        "dryoc.sign.SigningKey.sign_combined is deprecated since 2.2: "
+        "NIST disallows new standalone Ed25519 signatures from 2028. "
+        "Use dryoc.sign.mldsa65 if your protocol allows it."
+    )
     def sign_combined(self, message: Buffer) -> bytes:
-        """Returns `signature || message` (libsodium's `crypto_sign` format)."""
+        """Returns `signature || message` (libsodium's `crypto_sign` format).
+
+        Deprecated since 2.2.
+        """
     def __bytes__(self) -> bytes:
         """Exports the 64-byte libsodium secret key. Handle it as a secret."""
     def __eq__(self, value: object, /) -> bool: ...
@@ -90,8 +114,16 @@ class Ed25519ph:
         """Starts a new message, optionally absorbing `data`."""
     def update(self, data: Buffer) -> None:
         """Absorbs the next part of the message."""
+    @deprecated(
+        "dryoc.sign.Ed25519ph.sign is deprecated since 2.2: "
+        "NIST disallows new standalone Ed25519 signatures from 2028. "
+        "Use dryoc.sign.mldsa65 if your protocol allows it."
+    )
     def sign(self, signing_key: SigningKey) -> bytes:
-        """Signs the absorbed message, returning a 64-byte signature."""
+        """Signs the absorbed message, returning a 64-byte signature.
+
+        Deprecated since 2.2.
+        """
     def verify(self, signature: Buffer, verify_key: VerifyKey) -> None:
         """Checks `signature` over the absorbed message.
 

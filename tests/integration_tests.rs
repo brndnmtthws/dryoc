@@ -1,3 +1,6 @@
+// `tests/deprecations.rs` checks what is deprecated.
+#![allow(deprecated)]
+
 #[path = "support/vectors.rs"]
 mod vector_file;
 

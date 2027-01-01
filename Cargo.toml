@@ -19,7 +19,7 @@ license = "MIT"
 name = "dryoc"
 repository = "https://github.com/brndnmtthws/dryoc"
 rust-version = "1.89"
-version = "2.1.4"
+version = "2.2.0"
 
 [dependencies]
 getrandom = "0.4"
