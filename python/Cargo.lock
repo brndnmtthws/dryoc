@@ -16,7 +16,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "dryoc"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "getrandom",
  "libc",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "dryoc-python"
-version = "2.1.3"
+version = "2.1.4"
 dependencies = [
  "dryoc",
  "pyo3",
