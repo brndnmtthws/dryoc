@@ -462,13 +462,8 @@ pub(crate) fn argon2_hash(
         parallelism,
     )?;
 
-    let memory_blocks = if m_cost < 2 * ARGON2_SYNC_POINTS * parallelism {
-        2 * ARGON2_SYNC_POINTS * parallelism
-    } else {
-        m_cost
-    };
-
-    let segment_length = memory_blocks / (parallelism * ARGON2_SYNC_POINTS);
+    // `Argon2Context::new` has checked that every segment gets two blocks.
+    let segment_length = m_cost / (parallelism * ARGON2_SYNC_POINTS);
     /* Ensure that all segments have equal length */
     let memory_blocks = segment_length * (parallelism * ARGON2_SYNC_POINTS);
 
@@ -524,32 +519,14 @@ fn argon2_initial_hash(
     blake2b.update(&context.t_cost.to_le_bytes());
     blake2b.update(&ARGON2_VERSION_NUMBER.to_le_bytes());
     blake2b.update(&(type_ as u32).to_le_bytes());
-    blake2b.update(&(context.password.len() as u32).to_le_bytes());
-    if !context.password.is_empty() {
-        blake2b.update(context.password);
-    }
-    blake2b.update(&(context.salt.len() as u32).to_le_bytes());
-    if !context.salt.is_empty() {
-        blake2b.update(context.salt);
-    }
-
-    match context.secret {
-        Some(secret) => {
-            blake2b.update(&(secret.len() as u32).to_le_bytes());
-            if !secret.is_empty() {
-                blake2b.update(secret);
-            }
-        }
-        None => blake2b.update(&(0u32.to_le_bytes())), // secret, unused
-    }
-    match context.ad {
-        Some(ad) => {
-            blake2b.update(&(ad.len() as u32).to_le_bytes());
-            if !ad.is_empty() {
-                blake2b.update(ad);
-            }
-        }
-        None => blake2b.update(&(0u32.to_le_bytes())), // ad, unused
+    for input in &[
+        context.password,
+        context.salt,
+        context.secret.unwrap_or_default(),
+        context.ad.unwrap_or_default(),
+    ] {
+        blake2b.update(&(input.len() as u32).to_le_bytes());
+        blake2b.update(input);
     }
 
     // In place: `finalize` takes the state by value, and the copy that makes
@@ -851,33 +828,23 @@ fn argon2_fill_first_blocks(
     instance.region.grow_to(last_lane as usize + 2);
 
     for l in 0..instance.lanes {
-        blockhash[ARGON2_PREHASH_DIGEST_LENGTH..(ARGON2_PREHASH_DIGEST_LENGTH + 4)]
-            .copy_from_slice(&[0, 0, 0, 0]);
         blockhash[(ARGON2_PREHASH_DIGEST_LENGTH + 4)..(ARGON2_PREHASH_DIGEST_LENGTH + 8)]
             .copy_from_slice(&l.to_le_bytes());
-        blake2b::longhash(&mut blockhash_bytes[..], &blockhash[..])?;
-
-        load_block(
-            &mut instance.region.memory[(l * instance.lane_length) as usize],
-            &blockhash_bytes[..],
-        );
-
-        blockhash[ARGON2_PREHASH_DIGEST_LENGTH..(ARGON2_PREHASH_DIGEST_LENGTH + 4)]
-            .copy_from_slice(&[1, 0, 0, 0]);
-        blake2b::longhash(&mut blockhash_bytes[..], &blockhash[..])?;
-        load_block(
-            &mut instance.region.memory[(l * instance.lane_length + 1) as usize],
-            &blockhash_bytes[..],
-        );
+        for i in 0..2u32 {
+            blockhash[ARGON2_PREHASH_DIGEST_LENGTH..(ARGON2_PREHASH_DIGEST_LENGTH + 4)]
+                .copy_from_slice(&i.to_le_bytes());
+            blake2b::longhash(&mut blockhash_bytes[..], &blockhash[..])?;
+            load_block(
+                &mut instance.region.memory[(l * instance.lane_length + i) as usize],
+                &blockhash_bytes[..],
+            );
+        }
     }
 
     Ok(())
 }
 
-/// Reads the little-endian words of `input` into `block`. Out of line at
-/// opt-level `z` on x86-64 (and its `zip` length helper at `z` and `s`),
-/// which adds no copy: it only gets references to a memory-region block and
-/// to the caller's wiped-on-drop byte buffer.
+/// Reads the little-endian words of `input` into `block`.
 fn load_block(block: &mut Block, input: &[u8]) {
     let (words, _) = input.as_chunks::<8>();
     for (word, bytes) in block.v.iter_mut().zip(words) {
@@ -1143,14 +1110,11 @@ mod tests {
                 Some(test_block(0x9999_aaaa_bbbb_cccc)),
             ),
         ];
-        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rng = crate::utils::test_util::XorShift64::new(0x9e37_79b9_7f4a_7c15);
         let mut random_block = || {
             let mut block = Block::default();
             for word in block.v.iter_mut() {
-                s ^= s << 13;
-                s ^= s >> 7;
-                s ^= s << 17;
-                *word = s;
+                *word = rng.next_u64();
             }
             block
         };
@@ -1271,67 +1235,45 @@ mod tests {
         check_fill_block_matches_soft("dispatch", |d, p, r, x, s| fill_block(d, p, r, x, s, None));
     }
 
-    #[test]
-    fn test_vector_argon2i() {
-        let password = [1u8; 32];
-        let salt = [2u8; 16];
-        let secret = [3u8; 8];
-        let ad = [4u8; 12];
-
+    /// The RFC 9106 example inputs, with a secret and associated data.
+    fn check_vector(type_: Argon2Type, expected: [u8; 32]) {
         let mut hash = [0u8; 32];
-
         super::argon2_hash(
             3,
             32,
             4,
-            &password,
-            &salt,
-            Some(&secret),
-            Some(&ad),
+            &[1u8; 32],
+            &[2u8; 16],
+            Some(&[3u8; 8]),
+            Some(&[4u8; 12]),
             &mut hash,
-            Argon2Type::Argon2i,
+            type_,
         )
         .expect("argon2_hash failed");
+        assert_eq!(hash, expected);
+    }
 
-        assert_eq!(
-            hash,
+    #[test]
+    fn test_vector_argon2i() {
+        check_vector(
+            Argon2Type::Argon2i,
             [
                 0xc8, 0x14, 0xd9, 0xd1, 0xdc, 0x7f, 0x37, 0xaa, 0x13, 0xf0, 0xd7, 0x7f, 0x24, 0x94,
                 0xbd, 0xa1, 0xc8, 0xde, 0x6b, 0x01, 0x6d, 0xd3, 0x88, 0xd2, 0x99, 0x52, 0xa4, 0xc4,
                 0x67, 0x2b, 0x6c, 0xe8,
-            ]
+            ],
         );
     }
 
     #[test]
     fn test_vector_argon2id() {
-        let password = [1u8; 32];
-        let salt = [2u8; 16];
-        let secret = [3u8; 8];
-        let ad = [4u8; 12];
-
-        let mut hash = [0u8; 32];
-
-        super::argon2_hash(
-            3,
-            32,
-            4,
-            &password,
-            &salt,
-            Some(&secret),
-            Some(&ad),
-            &mut hash,
+        check_vector(
             Argon2Type::Argon2id,
-        )
-        .expect("argon2_hash failed");
-
-        assert_eq!(
-            hash,
             [
                 0x0d, 0x64, 0x0d, 0xf5, 0x8d, 0x78, 0x76, 0x6c, 0x08, 0xc0, 0x37, 0xa3, 0x4a, 0x8b,
                 0x53, 0xc9, 0xd0, 0x1e, 0xf0, 0x45, 0x2d, 0x75, 0xb6, 0x5e, 0xb5, 0x25, 0x20, 0xe9,
                 0x6b, 0x01, 0xe6, 0x59,
-            ]
+            ],
         );
     }
 
@@ -1380,14 +1322,45 @@ mod tests {
             ) -> i32;
         }
 
+        /// libargon2's hash, without a secret or associated data.
+        fn libargon2_hash(
+            t_cost: u32,
+            m_cost: u32,
+            parallelism: u32,
+            password: &[u8],
+            salt: &[u8],
+            type_: Argon2Type,
+        ) -> [u8; 32] {
+            crate::native_test_util::init();
+            let mut hash = [0u8; 32];
+            // SAFETY: `password`, `salt` and `hash` are valid for the lengths
+            // passed; the encoded output is null with zero length.
+            let rc = unsafe {
+                argon2_hash(
+                    t_cost,
+                    m_cost,
+                    parallelism,
+                    password.as_ptr(),
+                    password.len(),
+                    salt.as_ptr(),
+                    salt.len(),
+                    hash.as_mut_ptr(),
+                    hash.len(),
+                    core::ptr::null_mut(),
+                    0,
+                    type_ as i32,
+                )
+            };
+            assert_eq!(rc, 0);
+            hash
+        }
+
         #[test]
         fn test_vector_argon2id_so() {
-            crate::native_test_util::init();
             let password = [1u8; 32];
             let salt = [2u8; 16];
 
             let mut hash = [0u8; 32];
-            let mut so_hash = [0u8; 32];
 
             super::argon2_hash(
                 3,
@@ -1402,24 +1375,10 @@ mod tests {
             )
             .expect("argon2_hash failed");
 
-            unsafe {
-                argon2_hash(
-                    3,
-                    32,
-                    4,
-                    password.as_ptr(),
-                    password.len(),
-                    salt.as_ptr(),
-                    salt.len(),
-                    so_hash.as_mut_ptr(),
-                    so_hash.len(),
-                    core::ptr::null_mut(),
-                    0,
-                    Argon2Type::Argon2id as i32,
-                );
-            }
-
-            assert_eq!(hash, so_hash);
+            assert_eq!(
+                hash,
+                libargon2_hash(3, 32, 4, &password, &salt, Argon2Type::Argon2id)
+            );
 
             assert_eq!(
                 hash,
@@ -1439,7 +1398,6 @@ mod tests {
         /// distance, and the 5000 KiB ones hold a whole huge page.
         #[test]
         fn test_low_cost_parameter_matrix_matches_libargon2() {
-            crate::native_test_util::init();
             let password = b"deterministic password";
             let salt = b"saltsalt";
             for type_ in [Argon2Type::Argon2i, Argon2Type::Argon2id] {
@@ -1455,7 +1413,6 @@ mod tests {
                     (3, 5000, 2),
                 ] {
                     let mut ours = [0u8; 32];
-                    let mut native = [0u8; 32];
                     super::argon2_hash(
                         t_cost,
                         m_cost,
@@ -1468,23 +1425,7 @@ mod tests {
                         type_,
                     )
                     .expect("dryoc argon2");
-                    let rc = unsafe {
-                        argon2_hash(
-                            t_cost,
-                            m_cost,
-                            parallelism,
-                            password.as_ptr(),
-                            password.len(),
-                            salt.as_ptr(),
-                            salt.len(),
-                            native.as_mut_ptr(),
-                            native.len(),
-                            core::ptr::null_mut(),
-                            0,
-                            type_ as i32,
-                        )
-                    };
-                    assert_eq!(rc, 0);
+                    let native = libargon2_hash(t_cost, m_cost, parallelism, password, salt, type_);
                     assert_eq!(
                         ours, native,
                         "type {}, t {t_cost}, m {m_cost}, p {parallelism}",
@@ -1498,34 +1439,19 @@ mod tests {
         /// `bench_argon2id`, so the two rows are directly comparable.
         #[cfg(feature = "nightly")]
         fn bench_libsodium_argon2id(b: &mut test::Bencher, t_cost: u32, m_cost: u32) {
-            crate::native_test_util::init();
-
             let password = [1u8; 32];
             let salt = [2u8; 16];
-            let mut hash = [0u8; 32];
 
             b.bytes = t_cost as u64 * m_cost as u64 * 1024;
             b.iter(|| {
-                // SAFETY: `password`, `salt` and `hash` are valid for the
-                // lengths passed; the encoded output is null with zero length.
-                let rc = unsafe {
-                    argon2_hash(
-                        test::black_box(t_cost),
-                        test::black_box(m_cost),
-                        1,
-                        password.as_ptr(),
-                        password.len(),
-                        salt.as_ptr(),
-                        salt.len(),
-                        hash.as_mut_ptr(),
-                        hash.len(),
-                        core::ptr::null_mut(),
-                        0,
-                        Argon2Type::Argon2id as i32,
-                    )
-                };
-                assert_eq!(rc, 0);
-                test::black_box(&hash);
+                libargon2_hash(
+                    test::black_box(t_cost),
+                    test::black_box(m_cost),
+                    1,
+                    &password,
+                    &salt,
+                    Argon2Type::Argon2id,
+                )
             });
         }
 

@@ -16,17 +16,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use zeroize::Zeroizing;
 
-use crate::util::{Buf, InvalidInputError, Locked, OrRaise, maybe_detach};
-
-fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[usize::from(byte >> 4)] as char);
-        out.push(DIGITS[usize::from(byte & 0xf)] as char);
-    }
-    out
-}
+use crate::util::{
+    Buf, InvalidInputError, Locked, OrRaise, maybe_detach, new_filled, opt_slice, to_hex,
+};
 
 /// Defines a fixed-output `hashlib`-style hasher over a Clone dryoc hasher.
 macro_rules! fixed_hasher {
@@ -232,7 +224,7 @@ impl Blake2b {
         key: Option<Buf<'_>>,
     ) -> PyResult<Self> {
         let hasher = Self {
-            state: Locked::new(blake2b_init(digest_size, key.as_ref().map(Buf::as_slice))?),
+            state: Locked::new(blake2b_init(digest_size, opt_slice(&key))?),
             digest_size,
         };
         if let Some(data) = data {
@@ -291,25 +283,13 @@ pub fn blake2b<'py>(
     key: Option<Buf<'py>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     // Validate the parameters with the same messages as the class.
-    let key = key.as_ref().map(Buf::as_slice);
+    let key = opt_slice(&key);
     blake2b_init(digest_size, key)?;
     let data = data.as_slice();
     let mut digest = Zeroizing::new(vec![0u8; digest_size]);
     let output = &mut *digest;
     maybe_detach(py, data.len(), || crypto_generichash(output, data, key)).or_raise()?;
     Ok(PyBytes::new(py, &digest))
-}
-
-/// Allocates `length` bytes on the Python heap (raising `MemoryError` rather
-/// than aborting when that fails) and fills them with `fill`.
-fn new_filled<'py, F>(py: Python<'py>, length: usize, fill: F) -> PyResult<Bound<'py, PyBytes>>
-where
-    F: FnOnce(&mut [u8]) + Send,
-{
-    PyBytes::new_with(py, length, |buffer| {
-        maybe_detach(py, length, || fill(buffer));
-        Ok(())
-    })
 }
 
 /// Defines a `hashlib`-style extendable-output function and its reader.
@@ -435,10 +415,6 @@ macro_rules! xof_hasher {
         // `help()` and the text signature.
         const _: () = assert!($domain == 0x1f);
 
-        xof_hasher!(@oneshot $oneshot, $inner, $hashlib_name, $domain);
-    };
-
-    (@oneshot $oneshot:ident, $inner:path, $hashlib_name:literal, $standard:expr) => {
         #[doc = concat!(
             "Returns `length` bytes of ", $hashlib_name, " output for `data` with the ",
             "domain-separation byte `domain`."

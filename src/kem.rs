@@ -57,23 +57,16 @@
 /// Generates one algorithm's typed API from its Classic functions.
 macro_rules! kem_api {
     (
-        algorithm:
-        $algo:literal,classic:
-        $classic:ident,public_key_bytes:
-        $pk_bytes:expr,secret_key_bytes:
-        $sk_bytes:expr,ciphertext_bytes:
-        $ct_bytes:expr,shared_secret_bytes:
-        $ss_bytes:expr,seed_bytes:
-        $seed_bytes:expr,seed_keypair:
-        $seed_keypair:ident,enc:
-        $enc:ident,public_key_of: |
-        $sk:ident,
-        $pk:ident |
-        $public_key_of:expr,dec: |
-        $dec_ss:ident,
-        $dec_ct:ident,
-        $dec_sk:ident |
-        $dec:expr $(,)?
+        algorithm = $algo:literal,
+        public_key_bytes = $pk_bytes:ident,
+        secret_key_bytes = $sk_bytes:ident,
+        ciphertext_bytes = $ct_bytes:ident,
+        shared_secret_bytes = $ss_bytes:ident,
+        seed_bytes = $seed_bytes:ident,
+        seed_keypair = $seed_keypair:ident,
+        public_key_of = $public_key_of:ident,
+        enc = $enc:ident,
+        dec = $dec:ident,
     ) => {
         use core::fmt;
 
@@ -81,7 +74,6 @@ macro_rules! kem_api {
         use serde::{Deserialize, Serialize};
         use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-        use crate::classic::$classic::{$enc, $seed_keypair};
         use crate::error::Error;
         use crate::rng::copy_randombytes;
         use crate::types::*;
@@ -164,11 +156,7 @@ macro_rules! kem_api {
             #[must_use]
             pub fn from_secret_key(secret_key: SecretKey) -> Self {
                 let mut public_key = PublicKey::new_byte_array();
-                {
-                    let $sk = secret_key.as_array();
-                    let $pk = public_key.as_mut_array();
-                    $public_key_of;
-                }
+                $public_key_of(public_key.as_mut_array(), secret_key.as_array());
                 Self {
                     public_key,
                     secret_key,
@@ -201,12 +189,11 @@ macro_rules! kem_api {
                 ciphertext: &Ciphertext,
             ) -> Result<SharedSecret, Error> {
                 let mut shared_secret = SharedSecret::new_byte_array();
-                {
-                    let $dec_ss = shared_secret.as_mut_array();
-                    let $dec_ct = ciphertext.as_array();
-                    let $dec_sk = self.secret_key.as_array();
-                    $dec?;
-                }
+                $dec(
+                    shared_secret.as_mut_array(),
+                    ciphertext.as_array(),
+                    self.secret_key.as_array(),
+                )?;
                 Ok(shared_secret)
             }
         }
@@ -316,7 +303,9 @@ pub mod xwing {
     //! hedges across ML-KEM-768 and X25519; X25519 does not add a second
     //! post-quantum defense if ML-KEM-768 fails. The secret key is a 32-byte
     //! seed.
-    use crate::classic::crypto_kem_xwing::crypto_kem_xwing_dec;
+    use crate::classic::crypto_kem_xwing::{
+        crypto_kem_xwing_dec, crypto_kem_xwing_enc, crypto_kem_xwing_seed_keypair_inplace,
+    };
     use crate::constants::{
         CRYPTO_KEM_XWING_CIPHERTEXTBYTES, CRYPTO_KEM_XWING_PUBLICKEYBYTES,
         CRYPTO_KEM_XWING_SECRETKEYBYTES, CRYPTO_KEM_XWING_SEEDBYTES,
@@ -324,22 +313,25 @@ pub mod xwing {
     };
 
     kem_api! {
-        algorithm: "X-Wing",
-        classic: crypto_kem_xwing,
-        public_key_bytes: CRYPTO_KEM_XWING_PUBLICKEYBYTES,
-        secret_key_bytes: CRYPTO_KEM_XWING_SECRETKEYBYTES,
-        ciphertext_bytes: CRYPTO_KEM_XWING_CIPHERTEXTBYTES,
-        shared_secret_bytes: CRYPTO_KEM_XWING_SHAREDSECRETBYTES,
-        seed_bytes: CRYPTO_KEM_XWING_SEEDBYTES,
-        seed_keypair: crypto_kem_xwing_seed_keypair_inplace,
-        enc: crypto_kem_xwing_enc,
-        // The secret key is the seed.
-        public_key_of: |sk, pk| crypto_kem_xwing_seed_keypair_inplace(
-            pk,
-            &mut Zeroizing::new([0u8; CRYPTO_KEM_XWING_SECRETKEYBYTES]),
-            sk,
-        ),
-        dec: |ss, ct, sk| crypto_kem_xwing_dec(ss, ct, sk),
+        algorithm = "X-Wing",
+        public_key_bytes = CRYPTO_KEM_XWING_PUBLICKEYBYTES,
+        secret_key_bytes = CRYPTO_KEM_XWING_SECRETKEYBYTES,
+        ciphertext_bytes = CRYPTO_KEM_XWING_CIPHERTEXTBYTES,
+        shared_secret_bytes = CRYPTO_KEM_XWING_SHAREDSECRETBYTES,
+        seed_bytes = CRYPTO_KEM_XWING_SEEDBYTES,
+        seed_keypair = crypto_kem_xwing_seed_keypair_inplace,
+        public_key_of = public_key_of,
+        enc = crypto_kem_xwing_enc,
+        dec = crypto_kem_xwing_dec,
+    }
+
+    /// The secret key is the seed.
+    fn public_key_of(
+        public_key: &mut [u8; CRYPTO_KEM_XWING_PUBLICKEYBYTES],
+        secret_key: &[u8; CRYPTO_KEM_XWING_SECRETKEYBYTES],
+    ) {
+        let mut copy = Zeroizing::new([0u8; CRYPTO_KEM_XWING_SECRETKEYBYTES]);
+        crypto_kem_xwing_seed_keypair_inplace(public_key, &mut copy, secret_key);
     }
 }
 
@@ -350,34 +342,46 @@ pub mod mlkem768 {
     //! See [`crate::classic::crypto_kem_mlkem768`] for the Classic API or
     //! [`super::xwing`] for the hybrid. The secret key is the FIPS 203 expanded
     //! decapsulation key, which contains the public key.
-    use crate::classic::crypto_kem_mlkem768::crypto_kem_mlkem768_dec;
+    use crate::classic::crypto_kem_mlkem768::{
+        crypto_kem_mlkem768_dec, crypto_kem_mlkem768_enc, crypto_kem_mlkem768_seed_keypair_inplace,
+    };
     use crate::constants::{
         CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES, CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES,
         CRYPTO_KEM_MLKEM768_SECRETKEYBYTES, CRYPTO_KEM_MLKEM768_SEEDBYTES,
         CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES,
     };
 
-    /// Where the public key sits inside the expanded secret key.
-    const PUBLIC_KEY_OFFSET: usize =
-        CRYPTO_KEM_MLKEM768_SECRETKEYBYTES - CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES - 64;
-
     kem_api! {
-        algorithm: "ML-KEM-768",
-        classic: crypto_kem_mlkem768,
-        public_key_bytes: CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES,
-        secret_key_bytes: CRYPTO_KEM_MLKEM768_SECRETKEYBYTES,
-        ciphertext_bytes: CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES,
-        shared_secret_bytes: CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES,
-        seed_bytes: CRYPTO_KEM_MLKEM768_SEEDBYTES,
-        seed_keypair: crypto_kem_mlkem768_seed_keypair_inplace,
-        enc: crypto_kem_mlkem768_enc,
-        public_key_of: |sk, pk| pk.copy_from_slice(
-            &sk[PUBLIC_KEY_OFFSET..PUBLIC_KEY_OFFSET + CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES]
-        ),
-        dec: |ss, ct, sk| {
-            crypto_kem_mlkem768_dec(ss, ct, sk);
-            Ok::<(), Error>(())
-        },
+        algorithm = "ML-KEM-768",
+        public_key_bytes = CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES,
+        secret_key_bytes = CRYPTO_KEM_MLKEM768_SECRETKEYBYTES,
+        ciphertext_bytes = CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES,
+        shared_secret_bytes = CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES,
+        seed_bytes = CRYPTO_KEM_MLKEM768_SEEDBYTES,
+        seed_keypair = crypto_kem_mlkem768_seed_keypair_inplace,
+        public_key_of = public_key_of,
+        enc = crypto_kem_mlkem768_enc,
+        dec = dec,
+    }
+
+    /// Copies the public key out of the expanded secret key.
+    fn public_key_of(
+        public_key: &mut [u8; CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES],
+        secret_key: &[u8; CRYPTO_KEM_MLKEM768_SECRETKEYBYTES],
+    ) {
+        const OFFSET: usize =
+            CRYPTO_KEM_MLKEM768_SECRETKEYBYTES - CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES - 64;
+        public_key.copy_from_slice(&secret_key[OFFSET..][..CRYPTO_KEM_MLKEM768_PUBLICKEYBYTES]);
+    }
+
+    /// `crypto_kem_mlkem768_dec`, which does not fail.
+    fn dec(
+        shared_secret: &mut [u8; CRYPTO_KEM_MLKEM768_SHAREDSECRETBYTES],
+        ciphertext: &[u8; CRYPTO_KEM_MLKEM768_CIPHERTEXTBYTES],
+        secret_key: &[u8; CRYPTO_KEM_MLKEM768_SECRETKEYBYTES],
+    ) -> Result<(), Error> {
+        crypto_kem_mlkem768_dec(shared_secret, ciphertext, secret_key);
+        Ok(())
     }
 }
 

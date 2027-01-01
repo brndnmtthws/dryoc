@@ -278,10 +278,8 @@ impl<
         let mut dryocbox = Self {
             ephemeral_pk: None,
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.as_slice().len()),
         };
-
-        dryocbox.data.resize(message.as_slice().len(), 0);
 
         crypto_box_detached(
             dryocbox.data.as_mut_slice(),
@@ -316,10 +314,8 @@ impl<
         let mut dryocbox = Self {
             ephemeral_pk: None,
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.as_slice().len()),
         };
-
-        dryocbox.data.resize(message.as_slice().len(), 0);
 
         crypto_box_detached_afternm(
             dryocbox.data.as_mut_slice(),
@@ -360,9 +356,7 @@ impl<
         message: &Message,
         recipient_public_key: &RecipientPublicKey,
     ) -> Result<Self, Error> {
-        use crate::classic::crypto_box::{
-            crypto_box_detached, crypto_box_keypair, crypto_box_seal_nonce,
-        };
+        use crate::classic::crypto_box::{crypto_box_keypair, crypto_box_seal_nonce};
 
         let mut nonce = Nonce::new_byte_array();
         let (epk, esk) = crypto_box_keypair();
@@ -372,22 +366,8 @@ impl<
         let mut pk = EphemeralPublicKey::new_byte_array();
         pk.copy_from_slice(&epk);
 
-        let mut dryocbox = Self {
-            ephemeral_pk: Some(pk),
-            tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
-        };
-
-        dryocbox.data.resize(message.as_slice().len(), 0);
-
-        crypto_box_detached(
-            dryocbox.data.as_mut_slice(),
-            dryocbox.tag.as_mut_array(),
-            message.as_slice(),
-            nonce.as_array(),
-            recipient_public_key.as_array(),
-            &esk,
-        )?;
+        let mut dryocbox = Self::encrypt(message, &nonce, recipient_public_key, &*esk)?;
+        dryocbox.ephemeral_pk = Some(pk);
 
         Ok(dryocbox)
     }
@@ -522,8 +502,7 @@ impl<
     ) -> Result<Output, Error> {
         use crate::classic::crypto_box::*;
 
-        let mut message = Output::new_bytes();
-        message.resize(self.data.as_slice().len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.as_slice().len());
 
         crypto_box_open_detached(
             message.as_mut_slice(),
@@ -563,8 +542,7 @@ impl<
     ) -> Result<Output, Error> {
         use crate::classic::crypto_box::crypto_box_open_detached_afternm;
 
-        let mut message = Output::new_bytes();
-        message.resize(self.data.as_slice().len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.as_slice().len());
 
         crypto_box_open_detached_afternm(
             message.as_mut_slice(),
@@ -612,19 +590,7 @@ impl<
                     recipient_keypair.public_key.as_array(),
                 );
 
-                let mut message = Output::new_bytes();
-                message.resize(self.data.as_slice().len(), 0);
-
-                crypto_box_open_detached(
-                    message.as_mut_slice(),
-                    self.data.as_slice(),
-                    self.tag.as_array(),
-                    nonce.as_array(),
-                    epk.as_array(),
-                    recipient_keypair.secret_key.as_array(),
-                )?;
-
-                Ok(message)
+                self.decrypt(&nonce, epk, &recipient_keypair.secret_key)
             }
             None => Err(Error::missing_data(crate::ErrorContext::EphemeralPublicKey)),
         }
@@ -633,18 +599,10 @@ impl<
     /// Copies `self` into the target. Can be used with protected memory.
     #[must_use]
     pub fn to_bytes<Bytes: NewBytes + ResizableBytes>(&self) -> Bytes {
+        let (tag, data) = (self.tag.as_array(), self.data.as_slice());
         match &self.ephemeral_pk {
-            Some(epk) => {
-                let mut data = Bytes::new_bytes();
-                data.resize(CRYPTO_BOX_SEALBYTES + self.data.len(), 0);
-                let s = data.as_mut_slice();
-                s[..CRYPTO_BOX_PUBLICKEYBYTES].copy_from_slice(epk.as_array());
-                s[CRYPTO_BOX_PUBLICKEYBYTES..CRYPTO_BOX_SEALBYTES]
-                    .copy_from_slice(self.tag.as_array());
-                s[CRYPTO_BOX_SEALBYTES..].copy_from_slice(self.data.as_slice());
-                data
-            }
-            None => concat_bytes(self.tag.as_array(), self.data.as_slice()),
+            Some(epk) => concat_bytes([epk.as_array(), tag, data]),
+            None => concat_bytes([tag, data]),
         }
     }
 }
@@ -780,20 +738,13 @@ impl<
 > PartialEq<DryocBox<EphemeralPublicKey, Mac, Data>> for DryocBox<EphemeralPublicKey, Mac, Data>
 {
     fn eq(&self, other: &Self) -> bool {
-        if let Some(our_epk) = &self.ephemeral_pk {
-            if let Some(their_epk) = &other.ephemeral_pk {
-                ct_eq_bytes(self.tag.as_slice(), other.tag.as_slice())
-                    && ct_eq_bytes(self.data.as_slice(), other.data.as_slice())
-                    && ct_eq_bytes(our_epk.as_slice(), their_epk.as_slice())
-            } else {
-                false
+        self.ephemeral_pk.is_some() == other.ephemeral_pk.is_some()
+            && ct_eq_bytes(self.tag.as_slice(), other.tag.as_slice())
+            && ct_eq_bytes(self.data.as_slice(), other.data.as_slice())
+            && match (&self.ephemeral_pk, &other.ephemeral_pk) {
+                (Some(ours), Some(theirs)) => ct_eq_bytes(ours.as_slice(), theirs.as_slice()),
+                _ => true,
             }
-        } else if other.ephemeral_pk.is_none() {
-            ct_eq_bytes(self.tag.as_slice(), other.tag.as_slice())
-                && ct_eq_bytes(self.data.as_slice(), other.data.as_slice())
-        } else {
-            false
-        }
     }
 }
 
@@ -803,6 +754,8 @@ mod tests {
     use crate::constants::CRYPTO_BOX_SEEDBYTES;
     use crate::precalc::PrecalcSecretKey;
     use crate::test_prelude::*;
+    use crate::utils::test_util::nacl_box::*;
+    use crate::utils::test_util::{hex_array, low_order_public_keys};
 
     #[test]
     fn open_requires_an_ephemeral_public_key() {
@@ -819,32 +772,6 @@ mod tests {
                 context: crate::ErrorContext::EphemeralPublicKey,
             }
         ));
-    }
-
-    /// NaCl `tests/box.c` vector (also RFC 7748 section 6.1 keys): Alice's
-    /// and Bob's X25519 keys, the nonce, the 131-byte message, and the
-    /// 147-byte `tag || ciphertext` output. `beforenm(bobpk, alicesk)` is the
-    /// `firstkey` used by NaCl's secretbox vector.
-    const ALICE_SK: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
-    const ALICE_PK: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
-    const BOB_SK: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
-    const BOB_PK: &str = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
-    const SHARED_KEY: &str = "1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389";
-    const NONCE: &str = "69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37";
-    const MESSAGE: &str = concat!(
-        "be075fc53c81f2d5cf141316ebeb0c7b5228c52a4c62cbd44b66849b64244ffce5ecbaaf33bd751a1ac728d4",
-        "5e6c61296cdc3c01233561f41db66cce314adb310e3be8250c46f06dceea3a7fa1348057e2f6556ad6b1318a",
-        "024a838f21af1fde048977eb48f59ffd4924ca1c60902e52f0a089bc76897040e082f937763848645e0705",
-    );
-    const BOXED: &str = concat!(
-        "f3ffc7703f9400e52a7dfb4b3d3305d98e993b9f48681273c29650ba32fc76ce48332ea7164d96a4476fb8c5",
-        "31a1186ac0dfc17c98dce87b4da7f011ec48c97271d2c20f9b928fe2270d6fb863d51738b48eeee314a7cc8a",
-        "b932164548e526ae90224368517acfeabd6bb3732bc0e9da99832b61ca01b6de56244a9e88d5f9b37973f622",
-        "a43d14a6599b1f654cb45a74e355a5",
-    );
-
-    fn array<const N: usize>(hex: &str) -> StackByteArray<N> {
-        StackByteArray::try_from(hex::decode(hex).expect("hex").as_slice()).expect("length")
     }
 
     struct NaclVector {
@@ -867,7 +794,7 @@ mod tests {
                 &hex::decode(BOB_SK).expect("hex"),
             )
             .expect("bob keypair"),
-            nonce: array(NONCE),
+            nonce: hex_array(NONCE).into(),
             message: hex::decode(MESSAGE).expect("hex"),
             boxed: hex::decode(BOXED).expect("hex"),
         }
@@ -922,7 +849,7 @@ mod tests {
     #[test]
     fn nacl_vector_precalculated_key_and_ciphertext_match() {
         let v = nacl_vector();
-        let expected_key: StackByteArray<CRYPTO_BOX_BEFORENMBYTES> = array(SHARED_KEY);
+        let expected_key: StackByteArray<CRYPTO_BOX_BEFORENMBYTES> = hex_array(SHARED_KEY).into();
 
         let alice_side = PrecalcSecretKey::precalculate(&v.bob.public_key, &v.alice.secret_key)
             .expect("precalculation failed");
@@ -1027,9 +954,7 @@ mod tests {
     #[test]
     fn encrypt_rejects_low_order_recipient_key() {
         let v = nacl_vector();
-        let mut identity = PublicKey::default();
-        identity[0] = 1;
-        for low_order in [PublicKey::default(), identity] {
+        for low_order in low_order_public_keys() {
             assert!(
                 DryocBox::encrypt_to_vecbox(&v.message, &v.nonce, &low_order, &v.alice.secret_key)
                     .is_err()
@@ -1072,8 +997,8 @@ mod tests {
 
     #[test]
     fn sealed_wire_format_is_ephemeral_key_then_tag_then_ciphertext() {
-        let epk: PublicKey = array(ALICE_PK);
-        let tag: Mac = array(&NONCE[..CRYPTO_BOX_MACBYTES * 2]);
+        let epk: PublicKey = hex_array(ALICE_PK).into();
+        let tag: Mac = hex_array(&NONCE[..CRYPTO_BOX_MACBYTES * 2]).into();
         let data = hex::decode(MESSAGE).expect("hex");
 
         let mut expected = epk.to_vec();
@@ -1126,111 +1051,31 @@ mod tests {
     }
 
     #[test]
-    fn test_precalc_encrypt_decrypt() {
-        let keypair_sender = StackKeyPair::generate();
-        let keypair_recipient = StackKeyPair::generate();
+    fn precalculated_key_round_trips_through_the_generic_and_vec_apis() {
+        let v = nacl_vector();
+        let sender = StackKeyPair::generate();
+        let recipient = StackKeyPair::generate();
         let nonce = Nonce::generate();
+        let key = PrecalcSecretKey::precalculate(&recipient.public_key, &sender.secret_key)
+            .expect("precalculation failed");
 
-        let message = b"To be, or not to be, that is the question:";
-        let precalc_secret_key = PrecalcSecretKey::precalculate(
-            &keypair_recipient.public_key,
-            &keypair_sender.secret_key,
-        )
-        .expect("precalculation failed");
+        for len in [0, 1, 15, 16, 17, 63, 64, 65, v.message.len()] {
+            let message = &v.message[..len];
 
-        let dryocbox: VecBox = DryocBox::precalc_encrypt(message, &nonce, &precalc_secret_key)
-            .expect("unable to encrypt");
+            let generic: VecBox =
+                DryocBox::precalc_encrypt(message, &nonce, &key).expect("unable to encrypt");
+            let decrypted: Vec<u8> = generic
+                .precalc_decrypt(&nonce, &key)
+                .expect("unable to decrypt");
+            assert_eq!(decrypted, message);
 
-        let decrypted: Vec<u8> = dryocbox
-            .precalc_decrypt(&nonce, &precalc_secret_key)
-            .expect("unable to decrypt");
-
-        assert_eq!(message, decrypted.as_slice());
-    }
-
-    #[test]
-    fn test_precalc_encrypt_to_vecbox_decrypt_to_vecbox() {
-        let keypair_sender = StackKeyPair::generate();
-        let keypair_recipient = StackKeyPair::generate();
-        let nonce = Nonce::generate();
-
-        let message = b"All the world's a stage, and all the men and women merely players:";
-        let precalc_secret_key = PrecalcSecretKey::precalculate(
-            &keypair_recipient.public_key,
-            &keypair_sender.secret_key,
-        )
-        .expect("precalculation failed");
-
-        let dryocbox = DryocBox::precalc_encrypt_to_vecbox(message, &nonce, &precalc_secret_key)
-            .expect("unable to encrypt");
-
-        let decrypted = dryocbox
-            .precalc_decrypt_to_vec(&nonce, &precalc_secret_key)
-            .expect("unable to decrypt");
-
-        assert_eq!(message, decrypted.as_slice());
-    }
-
-    #[test]
-    fn test_precalc_encrypt_decrypt_with_different_messages() {
-        let keypair_sender = StackKeyPair::generate();
-        let keypair_recipient = StackKeyPair::generate();
-        let nonce = Nonce::generate();
-
-        let messages: Vec<&[u8]> = vec![
-            b"Now is the winter of our discontent, made glorious summer by this sun of York;",
-            b"Friends, Romans, countrymen, lend me your ears; I come to bury Caesar, not to praise him.",
-            b"A horse! a horse! my kingdom for a horse!",
-            b"Good night, good night! parting is such sweet sorrow, that I shall say good night till it be morrow.",
-        ];
-
-        let precalc_secret_key = PrecalcSecretKey::precalculate(
-            &keypair_recipient.public_key,
-            &keypair_sender.secret_key,
-        )
-        .expect("precalculation failed");
-
-        for message in &messages {
-            let dryocbox: VecBox = DryocBox::precalc_encrypt(message, &nonce, &precalc_secret_key)
+            let vecbox = DryocBox::precalc_encrypt_to_vecbox(message, &nonce, &key)
                 .expect("unable to encrypt");
-
-            let decrypted: Vec<u8> = dryocbox
-                .precalc_decrypt(&nonce, &precalc_secret_key)
+            assert_eq!(vecbox, generic);
+            let decrypted = vecbox
+                .precalc_decrypt_to_vec(&nonce, &key)
                 .expect("unable to decrypt");
-
-            assert_eq!(*message, decrypted.as_slice());
-        }
-    }
-
-    #[test]
-    fn test_precalc_encrypt_to_vecbox_decrypt_to_vecbox_with_different_messages() {
-        let keypair_sender = StackKeyPair::generate();
-        let keypair_recipient = StackKeyPair::generate();
-        let nonce = Nonce::generate();
-
-        let messages: Vec<&[u8]> = vec![
-            b"Out, out brief candle! Life's but a walking shadow, a poor player that struts and frets his hour upon the stage and then is heard no more.",
-            b"Some are born great, some achieve greatness, and some have greatness thrust upon them.",
-            b"The lady doth protest too much, methinks.",
-            b"What's in a name? That which we call a rose by any other name would smell as sweet.",
-        ];
-
-        let precalc_secret_key = PrecalcSecretKey::precalculate(
-            &keypair_recipient.public_key,
-            &keypair_sender.secret_key,
-        )
-        .expect("precalculation failed");
-
-        for message in &messages {
-            let dryocbox =
-                DryocBox::precalc_encrypt_to_vecbox(message, &nonce, &precalc_secret_key)
-                    .expect("unable to encrypt");
-
-            let decrypted = dryocbox
-                .precalc_decrypt_to_vec(&nonce, &precalc_secret_key)
-                .expect("unable to decrypt");
-
-            assert_eq!(*message, decrypted.as_slice());
+            assert_eq!(decrypted, message);
         }
     }
 
@@ -1336,116 +1181,52 @@ mod tests {
         #[test]
         fn test_dryocbox_vecbox() {
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
-                let keypair_sender = StackKeyPair::generate();
-                let keypair_recipient = StackKeyPair::generate();
-                let keypair_sender_copy = keypair_sender.clone();
-                let keypair_recipient_copy = keypair_recipient.clone();
+                let message = vec!["hello1"; i].join(" :D ").into_bytes();
+                let sender = StackKeyPair::generate();
+                let recipient = StackKeyPair::generate();
+                let stranger = StackKeyPair::generate();
                 let nonce = Nonce::generate();
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ");
-                let message_copy = message.clone();
+
                 let dryocbox = DryocBox::encrypt_to_vecbox(
-                    message.as_bytes(),
+                    &message,
                     &nonce,
-                    &keypair_recipient.public_key,
-                    &keypair_sender.secret_key,
+                    &recipient.public_key,
+                    &sender.secret_key,
                 )
-                .unwrap();
-
+                .expect("encrypt failed");
                 let ciphertext = dryocbox.to_vec();
-
-                let so_ciphertext = sodium::box_easy(
-                    message_copy.as_bytes(),
-                    &nonce,
-                    &keypair_recipient_copy.public_key,
-                    &keypair_sender_copy.secret_key,
+                assert_eq!(
+                    ciphertext,
+                    sodium::box_easy(&message, &nonce, &recipient.public_key, &sender.secret_key)
                 );
 
                 assert_eq!(
-                    general_purpose::STANDARD.encode(&ciphertext),
-                    general_purpose::STANDARD.encode(&so_ciphertext)
+                    dryocbox
+                        .decrypt_to_vec(&nonce, &sender.public_key, &recipient.secret_key)
+                        .expect("decrypt failed"),
+                    message
                 );
-
-                let keypair_sender = keypair_sender_copy.clone();
-                let keypair_recipient = keypair_recipient_copy.clone();
-
-                let m = dryocbox
-                    .decrypt_to_vec(
+                assert_eq!(
+                    sodium::box_open_easy(
+                        &ciphertext,
                         &nonce,
-                        &keypair_sender.public_key,
-                        &keypair_recipient.secret_key,
+                        &sender.public_key,
+                        &recipient.secret_key
                     )
-                    .expect("hmm");
-                let so_m = sodium::box_open_easy(
-                    &ciphertext,
-                    &nonce,
-                    &keypair_recipient_copy.public_key,
-                    &keypair_sender_copy.secret_key,
-                )
-                .expect("HMMM");
-
-                assert_eq!(m, message_copy.as_bytes());
-                assert_eq!(m, so_m);
-            }
-        }
-
-        #[test]
-        fn test_decrypt_failure() {
-            for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
-                let keypair_sender = StackKeyPair::generate();
-                let keypair_recipient = StackKeyPair::generate();
-                let keypair_sender_copy = keypair_sender.clone();
-                let keypair_recipient_copy = keypair_recipient.clone();
-                let nonce = Nonce::generate();
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ");
-                let message_copy = message.clone();
-                let dryocbox = DryocBox::encrypt_to_vecbox(
-                    message.as_bytes(),
-                    &nonce,
-                    &keypair_recipient.public_key,
-                    &keypair_sender.secret_key,
-                )
-                .unwrap();
-
-                let ciphertext = dryocbox.to_vec();
-
-                let so_ciphertext = sodium::box_easy(
-                    message_copy.as_bytes(),
-                    &nonce,
-                    &keypair_recipient_copy.public_key,
-                    &keypair_sender_copy.secret_key,
+                    .expect("libsodium decrypt failed"),
+                    message
                 );
 
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&ciphertext),
-                    general_purpose::STANDARD.encode(&so_ciphertext)
-                );
-
-                let invalid_key = StackKeyPair::generate();
-                let invalid_key_copy_1 = invalid_key.clone();
-                let invalid_key_copy_2 = invalid_key.clone();
-
-                DryocBox::decrypt::<Vec<u8>, Nonce, PublicKey, SecretKey>(
-                    &dryocbox,
-                    &nonce,
-                    &invalid_key_copy_1.public_key,
-                    &invalid_key_copy_2.secret_key,
-                )
-                .expect_err("hmm");
+                dryocbox
+                    .decrypt_to_vec(&nonce, &stranger.public_key, &stranger.secret_key)
+                    .expect_err("decrypted with another key");
                 sodium::box_open_easy(
                     &ciphertext,
                     &nonce,
-                    &invalid_key.public_key,
-                    &invalid_key.secret_key,
+                    &stranger.public_key,
+                    &stranger.secret_key,
                 )
-                .expect_err("HMMM");
+                .expect_err("libsodium decrypted with another key");
             }
         }
 
@@ -1453,9 +1234,7 @@ mod tests {
         fn test_dryocbox_seal_vecbox() {
             for i in 0..20 {
                 let keypair_recipient = StackKeyPair::generate();
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ");
-                let message_copy = message.clone();
+                let message = vec!["hello1"; i].join(" :D ");
                 let dryocbox =
                     DryocBox::seal_to_vecbox(message.as_bytes(), &keypair_recipient.public_key)
                         .unwrap();
@@ -1470,7 +1249,7 @@ mod tests {
                 )
                 .unwrap();
 
-                assert_eq!(m, message_copy.as_bytes());
+                assert_eq!(m, message.as_bytes());
                 assert_eq!(m, so_m);
             }
         }
@@ -1479,8 +1258,7 @@ mod tests {
         fn test_dryocbox_open_vecbox() {
             for i in 0..20 {
                 let keypair_recipient = StackKeyPair::generate();
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ");
+                let message = vec!["hello1"; i].join(" :D ");
 
                 let ciphertext =
                     sodium::box_seal(message.as_bytes(), keypair_recipient.public_key.as_slice());

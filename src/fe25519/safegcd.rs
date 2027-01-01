@@ -180,12 +180,8 @@ fn divsteps_59_portable(mut zeta: i64, f0: u64, g0: u64) -> (i64, Trans) {
     )
 }
 
-/// [`divsteps_59_portable`] under Miri, which cannot run `asm!`.
 #[cfg(not(all(target_arch = "aarch64", not(miri))))]
-#[inline(always)]
-fn divsteps_59(zeta: i64, f0: u64, g0: u64) -> (i64, Trans) {
-    divsteps_59_portable(zeta, f0, g0)
-}
+use divsteps_59_portable as divsteps_59;
 
 #[inline(always)]
 fn mul(a: i64, b: i64) -> i128 {
@@ -368,7 +364,6 @@ mod tests {
     /// bound; the product with the input is one.
     #[test]
     fn test_invert_matches_exponentiation() {
-        const MASK51: u64 = (1 << 51) - 1;
         let mut inputs = vec![
             Fe::ZERO,
             Fe::ONE,

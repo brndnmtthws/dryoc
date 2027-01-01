@@ -1,15 +1,14 @@
 //! Arithmetic in GF(2^255 - 19), the Curve25519 field.
 //!
 //! Elements use five radix-2^51 limbs, the representation of dalek's
-//! `FieldElement51` and libsodium's `fe51`. On AArch64 the multiply, square and
-//! multiply-by-121666 are the register-only `asm!` blocks of `fe25519_aarch64`;
-//! elsewhere they are the equivalent `u128` schoolbook products of
-//! `fe25519_soft`. On AArch64 the X25519 ladder and the basepoint
-//! multiplication's additions instead run on the four-limb `Fe64` of
-//! `fe64_aarch64`, whose products take fewer multiplies. On AArch64 and on
-//! x86-64 with BMI2, inversion uses Bernstein-Yang divsteps (`safegcd`). Every
-//! operation is branch-free and its memory access pattern is independent of the
-//! values.
+//! `FieldElement51` and libsodium's `fe51`. On AArch64 the multiply and square
+//! are the register-only `asm!` blocks of `fe25519_aarch64`; elsewhere they are
+//! the equivalent `u128` schoolbook products of `fe25519_soft`. On AArch64 the
+//! X25519 ladder and the basepoint multiplication's additions instead run on
+//! the four-limb `Fe64` of `fe64_aarch64`, whose products take fewer
+//! multiplies. On AArch64 and on x86-64 with BMI2, inversion uses
+//! Bernstein-Yang divsteps (`safegcd`). Every operation is branch-free and its
+//! memory access pattern is independent of the values.
 //!
 //! Exponentiations are generic over [`Power`], so that two square roots of
 //! public values can be computed at the same time: on `Fe64` pairs on AArch64,
@@ -29,12 +28,7 @@ pub(crate) use fe64_aarch64::Fe64;
 pub(crate) mod avx2;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 pub(crate) mod ifma;
-#[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon",
-    not(miri)
-))]
+#[cfg(all(dryoc_edwards_neon, not(miri)))]
 pub(crate) mod ladder_aarch64;
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 pub(crate) mod ladder_avx2;
@@ -51,6 +45,11 @@ mod safegcd;
 use fe25519_soft as backend;
 
 pub(crate) const MASK51: u64 = (1u64 << 51) - 1;
+/// `2 p`, limb by limb: added before a subtraction so no limb underflows.
+pub(crate) const TWO_P: [u64; 5] = {
+    let m = 2 * MASK51;
+    [m - 36, m, m, m, m]
+};
 /// The curve constant `d = -121665 / 121666`.
 pub(crate) const EDWARDS_D: Fe = Fe([
     0x0003_4dca_1359_78a3,
@@ -198,11 +197,11 @@ impl Fe {
         let a = self.0;
         let b = b.0;
         Fe([
-            (a[0] + 0xF_FFFF_FFFF_FFDA) - b[0],
-            (a[1] + 0xF_FFFF_FFFF_FFFE) - b[1],
-            (a[2] + 0xF_FFFF_FFFF_FFFE) - b[2],
-            (a[3] + 0xF_FFFF_FFFF_FFFE) - b[3],
-            (a[4] + 0xF_FFFF_FFFF_FFFE) - b[4],
+            (a[0] + TWO_P[0]) - b[0],
+            (a[1] + TWO_P[1]) - b[1],
+            (a[2] + TWO_P[2]) - b[2],
+            (a[3] + TWO_P[3]) - b[3],
+            (a[4] + TWO_P[4]) - b[4],
         ])
     }
 
@@ -930,28 +929,7 @@ mod tests {
                 (limbs(), limbs())
             })
             .collect();
-        // Zero, one, p - 1, 2^255 - 1 (p + 18), p itself, 2p - 1 and all
-        // limbs at their maxima, against one another.
-        let p_minus_1 = Fe::from_bytes(&hex(
-            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
-        ));
-        let edges = [
-            Fe::ZERO,
-            Fe::ONE,
-            p_minus_1,
-            Fe([MASK51; 5]),
-            Fe([MASK51 - 18, MASK51, MASK51, MASK51, MASK51]),
-            Fe([
-                (1 << 52) - 19 - 1,
-                (1 << 52) - 1,
-                (1 << 52) - 1,
-                (1 << 52) - 1,
-                (1 << 52) - 1,
-            ]),
-            Fe([(1 << 54) - 1; 5]),
-            Fe([(1 << 54) - 1, 0, 0, 0, (1 << 54) - 1]),
-            Fe([0, 0, 0, 0, (1 << 54) - 1]),
-        ];
+        let edges = edge_operands();
         operands.extend(
             edges
                 .iter()
@@ -1000,7 +978,7 @@ mod tests {
         // stay within the chain bound and agree with the portable squarings.
         // The seed is a square output, as every chain input is (the portable
         // form does not accept the wider `add` outputs).
-        let mut asm = p_minus_1.add(&Fe([MASK51; 5])).square();
+        let mut asm = MINUS_ONE.add(&Fe([MASK51; 5])).square();
         let mut soft = asm.0;
         for k in 0..254 {
             asm = asm.square_chain();

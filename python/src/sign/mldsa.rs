@@ -1,31 +1,21 @@
 //! Pure ML-DSA-65 and ML-DSA-87 detached signatures (FIPS 204).
 
 use dryoc::types::ByteArray;
-use pyo3::PyResult;
-
-use crate::util::InvalidInputError;
 
 const fn byte_array_len<const N: usize>(_: Option<&impl ByteArray<N>>) -> usize {
     N
 }
 
-fn exact_array<'a, const N: usize>(data: &'a [u8], what: &str) -> PyResult<&'a [u8; N]> {
-    data.try_into().map_err(|_| {
-        InvalidInputError::new_err(format!(
-            "{what} must be exactly {N} bytes long, got {}",
-            data.len()
-        ))
-    })
-}
-
+// The class names are arguments because PyO3's `__eq__` glue trips
+// `unsafe_op_in_unsafe_fn` when they are tokens of this macro.
 macro_rules! mldsa_classes {
     ($rust:ident, $module:literal, $algo:literal, $signing:ident, $verify:ident) => {
         use dryoc::sign::$rust::{PublicKey, Seed, Signature, SigningKeyPair, verify_with_context};
         use pyo3::prelude::*;
         use pyo3::types::{PyBytes, PyType};
 
-        use super::{byte_array_len, exact_array};
-        use crate::util::{Buf, OrRaise, opt_slice, public_key_class};
+        use super::byte_array_len;
+        use crate::util::{Buf, OrRaise, exact_array, opt_slice, public_key_class};
 
         const PUBLIC_KEY_BYTES: usize = byte_array_len(None::<&PublicKey>);
         const SEED_BYTES: usize = byte_array_len(None::<&Seed>);

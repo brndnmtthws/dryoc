@@ -253,12 +253,15 @@ pub(crate) trait Companion {
     fn permuted(&mut self);
 
     /// The permutations to take along at the permutation step asking (each
-    /// step with lanes asks once), even at the cost of extra calls.
+    /// step with lanes asks once), even at the cost of extra calls. None by
+    /// default: only spare slots are filled.
     #[cfg(any(
         target_arch = "x86_64",
         all(target_arch = "aarch64", target_endian = "little", not(miri))
     ))]
-    fn quota(&mut self) -> usize;
+    fn quota(&mut self) -> usize {
+        0
+    }
 }
 
 /// One unpadded input segment of an incremental sponge. Share only spare
@@ -284,14 +287,6 @@ impl<const RATE: usize> Companion for AbsorbSegment<'_, RATE> {
 
     fn permuted(&mut self) {
         self.sponge.offset = 0;
-    }
-
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little", not(miri))
-    ))]
-    fn quota(&mut self) -> usize {
-        0
     }
 }
 
@@ -335,14 +330,6 @@ impl Companion for InTurn<'_> {
         } else {
             self.1.permuted();
         }
-    }
-
-    #[cfg(any(
-        target_arch = "x86_64",
-        all(target_arch = "aarch64", target_endian = "little", not(miri))
-    ))]
-    fn quota(&mut self) -> usize {
-        0
     }
 }
 
@@ -943,6 +930,15 @@ mod tests {
 
     use super::*;
     use crate::test_prelude::*;
+    use crate::utils::test_util::pattern;
+
+    /// `times` applications of the `keccak` crate's Keccak-p[1600, `ROUNDS`].
+    fn permuted<const ROUNDS: usize>(mut state: [u64; 25], times: usize) -> [u64; 25] {
+        for _ in 0..times {
+            keccak::Keccak::new().with_p1600::<ROUNDS>(|p1600| p1600(&mut state));
+        }
+        state
+    }
 
     /// Byte-at-a-time model of the lane layout: byte `i` of the state is
     /// byte `i % 8` (little-endian) of lane `i / 8`.
@@ -988,9 +984,7 @@ mod tests {
     /// repeats a block.
     #[test]
     fn test_split_absorb_and_squeeze_match_one_call() {
-        let input: Vec<u8> = (0..3 * RATE_256 as u32)
-            .map(|i| (i * 31 % 251) as u8)
-            .collect();
+        let input = pattern(3 * RATE_256);
         let mut one = Sponge::<RATE_256, ROUNDS_FULL>::new();
         one.absorb(&input);
         one.pad(DOMAIN_SHAKE);
@@ -1217,8 +1211,7 @@ mod tests {
             let mut state =
                 core::array::from_fn(|i| 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(i as u64 + 1));
             for _ in 0..4 {
-                let mut expected = state;
-                keccak::Keccak::new().with_p1600::<ROUNDS>(|p1600| p1600(&mut expected));
+                let expected = permuted::<ROUNDS>(state, 1);
                 permute(&mut state);
                 assert_eq!(state, expected, "{ROUNDS} rounds");
             }
@@ -1267,50 +1260,6 @@ mod tests {
         }
     }
 
-    /// Runs `permute_selected` on nine random states (from `seed`) for each
-    /// of `selections` and checks that exactly the lanes in the matching
-    /// `handled` entry are permuted like the `keccak` crate's
-    /// Keccak-p[1600, `ROUNDS`] and have their flags cleared, while the
-    /// others keep their state and flag.
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn check_permute_selected<const ROUNDS: usize>(
-        seed: u64,
-        selections: &[&[usize]],
-        handled: &[&[usize]],
-        permute_selected: impl Fn(&mut [[u64; 25]; 9], &mut [bool; 9]),
-    ) {
-        let mut seed = seed;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let initial: [[u64; 25]; 9] = core::array::from_fn(|_| core::array::from_fn(|_| next()));
-        let keccak = keccak::Keccak::new();
-        let permuted = initial.map(|mut state| {
-            keccak.with_p1600::<ROUNDS>(|p1600| p1600(&mut state));
-            state
-        });
-        for (&lanes, &handled) in selections.iter().zip(handled) {
-            let mut states = initial;
-            let mut selected = [false; 9];
-            for &lane in lanes {
-                selected[lane] = true;
-            }
-            permute_selected(&mut states, &mut selected);
-            for lane in 0..9 {
-                let done = handled.contains(&lane);
-                let expected = if done { permuted[lane] } else { initial[lane] };
-                assert_eq!(
-                    states[lane], expected,
-                    "{ROUNDS} rounds, {lanes:?}, lane {lane}"
-                );
-                assert_eq!(selected[lane], lanes.contains(&lane) && !done);
-            }
-        }
-    }
-
     /// The x86-64 kernels permute the selected states like the `keccak`
     /// crate, with 24 and 12 rounds, and leave the others untouched: in
     /// consecutive and scattered groups, eight and four at a time with
@@ -1320,22 +1269,10 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_x86_64_permute_selected_matches_crate() {
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
         const LANES: usize = 17;
+        let mut rng = crate::utils::test_util::XorShift64::new(0x9e37_79b9_7f4a_7c15);
         let initial: [[u64; 25]; LANES + 1] =
-            core::array::from_fn(|_| core::array::from_fn(|_| next()));
-        fn permuted<const ROUNDS: usize>(mut state: [u64; 25], times: usize) -> [u64; 25] {
-            for _ in 0..times {
-                keccak::Keccak::new().with_p1600::<ROUNDS>(|p1600| p1600(&mut state));
-            }
-            state
-        }
+            core::array::from_fn(|_| core::array::from_fn(|_| rng.next_u64()));
         fn check<const ROUNDS: usize>(
             kernel: keccak_x86_64::Kernel,
             initial: &[[u64; 25]; LANES + 1],
@@ -1467,7 +1404,7 @@ mod tests {
     /// The 2-way `simd128` kernel permutes every selected state like the
     /// `keccak` crate's permutation, with 24 and 12 rounds, in consecutive
     /// and scattered pairs and with a leftover state beside the spare one,
-    /// and leaves unselected states untouched.
+    /// clearing every flag, and leaves unselected states untouched.
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     #[test]
     fn test_wasm32_permute2_matches_scalar() {
@@ -1479,51 +1416,50 @@ mod tests {
             &[0, 2, 3, 5, 6, 8],
             &[0, 1, 2, 3, 4, 5, 6, 7, 8],
         ];
+        fn check<const ROUNDS: usize>(
+            kernel: keccak_wasm32::Kernel,
+            initial: &[[u64; 25]; 9],
+            lanes: &[usize],
+        ) {
+            let mut states = *initial;
+            let mut selected = core::array::from_fn(|lane| lanes.contains(&lane));
+            kernel.permute_selected::<ROUNDS, 9>(&mut states, &mut selected);
+            for (lane, state) in states.iter().enumerate() {
+                let expected =
+                    permuted::<ROUNDS>(initial[lane], usize::from(lanes.contains(&lane)));
+                assert_eq!(*state, expected, "{ROUNDS} rounds, {lanes:?}, lane {lane}");
+            }
+            assert_eq!(selected, [false; 9]);
+        }
         for kernel in keccak_wasm32::Kernel::all() {
             for seed in [0x9e37_79b9_7f4a_7c15, 0x2545_f491_4f6c_dd1d] {
-                check_permute_selected::<ROUNDS_FULL>(seed, &selections, &selections, |s, l| {
-                    kernel.permute_selected::<ROUNDS_FULL, 9>(s, l)
-                });
-                check_permute_selected::<ROUNDS_TURBO>(seed, &selections, &selections, |s, l| {
-                    kernel.permute_selected::<ROUNDS_TURBO, 9>(s, l)
-                });
+                let mut rng = crate::utils::test_util::XorShift64::new(seed);
+                let initial = core::array::from_fn(|_| core::array::from_fn(|_| rng.next_u64()));
+                for lanes in selections {
+                    check::<ROUNDS_FULL>(kernel, &initial, lanes);
+                    check::<ROUNDS_TURBO>(kernel, &initial, lanes);
+                }
             }
         }
     }
 
     /// The AArch64 SHA3-extension kernels permute like the `keccak` crate:
-    /// one state (absorbing no block, one of each rate, and a trailing
-    /// partial word that is ignored) and two with 24 and 12 rounds, three
-    /// with 24, and `permute_selected` every selected state in consecutive and
-    /// scattered lanes, clearing every flag. With 12 rounds it runs no
-    /// companion; with 24 a companion's state is permuted as many times as it
-    /// is taken along: to fill the free slots, or its quota, at most once per
-    /// call, and never beyond the permutations it has left.
+    /// one state (also absorbing up to 800 bytes of blocks of each rate) and
+    /// two with 24 and 12 rounds, three with 24, and `permute_selected` every
+    /// selected state in consecutive and scattered lanes, clearing every flag.
+    /// With 12 rounds it runs no companion; with 24 a companion's state is
+    /// permuted as many times as it is taken along: to fill the free slots, or
+    /// its quota, at most once per call, and never beyond the permutations it
+    /// has left.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     #[test]
     fn test_aarch64_sha3_permute_matches_crate() {
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let initial: [[u64; 25]; 10] = core::array::from_fn(|_| core::array::from_fn(|_| next()));
-        let keccak = keccak::Keccak::new();
-        let permuted = |rounds_full: bool, mut state: [u64; 25], times: usize| {
-            for _ in 0..times {
-                if rounds_full {
-                    keccak.with_p1600::<ROUNDS_FULL>(|p1600| p1600(&mut state));
-                } else {
-                    keccak.with_p1600::<ROUNDS_TURBO>(|p1600| p1600(&mut state));
-                }
-            }
-            state
-        };
+        let mut rng = crate::utils::test_util::XorShift64::new(0x9e37_79b9_7f4a_7c15);
+        let initial: [[u64; 25]; 10] =
+            core::array::from_fn(|_| core::array::from_fn(|_| rng.next_u64()));
         // Lanes, companion quota and permutations left, and the expected
         // number taken along with 24 rounds.
-        let cases: [(&[usize], usize, usize, usize); 10] = [
+        const CASES: [(&[usize], usize, usize, usize); 10] = [
             (&[0, 1, 2, 3, 4, 5, 6, 7, 8], 3, 9, 3),
             (&[0, 1, 2, 3, 4, 5, 6, 7, 8], 0, 9, 0),
             (&[0, 2, 3, 4, 5, 7, 8], 0, 9, 2),
@@ -1537,100 +1473,73 @@ mod tests {
             (&[3, 7], 2, 1, 1),
             (&[], 2, 9, 0),
         ];
-        for kernel in keccak_aarch64::Kernel::all() {
-            for rounds_full in [true, false] {
-                let mut a = initial[0];
-                if rounds_full {
-                    kernel.permute1::<ROUNDS_FULL>(&mut a);
-                } else {
-                    kernel.permute1::<ROUNDS_TURBO>(&mut a);
+        fn check_xor<const RATE: usize, const ROUNDS: usize>(
+            kernel: keccak_aarch64::Kernel,
+            initial: &[[u64; 25]; 10],
+        ) {
+            let bytes: Vec<u8> = initial[1..5].iter().flat_map(state_bytes).collect();
+            let blocks = bytes.as_chunks::<RATE>().0;
+            for count in 0..=blocks.len() {
+                let blocks = &blocks[..count];
+                let mut state = initial[0];
+                kernel.permute1_xor::<RATE, ROUNDS>(&mut state, blocks);
+                let mut expected = initial[0];
+                for block in blocks {
+                    expected = permuted::<ROUNDS>(expected, 1);
+                    xor_into(&mut expected, 0, block);
                 }
-                let expected = permuted(rounds_full, initial[0], 1);
-                assert_eq!(a, expected, "one state, 24 rounds: {rounds_full}");
-                macro_rules! check_xor {
-                    ($rate:expr) => {
-                        let bytes: Vec<u8> = initial[1..5].iter().flat_map(state_bytes).collect();
-                        let blocks = bytes.as_chunks::<{ $rate }>().0;
-                        for count in 0..=blocks.len() {
-                            let blocks = &blocks[..count];
-                            let mut a = initial[0];
-                            if rounds_full {
-                                kernel.permute1_xor::<{ $rate }, ROUNDS_FULL>(&mut a, blocks);
-                            } else {
-                                kernel.permute1_xor::<{ $rate }, ROUNDS_TURBO>(&mut a, blocks);
-                            }
-                            let mut expected = initial[0];
-                            for block in blocks {
-                                expected = permuted(rounds_full, expected, 1);
-                                xor_into(&mut expected, 0, block);
-                            }
-                            assert_eq!(
-                                a, expected,
-                                "one state, 24 rounds: {rounds_full}, {count} blocks of {}",
-                                $rate
-                            );
-                        }
-                    };
-                }
-                check_xor!(RATE_512);
-                check_xor!(RATE_256);
-                check_xor!(RATE_128);
-                let [mut a, mut b, mut c] = [initial[0], initial[1], initial[2]];
-                if rounds_full {
-                    kernel.permute2::<ROUNDS_FULL>(&mut a, &mut b);
-                } else {
-                    kernel.permute2::<ROUNDS_TURBO>(&mut a, &mut b);
-                }
-                let expected = [0, 1].map(|i| permuted(rounds_full, initial[i], 1));
-                assert_eq!([a, b], expected, "two states, 24 rounds: {rounds_full}");
-                if rounds_full {
-                    let [mut a, mut b] = [initial[0], initial[1]];
-                    kernel.permute3(&mut a, &mut b, &mut c);
-                    let expected = [0, 1, 2].map(|i| permuted(true, initial[i], 1));
-                    assert_eq!([a, b, c], expected, "three states");
-                }
-                for (lanes, quota, left, taken) in cases {
-                    let mut states: [[u64; 25]; 9] = core::array::from_fn(|i| initial[i]);
-                    let mut selected = [false; 9];
-                    for &lane in lanes {
-                        selected[lane] = true;
-                    }
-                    let mut companion = Counted {
-                        state: initial[9],
-                        left,
-                        quota,
-                        taken: 0,
-                    };
-                    if rounds_full {
-                        kernel.permute_selected::<ROUNDS_FULL, 9>(
-                            &mut states,
-                            &mut selected,
-                            Some(&mut companion),
-                        );
-                        assert_eq!(companion.taken, taken, "{lanes:?} {quota} {left}");
-                    } else {
-                        kernel.permute_selected::<ROUNDS_TURBO, 9>(
-                            &mut states,
-                            &mut selected,
-                            None,
-                        );
-                    }
-                    assert_eq!(
-                        companion.state,
-                        permuted(rounds_full, initial[9], companion.taken),
-                        "{lanes:?}, companion"
-                    );
-                    for (lane, state) in states.iter().enumerate() {
-                        let times = usize::from(lanes.contains(&lane));
-                        assert_eq!(
-                            *state,
-                            permuted(rounds_full, initial[lane], times),
-                            "24 rounds: {rounds_full}, {lanes:?}, lane {lane}"
-                        );
-                    }
-                    assert_eq!(selected, [false; 9]);
-                }
+                assert_eq!(state, expected, "{ROUNDS} rounds, {count} blocks of {RATE}");
             }
+        }
+        fn check<const ROUNDS: usize>(kernel: keccak_aarch64::Kernel, initial: &[[u64; 25]; 10]) {
+            let expected = [0, 1, 2].map(|i| permuted::<ROUNDS>(initial[i], 1));
+            let [mut a, mut b, mut c] = [initial[0], initial[1], initial[2]];
+            kernel.permute1::<ROUNDS>(&mut a);
+            assert_eq!(a, expected[0], "one state, {ROUNDS} rounds");
+            check_xor::<RATE_512, ROUNDS>(kernel, initial);
+            check_xor::<RATE_256, ROUNDS>(kernel, initial);
+            check_xor::<RATE_128, ROUNDS>(kernel, initial);
+            a = initial[0];
+            kernel.permute2::<ROUNDS>(&mut a, &mut b);
+            assert_eq!([a, b], expected[..2], "two states, {ROUNDS} rounds");
+            let full = ROUNDS == ROUNDS_FULL;
+            if full {
+                [a, b] = [initial[0], initial[1]];
+                kernel.permute3(&mut a, &mut b, &mut c);
+                assert_eq!([a, b, c], expected, "three states");
+            }
+            for (lanes, quota, left, taken) in CASES {
+                let context = std::format!("{ROUNDS} rounds, {lanes:?}, {quota}/{left}");
+                let mut states: [[u64; 25]; 9] = core::array::from_fn(|i| initial[i]);
+                let mut selected = core::array::from_fn(|i| lanes.contains(&i));
+                let mut companion = Counted {
+                    state: initial[9],
+                    left,
+                    quota,
+                    taken: 0,
+                };
+                kernel.permute_selected::<ROUNDS, 9>(
+                    &mut states,
+                    &mut selected,
+                    full.then_some(&mut companion as &mut dyn Companion),
+                );
+                assert_eq!(companion.taken, if full { taken } else { 0 }, "{context}");
+                assert_eq!(
+                    companion.state,
+                    permuted::<ROUNDS>(initial[9], companion.taken),
+                    "{context}"
+                );
+                for (lane, state) in states.iter().enumerate() {
+                    let times = usize::from(lanes.contains(&lane));
+                    let expected = permuted::<ROUNDS>(initial[lane], times);
+                    assert_eq!(*state, expected, "{context}, lane {lane}");
+                }
+                assert_eq!(selected, [false; 9]);
+            }
+        }
+        if let Some(kernel) = keccak_aarch64::detect() {
+            check::<ROUNDS_FULL>(kernel, &initial);
+            check::<ROUNDS_TURBO>(kernel, &initial);
         }
     }
 

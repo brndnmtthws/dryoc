@@ -24,9 +24,10 @@ use core::arch::x86_64::{
 
 use zeroize::Zeroize;
 
+use crate::stream::finish_scalar_block;
 use crate::x86_64::{
     Avx2, Avx512, Avx512Vl, Dest, LANES, LANES512, LaneSet, finish_lanes, finish_lanes512,
-    input_lanes, input_lanes512, store128, xor_scalar_words,
+    input_lanes, input_lanes512, store128,
 };
 
 /// The x86-64 kernel: the [`LaneSet`] variant its runs use.
@@ -578,7 +579,7 @@ fn xor_chunk_avx512_with_block_unchecked(
     }
     finish_lanes512!(x, &initial, &mut dest);
     let s = join_words(&regs, &mem);
-    xor_scalar_words(&s, &scalar_initial, extra);
+    finish_scalar_block(&s, &scalar_initial, None, extra);
     mem.zeroize();
 }
 

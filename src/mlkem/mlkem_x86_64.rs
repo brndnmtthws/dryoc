@@ -7,7 +7,8 @@
 //! hi(lo(x * zeta * q^-1) * q)` from `vpmullw`/`vpmulhw` (with `zeta * q^-1`
 //! precomputed), and the Barrett quotient is `vpmulhw` by the multiplier
 //! followed by an arithmetic shift of 10, so every coefficient matches
-//! `mlkem_soft.rs` exactly.
+//! `mlkem_soft.rs` exactly, except in the base multiplication (see
+//! [`basemul_rows_avx2_unchecked`]).
 //!
 //! Each NTT runs in two register-resident passes over memory. The layers
 //! of span 128, 64 and 32 pair whole vectors and only combine vectors of
@@ -24,8 +25,8 @@
 //! samplers, whose input is public.
 //!
 //! Zeroization: the kernels work in place on the caller's polynomials, which
-//! [`super`] keeps in `Zeroizing` buffers or wipes explicitly when they hold
-//! secrets. The vectors of a pass live in registers and in the few spill
+//! [`super`] keeps in `WideZeroizing` buffers or wipes explicitly when they
+//! hold secrets. The vectors of a pass live in registers and in the few spill
 //! slots the compiler adds (see [`ntt_avx2_unchecked`]). Rust cannot reliably
 //! wipe those, and wiping them would force the values into memory, so the
 //! kernels add no wipes of their own.
@@ -33,26 +34,26 @@
 use core::arch::x86_64::{
     __m256i, _mm_blend_epi16, _mm_cvtsi128_si32, _mm_shuffle_epi8, _mm256_add_epi8,
     _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_andnot_si256, _mm256_blend_epi16,
-    _mm256_blend_epi32, _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_cmpeq_epi16,
-    _mm256_cmpgt_epi16, _mm256_cvtepi8_epi16, _mm256_extract_epi64, _mm256_extracti128_si256,
-    _mm256_inserti128_si256, _mm256_madd_epi16, _mm256_maddubs_epi16, _mm256_min_epu16,
-    _mm256_movemask_epi8, _mm256_mulhi_epi16, _mm256_mulhrs_epi16, _mm256_mullo_epi16,
-    _mm256_or_si256, _mm256_packs_epi16, _mm256_packus_epi16, _mm256_permute2x128_si256,
-    _mm256_permute4x64_epi64, _mm256_permutevar8x32_epi32, _mm256_set1_epi8, _mm256_set1_epi16,
-    _mm256_set1_epi32, _mm256_set1_epi64x, _mm256_setr_epi8, _mm256_setr_epi32,
-    _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_slli_epi32,
-    _mm256_slli_epi64, _mm256_sllv_epi32, _mm256_srai_epi16, _mm256_srli_epi16, _mm256_srli_epi32,
-    _mm256_srli_epi64, _mm256_sub_epi8, _mm256_sub_epi16, _mm256_testz_si256, _mm256_unpackhi_epi8,
+    _mm256_blend_epi32, _mm256_castsi256_si128, _mm256_cmpeq_epi16, _mm256_cmpgt_epi16,
+    _mm256_cvtepi8_epi16, _mm256_extract_epi64, _mm256_extracti128_si256, _mm256_madd_epi16,
+    _mm256_maddubs_epi16, _mm256_min_epu16, _mm256_movemask_epi8, _mm256_mulhi_epi16,
+    _mm256_mulhrs_epi16, _mm256_mullo_epi16, _mm256_or_si256, _mm256_packs_epi16,
+    _mm256_packus_epi16, _mm256_permute2x128_si256, _mm256_permute4x64_epi64,
+    _mm256_permutevar8x32_epi32, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_set1_epi32,
+    _mm256_set1_epi64x, _mm256_setr_epi8, _mm256_setr_epi32, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_slli_epi32, _mm256_slli_epi64,
+    _mm256_sllv_epi32, _mm256_srai_epi16, _mm256_srli_epi16, _mm256_srli_epi32, _mm256_srli_epi64,
+    _mm256_sub_epi8, _mm256_sub_epi16, _mm256_testz_si256, _mm256_unpackhi_epi8,
     _mm256_unpackhi_epi64, _mm256_unpacklo_epi8, _mm256_unpacklo_epi64, _mm512_and_si512,
     _mm512_mask_cmplt_epu16_mask, _mm512_mask_srli_epi16, _mm512_maskz_compress_epi16,
     _mm512_permutexvar_epi8, _mm512_set1_epi16,
 };
 
-use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS};
+use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS, ZETAS_QINV};
 use super::{N, POLYBYTES, Poly, Q, REJ_COMPRESS, REJ_COUNT};
 use crate::x86_64::{
-    Avx2, Avx512Vbmi2, load, load_i16s, load_part512, load128, load512, store, store_i16s,
-    store_part_i16s512, store128, store128_i16s,
+    Avx2, Avx512Vbmi2, load, load_halves, load_i16s, load_part512, load128, load512, store,
+    store_i16s, store_part_i16s512, store128, store128_i16s,
 };
 
 /// The kernels the running CPU has been verified to support: the tokens for
@@ -200,17 +201,6 @@ impl Kernel {
         }
     }
 }
-
-/// `ZETAS[i] * q^-1 mod 2^16`, the low-product factor of each twiddle.
-static ZETAS_QINV: [i16; 128] = {
-    let mut table = [0i16; 128];
-    let mut i = 0;
-    while i < 128 {
-        table[i] = ZETAS[i].wrapping_mul(QINV);
-        i += 1;
-    }
-    table
-};
 
 /// Per-lane twiddle factors for one layer, one row per vector pair
 /// `m in 0..8` (coefficients `32 * m .. 32 * m + 32`), with each factor's
@@ -679,17 +669,6 @@ fn tomont_add_reduce_avx2(_: Avx2, r: &mut Poly, a: &Poly) {
     // SAFETY: an `Avx2` token exists only after detection of `avx2`,
     // the feature the kernel is compiled for.
     unsafe { tomont_add_reduce_avx2_unchecked(r, a) }
-}
-
-/// The first and the last sixteen of the bytes `$bytes: &[u8; L]` as the low
-/// and high half of a vector, so that a group of 20 or 24 bytes is read
-/// without touching its neighbors.
-macro_rules! load_halves {
-    ($bytes:expr) => {{
-        let low = load128($bytes.first_chunk().expect("sixteen bytes"));
-        let high = load128($bytes.last_chunk().expect("sixteen bytes"));
-        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high)
-    }};
 }
 
 /// Maps Barrett-reduced coefficients in `[0, q]` to `[0, q)`: as unsigned

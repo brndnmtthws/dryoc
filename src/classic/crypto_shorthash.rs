@@ -82,10 +82,11 @@ mod tests {
     #[test]
     fn test_shorthash_matches_libsodium() {
         use crate::native_test_util::shorthash_siphash24;
+        use crate::utils::test_util::pattern;
 
         let key: Key = core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
         for len in [0usize, 1, 7, 8, 9, 63, 64, 65] {
-            let input: Vec<u8> = (0..len as u32).map(|i| (i * 31 % 251) as u8).collect();
+            let input = pattern(len);
             let mut output = Hash::default();
             crypto_shorthash(&mut output, &input, &key);
             let so_output = shorthash_siphash24(&input, &key);

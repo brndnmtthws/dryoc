@@ -1461,56 +1461,10 @@ fn test_dryocaead_chacha20poly1305_ietf_serde_json() {
         decoded.decrypt_to_vec(None, &nonce, &key).expect("decrypt"),
         b"message"
     );
-}
 
-#[cfg(feature = "wincode_0_6")]
-#[test]
-fn test_dryocaead_chacha20poly1305_ietf_wincode() {
-    use dryoc::dryocaead::chacha20poly1305_ietf::*;
-    use dryoc::types::*;
-
-    let key = Key::generate();
-    let nonce = Nonce::from([0x42; 12]);
-    let aead_box = VecBox::encrypt_to_vecbox(b"message", None, &nonce, &key).expect("encrypt");
-    let (tag, data) = aead_box.into_parts();
+    let (tag, data) = decoded.into_parts();
     let envelope = VecEnvelope::from_parts(nonce, tag, data);
-    let encoded = wincode::serialize(&envelope).expect("serialize");
-    let decoded: VecEnvelope = wincode::deserialize(&encoded).expect("deserialize");
-    assert_eq!(decoded.open_to_vec(None, &key).expect("open"), b"message");
-}
-
-#[cfg(all(feature = "serde", feature = "alloc"))]
-#[test]
-fn test_dryocbox_serde_json() {
-    use dryoc::dryocbox::*;
-    use dryoc::types::*;
-
-    let sender_keypair = StackKeyPair::generate();
-    let recipient_keypair = StackKeyPair::generate();
-    let nonce = Nonce::generate();
-    let message = b"hey friend";
-
-    let dryocbox: VecBox = DryocBox::encrypt(
-        message,
-        &nonce,
-        &recipient_keypair.public_key,
-        &sender_keypair.secret_key,
-    )
-    .expect("unable to encrypt");
-
-    let json = serde_json::to_string(&dryocbox).expect("doesn't serialize");
-
-    let dryocbox: VecBox = serde_json::from_str(&json).unwrap();
-
-    let decrypted: Vec<u8> = dryocbox
-        .decrypt(
-            &nonce,
-            &sender_keypair.public_key,
-            &recipient_keypair.secret_key,
-        )
-        .expect("decrypt failed");
-
-    assert_eq!(message, decrypted.as_slice());
+    assert_eq!(envelope.open_to_vec(None, &key).expect("open"), b"message");
 }
 
 #[cfg(all(feature = "serde", feature = "alloc"))]
@@ -1892,85 +1846,6 @@ fn test_dryocaead_envelope_wincode_known_answers() {
 
 #[cfg(feature = "wincode_0_6")]
 #[test]
-fn test_dryocbox_wincode() {
-    use dryoc::dryocbox::*;
-    use dryoc::types::*;
-
-    let sender_keypair = StackKeyPair::generate();
-    let recipient_keypair = StackKeyPair::generate();
-    let nonce = Nonce::generate();
-    let message = b"hey friend";
-
-    let dryocbox: VecBox = DryocBox::encrypt(
-        message,
-        &nonce,
-        &recipient_keypair.public_key,
-        &sender_keypair.secret_key,
-    )
-    .expect("unable to encrypt");
-
-    let encoded = wincode::serialize(&dryocbox).expect("doesn't serialize");
-    let dryocbox: VecBox = wincode::deserialize(&encoded).expect("doesn't deserialize");
-
-    let decrypted: Vec<u8> = dryocbox
-        .decrypt(
-            &nonce,
-            &sender_keypair.public_key,
-            &recipient_keypair.secret_key,
-        )
-        .expect("decrypt failed");
-
-    assert_eq!(message, decrypted.as_slice());
-}
-
-#[cfg(feature = "wincode_0_6")]
-#[test]
-fn test_dryocaead_wincode() {
-    use dryoc::dryocaead::*;
-    use dryoc::types::*;
-
-    let key = Key::generate();
-    let nonce = Nonce::generate();
-    let message = b"hey authenticated friend";
-    let aad = b"metadata";
-
-    let dryocaead =
-        VecBox::encrypt_to_vecbox(message, Some(aad), &nonce, &key).expect("unable to encrypt");
-    let encoded = wincode::serialize(&dryocaead).expect("doesn't serialize");
-    let dryocaead: VecBox = wincode::deserialize(&encoded).expect("doesn't deserialize");
-    let decrypted = dryocaead
-        .decrypt_to_vec(Some(aad), &nonce, &key)
-        .expect("decrypt failed");
-    assert_eq!(message, decrypted.as_slice());
-
-    let envelope = VecEnvelope::seal_to_vecbox(message, Some(aad), &key).expect("unable to seal");
-    let encoded = wincode::serialize(&envelope).expect("doesn't serialize");
-    let envelope: VecEnvelope = wincode::deserialize(&encoded).expect("doesn't deserialize");
-    let decrypted = envelope.open_to_vec(Some(aad), &key).expect("open failed");
-    assert_eq!(message, decrypted.as_slice());
-}
-
-#[cfg(feature = "wincode_0_6")]
-#[test]
-fn test_dryocbox_sealed_wincode() {
-    use dryoc::dryocbox::*;
-
-    let recipient_keypair = StackKeyPair::generate();
-    let message = b"hey sealed friend";
-
-    let dryocbox: VecBox =
-        DryocBox::seal(message, &recipient_keypair.public_key).expect("unable to seal");
-
-    let encoded = wincode::serialize(&dryocbox).expect("doesn't serialize");
-    let dryocbox: VecBox = wincode::deserialize(&encoded).expect("doesn't deserialize");
-
-    let decrypted: Vec<u8> = dryocbox.open(&recipient_keypair).expect("unable to open");
-
-    assert_eq!(message, decrypted.as_slice());
-}
-
-#[cfg(feature = "wincode_0_6")]
-#[test]
 fn test_dryocsecretbox_wincode_wire_format() {
     use dryoc::classic::crypto_secretbox::crypto_secretbox_detached;
     use dryoc::dryocsecretbox::*;
@@ -2009,29 +1884,6 @@ fn test_dryocsecretbox_wincode_wire_format() {
     assert!(wincode::deserialize::<VecBox>(&expected[..expected.len() - 1]).is_err());
 }
 
-#[cfg(feature = "wincode_0_6")]
-#[test]
-fn test_dryocsecretbox_wincode() {
-    use dryoc::dryocsecretbox::*;
-    use dryoc::types::*;
-
-    let secret_key = Key::generate();
-    let nonce = Nonce::generate();
-    let message = b"hey buddy bro";
-
-    let dryocsecretbox: VecBox =
-        DryocSecretBox::encrypt(message, &nonce, &secret_key).expect("encrypt failed");
-
-    let encoded = wincode::serialize(&dryocsecretbox).expect("doesn't serialize");
-    let dryocsecretbox: VecBox = wincode::deserialize(&encoded).expect("doesn't deserialize");
-
-    let decrypted: Vec<u8> = dryocsecretbox
-        .decrypt(&nonce, &secret_key)
-        .expect("unable to decrypt");
-
-    assert_eq!(message, decrypted.as_slice());
-}
-
 #[cfg(all(feature = "protected", any(unix, windows)))]
 #[test]
 fn test_dryocsecretbox_protected_to_bytes_from_parts() {
@@ -2051,6 +1903,11 @@ fn test_dryocsecretbox_protected_to_bytes_from_parts() {
 
     let dryocsecretbox: protected::LockedBox =
         DryocSecretBox::encrypt(&message, &nonce, &secret_key).expect("encrypt failed");
+
+    let decrypted: LockedBytes = dryocsecretbox
+        .decrypt(&nonce, &secret_key)
+        .expect("decrypt failed");
+    assert_eq!(message.as_slice(), decrypted.as_slice());
 
     // `to_bytes` writes `tag || ciphertext`, the same layout `VecBox::to_vec`
     // produces for the unprotected form.
@@ -2294,32 +2151,6 @@ fn test_dryocbox_serde_known_good() {
         .expect("decrypt failed");
 
     assert_eq!(message, decrypted.as_slice());
-}
-
-#[cfg(all(feature = "protected", any(unix, windows)))]
-#[test]
-fn test_dryocsecretbox_protected() {
-    use dryoc::dryocsecretbox::protected::*;
-    use dryoc::dryocsecretbox::*;
-
-    let secret_key = protected::Key::generate_locked()
-        .and_then(|s| s.mprotect_readonly())
-        .expect("key failed");
-
-    let nonce = protected::Nonce::generate_readonly_locked().expect("nonce failed");
-
-    let message =
-        HeapBytes::from_slice_into_readonly_locked(b"Secret message from the tooth fairy")
-            .expect("message failed");
-
-    let dryocsecretbox: protected::LockedBox =
-        DryocSecretBox::encrypt(&message, &nonce, &secret_key).expect("encrypt failed");
-
-    let decrypted: LockedBytes = dryocsecretbox
-        .decrypt(&nonce, &secret_key)
-        .expect("decrypt failed");
-
-    assert_eq!(message.as_slice(), decrypted.as_slice());
 }
 
 #[cfg(all(feature = "protected", any(unix, windows)))]

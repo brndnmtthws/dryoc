@@ -1,5 +1,7 @@
 use zeroize::Zeroize;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::classic::crypto_secretbox::{Key, Mac, Nonce};
 use crate::constant_time::verify_ct;
 use crate::error::Error;
@@ -10,6 +12,8 @@ use crate::utils::zeroize_bytes;
 /// Bytes of the first keystream block that key the MAC; the message's
 /// keystream starts at the block's remaining bytes.
 const MAC_KEY_BYTES: usize = 32;
+/// Message bytes whose keystream is the second half of the first block.
+const FRONT: usize = 64 - MAC_KEY_BYTES;
 
 /// Encrypts `input` (or `output` in place when `input` is `None`) into
 /// `output` and writes its MAC. The first keystream block (the MAC key and
@@ -21,69 +25,31 @@ fn seal(output: &mut [u8], input: Option<&[u8]>, mac: &mut Mac, nonce: &Nonce, k
     debug_assert!(input.is_none_or(|input| input.len() == output.len()));
 
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    if output.len() >= FRONT + 2 * XSalsa20::POLY_CHUNK && XSalsa20::poly_stitched() {
-        return seal_stitched(output, input, mac, nonce, key);
+    if output.len() >= FRONT + 2 * XSalsa20::POLY_CHUNK
+        && let Some(sve2) = Sve2::new()
+    {
+        return seal_stitched(sve2, output, input, mac, nonce, key);
     }
     seal_sequential(output, input, mac, nonce, key);
 }
 
-/// [`seal`] as the keystream then the MAC over the whole ciphertext.
-fn seal_sequential(
+/// Encrypts `input` (or `output` in place) into `output` with the fresh
+/// `cipher`, whose first block gives `mac_key` and the keystream of the first
+/// [`FRONT`] bytes. Inlined so that the head block stays in the caller's
+/// frame at opt-level `z` and `s` too.
+#[inline(always)]
+fn seal_head(
+    cipher: &mut XSalsa20,
     output: &mut [u8],
     input: Option<&[u8]>,
-    mac: &mut Mac,
-    nonce: &Nonce,
-    key: &Key,
+    mac_key: &mut Poly1305Key,
 ) {
-    let mut mac_key = Poly1305Key::default();
-    {
-        let mut cipher = XSalsa20::new(key, nonce);
-        let mut head = [0u8; 64];
-        let split = output.len().min(64 - MAC_KEY_BYTES);
-        let (front, rest) = output.split_at_mut(split);
-        match input {
-            Some(input) => {
-                cipher.apply_keystream_b2b_with_head(&mut head, &input[split..], rest);
-                for ((out, byte), ks) in front.iter_mut().zip(input).zip(&head[MAC_KEY_BYTES..]) {
-                    *out = byte ^ ks;
-                }
-            }
-            None => {
-                cipher.apply_keystream_with_head(&mut head, rest);
-                for (byte, ks) in front.iter_mut().zip(&head[MAC_KEY_BYTES..]) {
-                    *byte ^= ks;
-                }
-            }
-        }
-        mac_key.copy_from_slice(&head[..MAC_KEY_BYTES]);
-        zeroize_bytes(&mut head);
-    }
-
-    let mut computed_mac = Poly1305::new(&mac_key);
-    mac_key.zeroize();
-
-    computed_mac.update(output);
-    computed_mac.finalize(mac);
-}
-
-/// Message bytes whose keystream is the second half of the first block.
-#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-const FRONT: usize = 64 - MAC_KEY_BYTES;
-
-/// [`seal`] with the stitched AArch64 kernel (SVE2): the first run gives the
-/// MAC key block and the keystream of the first `FRONT + POLY_CHUNK` message
-/// bytes; every later run of whole blocks also MACs a chunk of the
-/// ciphertext before it ([`XSalsa20::apply_keystream_poly`]), and the rest
-/// is MACed at the end. The output and tag are those of [`seal`].
-#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-fn seal_stitched(output: &mut [u8], input: Option<&[u8]>, mac: &mut Mac, nonce: &Nonce, key: &Key) {
-    let first = FRONT + XSalsa20::POLY_CHUNK;
-    let mut cipher = XSalsa20::new(key, nonce);
     let mut head = [0u8; 64];
-    let (front, rest) = output[..first].split_at_mut(FRONT);
+    let split = output.len().min(FRONT);
+    let (front, rest) = output.split_at_mut(split);
     match input {
         Some(input) => {
-            cipher.apply_keystream_b2b_with_head(&mut head, &input[FRONT..first], rest);
+            cipher.apply_keystream_b2b_with_head(&mut head, &input[split..], rest);
             for ((out, byte), ks) in front.iter_mut().zip(input).zip(&head[MAC_KEY_BYTES..]) {
                 *out = byte ^ ks;
             }
@@ -95,18 +61,54 @@ fn seal_stitched(output: &mut [u8], input: Option<&[u8]>, mac: &mut Mac, nonce: 
             }
         }
     }
-    let mut mac_key = Poly1305Key::default();
     mac_key.copy_from_slice(&head[..MAC_KEY_BYTES]);
     zeroize_bytes(&mut head);
+}
+
+/// [`seal`] as the keystream then the MAC over the whole ciphertext.
+fn seal_sequential(
+    output: &mut [u8],
+    input: Option<&[u8]>,
+    mac: &mut Mac,
+    nonce: &Nonce,
+    key: &Key,
+) {
+    let mut mac_key = Poly1305Key::default();
+    seal_head(&mut XSalsa20::new(key, nonce), output, input, &mut mac_key);
+
     let mut computed_mac = Poly1305::new(&mac_key);
     mac_key.zeroize();
 
-    let (done, mac_done) = cipher.apply_keystream_poly(input, output, first, 0, &mut computed_mac);
-    match input {
-        Some(input) => cipher.apply_keystream_b2b(&input[done..], &mut output[done..]),
-        None => cipher.apply_keystream(&mut output[done..]),
-    }
-    computed_mac.update(&output[mac_done..]);
+    computed_mac.update(output);
+    computed_mac.finalize(mac);
+}
+
+/// [`seal`] with the stitched AArch64 kernel (SVE2): the first run gives the
+/// MAC key block and the keystream of the first `FRONT + POLY_CHUNK` message
+/// bytes, and [`XSalsa20::apply_keystream_poly`] encrypts the rest and MACs
+/// all of it. The output and tag are those of [`seal_sequential`].
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+fn seal_stitched(
+    sve2: Sve2,
+    output: &mut [u8],
+    input: Option<&[u8]>,
+    mac: &mut Mac,
+    nonce: &Nonce,
+    key: &Key,
+) {
+    let first = FRONT + XSalsa20::POLY_CHUNK;
+    let mut cipher = XSalsa20::new(key, nonce);
+    let mut mac_key = Poly1305Key::default();
+    seal_head(
+        &mut cipher,
+        &mut output[..first],
+        input.map(|input| &input[..first]),
+        &mut mac_key,
+    );
+    let mut computed_mac = Poly1305::new(&mac_key);
+    mac_key.zeroize();
+
+    cipher.apply_keystream_poly(sve2, input, output, first, &mut computed_mac);
     computed_mac.finalize(mac);
 }
 

@@ -200,9 +200,9 @@ pub(crate) fn crypto_sign_ed25519(
         crate::ErrorContext::SignedMessage
     );
 
-    let (sig, sm) = signed_message.split_at_mut(CRYPTO_SIGN_ED25519_BYTES);
-    let sig: &mut [u8; CRYPTO_SIGN_ED25519_BYTES] =
-        <&mut [u8; CRYPTO_SIGN_ED25519_BYTES]>::try_from(sig).unwrap();
+    let (sig, sm) = signed_message
+        .split_first_chunk_mut::<CRYPTO_SIGN_ED25519_BYTES>()
+        .expect("validated signed message length");
     sm.copy_from_slice(message);
     crypto_sign_ed25519_detached(sig, message, secret_key);
     Ok(())
@@ -228,11 +228,8 @@ pub(crate) fn crypto_sign_ed25519_detached_seed(
 
 /// Splits `(seed, public_key)`.
 fn split_secret_key(secret_key: &SecretKey) -> (&[u8; CRYPTO_SIGN_ED25519_SEEDBYTES], &PublicKey) {
-    let (seed, public_key) = secret_key.split_at(CRYPTO_SIGN_ED25519_SEEDBYTES);
-    (
-        seed.try_into().expect("32-byte seed"),
-        public_key.try_into().expect("32-byte public key"),
-    )
+    let halves = secret_key.as_chunks().0;
+    (&halves[0], &halves[1])
 }
 
 /// `None` derives the public key.
@@ -353,9 +350,9 @@ pub(crate) fn crypto_sign_ed25519_open(
         crate::ErrorContext::Message
     );
 
-    let (sig, sm) = signed_message.split_at(CRYPTO_SIGN_ED25519_BYTES);
-    let sig: &[u8; CRYPTO_SIGN_ED25519_BYTES] =
-        <&[u8; CRYPTO_SIGN_ED25519_BYTES]>::try_from(sig).unwrap();
+    let (sig, sm) = signed_message
+        .split_first_chunk::<CRYPTO_SIGN_ED25519_BYTES>()
+        .expect("validated signed message length");
     crypto_sign_ed25519_verify_detached(sig, sm, public_key)?;
     message.copy_from_slice(sm);
     Ok(())
@@ -418,20 +415,14 @@ pub(crate) fn crypto_sign_ed25519ph_final_verify(
 #[cfg(test)]
 mod regression_tests {
     use super::*;
-    use crate::classic::crypto_core::{
-        decompress_canonical_ed25519_point, ed25519_is_torsion_free,
+    use crate::classic::crypto_core::decompress_canonical_ed25519_point;
+    use crate::edwards25519::test_vectors::{
+        GROUP_ORDER, IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point,
     };
-    use crate::edwards25519::test_vectors::{IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point};
-
-    pub(super) const ED25519_GROUP_ORDER: [u8; 32] = [
-        0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde,
-        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x10,
-    ];
 
     pub(super) fn add_group_order_to_s(signature: &mut Signature) {
         let mut carry = 0u16;
-        for (s, order) in signature[32..].iter_mut().zip(ED25519_GROUP_ORDER) {
+        for (s, order) in signature[32..].iter_mut().zip(GROUP_ORDER) {
             let sum = u16::from(*s) + u16::from(order) + carry;
             *s = sum as u8;
             carry = sum >> 8;
@@ -483,7 +474,7 @@ mod regression_tests {
         let mixed_order = mixed_order_point().compress().to_bytes();
         let mixed_point = decompress_canonical_ed25519_point(&mixed_order).unwrap();
         assert!(!mixed_point.is_small_order());
-        assert!(!ed25519_is_torsion_free(&mixed_point));
+        assert!(!mixed_point.is_torsion_free());
 
         for invalid_key in [IDENTITY, NONCANONICAL_IDENTITY, mixed_order] {
             let mut output = [0xa5; CRYPTO_SCALARMULT_CURVE25519_BYTES];
@@ -513,8 +504,8 @@ mod regression_tests {
 mod vector_tests {
     use curve25519_dalek::constants::EIGHT_TORSION;
 
-    use super::regression_tests::ED25519_GROUP_ORDER;
     use super::*;
+    use crate::edwards25519::test_vectors::GROUP_ORDER;
     use crate::scalarmult_curve25519::test_vectors::field_prime_plus;
     use crate::test_prelude::*;
     use crate::utils::test_util::hex_array as hex;
@@ -631,9 +622,9 @@ mod vector_tests {
     /// `S` values a canonical verifier must refuse: `L`, `L + 1` and
     /// `2^256 - 1`.
     pub(super) fn rejected_scalars() -> [[u8; 32]; 3] {
-        let mut order_plus_one = ED25519_GROUP_ORDER;
+        let mut order_plus_one = GROUP_ORDER;
         order_plus_one[0] += 1;
-        [ED25519_GROUP_ORDER, order_plus_one, [0xff; 32]]
+        [GROUP_ORDER, order_plus_one, [0xff; 32]]
     }
 
     #[test]
@@ -897,12 +888,11 @@ mod vector_tests {
 
 #[cfg(all(test, dryoc_native_tests))]
 mod tests {
-    use base64::Engine as _;
-    use base64::engine::general_purpose;
     use curve25519_dalek::scalar::Scalar;
 
     use super::*;
     use crate::edwards25519::test_vectors::{IDENTITY, NONCANONICAL_IDENTITY, mixed_order_point};
+    use crate::native_test_util::{sign_ed25519_pk_to_curve25519, sign_ed25519_verify_detached};
     use crate::rng::copy_randombytes;
 
     #[test]
@@ -917,26 +907,13 @@ mod tests {
 
             let (so_pk, so_sk) = sign_ed25519_seed_keypair(&seed);
 
-            assert_eq!(
-                general_purpose::STANDARD.encode(pk),
-                general_purpose::STANDARD.encode(so_pk)
-            );
-            assert_eq!(
-                general_purpose::STANDARD.encode(sk),
-                general_purpose::STANDARD.encode(so_sk)
-            );
+            assert_eq!(pk, so_pk);
+            assert_eq!(sk, so_sk);
         }
     }
 
     #[test]
     fn test_key_conversion() {
-        use libsodium_sys::{
-            crypto_sign_ed25519_pk_to_curve25519 as so_crypto_sign_ed25519_pk_to_curve25519,
-            crypto_sign_ed25519_sk_to_curve25519 as so_crypto_sign_ed25519_sk_to_curve25519,
-        };
-
-        crate::native_test_util::init();
-
         for _ in 0..10 {
             let (pk, sk) = crypto_sign_ed25519_keypair();
             let mut xpk = [0u8; CRYPTO_SCALARMULT_CURVE25519_BYTES];
@@ -944,49 +921,35 @@ mod tests {
             crypto_sign_ed25519_pk_to_curve25519(&mut xpk, &pk).expect("pk failed");
             crypto_sign_ed25519_sk_to_curve25519(&mut xsk, &sk);
 
-            let mut so_xpk = [0u8; CRYPTO_SCALARMULT_CURVE25519_BYTES];
+            assert_eq!(sign_ed25519_pk_to_curve25519(&pk), Ok(xpk));
             let mut so_xsk = [0u8; CRYPTO_SCALARMULT_CURVE25519_SCALARBYTES];
+            // SAFETY: `so_xsk` is a writable 32-byte array and `sk` is 64
+            // bytes, the sizes libsodium requires.
+            let rc = unsafe {
+                libsodium_sys::crypto_sign_ed25519_sk_to_curve25519(
+                    so_xsk.as_mut_ptr(),
+                    sk.as_ptr(),
+                )
+            };
+            assert_eq!(rc, 0);
 
-            unsafe {
-                so_crypto_sign_ed25519_pk_to_curve25519(so_xpk.as_mut_ptr(), pk.as_ptr());
-                so_crypto_sign_ed25519_sk_to_curve25519(so_xsk.as_mut_ptr(), sk.as_ptr());
-            }
-
-            assert_eq!(
-                general_purpose::STANDARD.encode(xpk),
-                general_purpose::STANDARD.encode(so_xpk)
-            );
-            assert_eq!(
-                general_purpose::STANDARD.encode(xsk),
-                general_purpose::STANDARD.encode(so_xsk)
-            );
+            assert_eq!(xsk, so_xsk);
         }
     }
 
     #[test]
     fn test_invalid_public_key_conversion_compatibility() {
-        use libsodium_sys::crypto_sign_ed25519_pk_to_curve25519 as sodium_convert;
-
-        crate::native_test_util::init();
-
         let mixed_order = mixed_order_point().compress().to_bytes();
 
         for invalid_key in [IDENTITY, NONCANONICAL_IDENTITY, mixed_order] {
             let mut output = [0u8; CRYPTO_SCALARMULT_CURVE25519_BYTES];
-            let dryoc_result = crypto_sign_ed25519_pk_to_curve25519(&mut output, &invalid_key);
-            let sodium_result =
-                unsafe { sodium_convert(output.as_mut_ptr(), invalid_key.as_ptr()) };
-            assert!(dryoc_result.is_err());
-            assert_eq!(sodium_result, -1);
+            assert!(crypto_sign_ed25519_pk_to_curve25519(&mut output, &invalid_key).is_err());
+            assert!(sign_ed25519_pk_to_curve25519(&invalid_key).is_err());
         }
     }
 
     #[test]
     fn test_noncanonical_signature_scalar_compatibility() {
-        use libsodium_sys::crypto_sign_verify_detached as sodium_verify;
-
-        crate::native_test_util::init();
-
         let message = b"malleability regression";
         let (public_key, secret_key) = crypto_sign_ed25519_seed_keypair(&[7u8; 32]);
         let mut signature = [0u8; CRYPTO_SIGN_ED25519_BYTES];
@@ -994,33 +957,11 @@ mod tests {
         super::regression_tests::add_group_order_to_s(&mut signature);
 
         assert!(crypto_sign_ed25519_verify_detached(&signature, message, &public_key).is_err());
-        let sodium_result = unsafe {
-            sodium_verify(
-                signature.as_ptr(),
-                message.as_ptr(),
-                message.len() as u64,
-                public_key.as_ptr(),
-            )
-        };
-        assert_eq!(sodium_result, -1);
-    }
-
-    fn sodium_verify_detached(
-        signature: &Signature,
-        message: &[u8],
-        public_key: &PublicKey,
-    ) -> bool {
-        crate::native_test_util::init();
-        let result = unsafe {
-            libsodium_sys::crypto_sign_verify_detached(
-                signature.as_ptr(),
-                message.as_ptr(),
-                message.len() as u64,
-                public_key.as_ptr(),
-            )
-        };
-        assert!(result == 0 || result == -1);
-        result == 0
+        assert!(!sign_ed25519_verify_detached(
+            &signature,
+            message,
+            &public_key
+        ));
     }
 
     /// libsodium (1.0.18 and later: `sc25519_is_canonical`,
@@ -1032,14 +973,18 @@ mod tests {
         let (public_key, secret_key) = crypto_sign_ed25519_seed_keypair(&[15u8; 32]);
         let mut signature = [0u8; CRYPTO_SIGN_ED25519_BYTES];
         crypto_sign_ed25519_detached(&mut signature, message, &secret_key);
-        assert!(sodium_verify_detached(&signature, message, &public_key));
+        assert!(sign_ed25519_verify_detached(
+            &signature,
+            message,
+            &public_key
+        ));
 
         for s in super::vector_tests::rejected_scalars() {
             let mut bad_s = signature;
             bad_s[32..].copy_from_slice(&s);
             assert!(crypto_sign_ed25519_verify_detached(&bad_s, message, &public_key).is_err());
             assert!(
-                !sodium_verify_detached(&bad_s, message, &public_key),
+                !sign_ed25519_verify_detached(&bad_s, message, &public_key),
                 "S {s:02x?}"
             );
         }
@@ -1049,13 +994,13 @@ mod tests {
             bad_r[..32].copy_from_slice(&encoding);
             assert!(crypto_sign_ed25519_verify_detached(&bad_r, message, &public_key).is_err());
             assert!(
-                !sodium_verify_detached(&bad_r, message, &public_key),
+                !sign_ed25519_verify_detached(&bad_r, message, &public_key),
                 "R {encoding:02x?}"
             );
 
             assert!(crypto_sign_ed25519_verify_detached(&signature, message, &encoding).is_err());
             assert!(
-                !sodium_verify_detached(&signature, message, &encoding),
+                !sign_ed25519_verify_detached(&signature, message, &encoding),
                 "A {encoding:02x?}"
             );
         }
@@ -1091,13 +1036,6 @@ mod tests {
 
         let r = Scalar::from_bytes_mod_order([17u8; 32]);
         let big_r = (ED25519_BASEPOINT_TABLE * &r).compress().to_bytes();
-        let challenge = |big_r: &[u8; 32], key: &[u8; 32], message: &[u8]| {
-            let mut hasher = Sha512::new();
-            hasher.update(big_r);
-            hasher.update(key);
-            hasher.update(message);
-            Scalar::from_bytes_mod_order_wide(&hasher.finalize())
-        };
         let (message, k) = (0u32..)
             .map(|i| {
                 let message = format!("mixed order {i}").into_bytes();
@@ -1111,7 +1049,9 @@ mod tests {
         signature[32..].copy_from_slice((r + k * a).as_bytes());
 
         assert!(crypto_sign_ed25519_verify_detached(&signature, &message, &mixed_key).is_ok());
-        assert!(sodium_verify_detached(&signature, &message, &mixed_key));
+        assert!(sign_ed25519_verify_detached(
+            &signature, &message, &mixed_key
+        ));
 
         // A torsion component in R: the challenge commits to the encoding of
         // R + T, but [S]B - [k]A is R.
@@ -1125,7 +1065,11 @@ mod tests {
             crypto_sign_ed25519_verify_detached(&signature, &message, &public_key),
             Err(Error::AuthenticationFailed)
         ));
-        assert!(!sodium_verify_detached(&signature, &message, &public_key));
+        assert!(!sign_ed25519_verify_detached(
+            &signature,
+            &message,
+            &public_key
+        ));
     }
 
     /// Signatures whose key and `R` have any torsion component are accepted
@@ -1160,7 +1104,7 @@ mod tests {
                     assert_eq!(ours, cancels, "key {i}, R {j}, message {n}");
                     assert_eq!(
                         ours,
-                        sodium_verify_detached(&signature, &message, &public_key),
+                        sign_ed25519_verify_detached(&signature, &message, &public_key),
                         "key {i}, R {j}, message {n}"
                     );
                     accepted += usize::from(ours);

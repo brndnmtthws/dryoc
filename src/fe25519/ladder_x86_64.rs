@@ -14,21 +14,15 @@ use core::arch::x86_64::{
 use zeroize::Zeroize;
 
 use super::Fe;
-use super::ifma::{MASK51, carry, column, limbs, mul_add, perm, times19};
-use crate::scalarmult_curve25519::clamp_scalar;
+use super::ifma::{MASK51, carry, column, limbs, mul_add, perm, signed_sum, times19};
+use crate::scalarmult_curve25519::{clamp_scalar, final_doublings};
 use crate::x86_64::Avx512Ifma;
 
-// For each pair (x, z), form (x + z, x - z). The inputs are weakly
-// reduced, so adding 2p before subtracting cannot underflow. One carry
-// pass on those sums/differences (limbs below 2^53) gets below 2^52 for IFMA.
+// For each pair (x, z), form (x + z, x - z), carried into valid IFMA inputs.
 macro_rules! add_sub {
     ($v:ident) => {
-        carry!(limbs!(i => {
-            let x = perm!($v[i]; 0, 0, 2, 2);
-            let z = perm!($v[i]; 1, 1, 3, 3);
-            let bias = _mm512_set1_epi64((2 * (MASK51 - if i == 0 { 18 } else { 0 })) as i64);
-            _mm512_add_epi64(x, _mm512_mask_sub_epi64(z, 0xaa, bias, z))
-        }))
+        carry!(limbs!(i => signed_sum!(i,
+            perm!($v[i]; 0, 0, 2, 2), perm!($v[i]; 1, 1, 3, 3), 0xaa)))
     };
 }
 
@@ -88,13 +82,7 @@ fn ladder_xz_unchecked(n: &[u8; 32], p: &[u8; 32], out: &mut (Fe, Fe)) {
     out.1 = Fe(limbs!(i => _mm_extract_epi64::<1>(_mm512_castsi512_si128(xz[i])) as u64));
     // The three low bits of a clamped scalar are zero, so only the
     // doubling contributes to the final result; the other lanes are dead.
-    for _ in 0..3 {
-        let aa = out.0.add(&out.1).square();
-        let bb = out.0.sub(&out.1).square();
-        let e = aa.sub(&bb);
-        out.0 = aa.mul(&bb);
-        out.1 = e.mul(&e.mul_121666_add(&bb));
-    }
+    final_doublings!(out.0, out.1);
     clamped.zeroize();
 }
 

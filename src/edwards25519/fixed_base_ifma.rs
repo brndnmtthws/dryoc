@@ -8,19 +8,8 @@ use zeroize::Zeroize;
 
 use super::{Niels, Point, TABLES, radix16, select};
 use crate::fe25519::Fe;
-use crate::fe25519::ifma::{MASK51, carry, column, limbs, mul_add, perm, times19};
+use crate::fe25519::ifma::{MASK51, carry, column, limbs, mul_add, perm, signed_sum, times19};
 use crate::x86_64::{Avx512Ifma, store_words512};
-
-/// Computes `L + R` or `L - R` lane-wise on weakly reduced operands, adding
-/// `2p` in the subtracting lanes first. Both results are below 2^53 per
-/// limb; one carry pass makes them valid IFMA inputs (below 2^52).
-macro_rules! signed_sum {
-    ($i:ident, $l:expr, $r:expr, $neg:literal) => {{
-        let bias = _mm512_set1_epi64((2 * (MASK51 - if $i == 0 { 18 } else { 0 })) as i64);
-        let r = $r;
-        _mm512_add_epi64($l, _mm512_mask_sub_epi64(r, $neg, bias, r))
-    }};
-}
 
 #[target_feature(enable = "avx512f,avx512ifma")]
 fn mul_base_unchecked(scalar: &[u8; 32]) -> Point {

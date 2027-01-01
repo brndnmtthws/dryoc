@@ -354,6 +354,19 @@ pub(crate) fn load128(bytes: &[u8; 16]) -> __m128i {
     unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
 }
 
+/// The first and the last sixteen of the bytes `$bytes: &[u8; L]` as the low
+/// and high half of a vector, so that a group of 20 or 24 bytes is read
+/// without touching its neighbors.
+macro_rules! load_halves {
+    ($bytes:expr) => {{
+        use ::core::arch::x86_64::{_mm256_castsi128_si256, _mm256_inserti128_si256};
+        let low = $crate::x86_64::load128($bytes.first_chunk().expect("sixteen bytes"));
+        let high = $crate::x86_64::load128($bytes.last_chunk().expect("sixteen bytes"));
+        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(low), high)
+    }};
+}
+pub(crate) use load_halves;
+
 /// Stores a vector as sixteen bytes.
 #[inline]
 #[target_feature(enable = "avx2")]
@@ -866,19 +879,6 @@ macro_rules! finish_lanes512 {
     }};
 }
 pub(crate) use finish_lanes512;
-
-/// XORs the keystream of a finished scalar block into `extra`: `x` holds
-/// the words after the rounds and `initial` the block's input, added back
-/// word by word (the feed-forward) before the XOR. Spelled out with
-/// [`each_word`](crate::stream::each_word): at opt-level `z` a three-way
-/// `zip` over them was out of line and took both blocks' addresses.
-#[inline(always)]
-pub(crate) fn xor_scalar_words(x: &[u32; 16], initial: &[u32; 16], extra: &mut [u8; 64]) {
-    let extra = extra.as_chunks_mut::<4>().0;
-    crate::stream::each_word!(I, {
-        extra[I] = (u32::from_le_bytes(extra[I]) ^ x[I].wrapping_add(initial[I])).to_le_bytes();
-    });
-}
 
 /// Reference checks shared by the ChaCha20 and Salsa20 AVX-512 kernel tests.
 #[cfg(test)]

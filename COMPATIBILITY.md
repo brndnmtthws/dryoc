@@ -4,10 +4,11 @@ dryoc's Classic API (`src/classic/`, `crypto_*`) matches libsodium's wire
 formats and function semantics, so supported operations interoperate:
 ciphertexts, hashes, signatures, KEM transcripts, and secretstream flows
 produced by one verify and decrypt under the other. Constants match
-libsodium (`src/constants.rs` asserts equality against libsodium's headers
-in the native tests). Native compatibility tests (`#[cfg(dryoc_native_tests)]`
-throughout `src/`, via the `libsodium-sys-stable` dev-dependency and the
-wrappers in `src/native_test_util.rs`) check dryoc against libsodium 1.0.23.
+libsodium (in the native tests, `src/constants.rs` asserts equality with the
+values libsodium's getter functions return). Native compatibility tests
+(`#[cfg(dryoc_native_tests)]` throughout `src/`, via the `libsodium-sys-stable`
+dev-dependency and the wrappers in `src/native_test_util.rs`) check dryoc
+against libsodium 1.0.23.
 
 The exceptions are deliberate, documented at each function, and summarized
 here.

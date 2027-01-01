@@ -149,7 +149,7 @@ pub fn crypto_kem_mlkem768_dec(
     mlkem::decapsulate(Arith::detect(), shared_secret, ciphertext, secret_key);
 }
 
-/// Cross-checks against libsodium 1.0.22's ML-KEM-768.
+/// Cross-checks against libsodium's ML-KEM-768.
 #[cfg(all(test, dryoc_native_tests))]
 pub(crate) mod native_tests {
     use super::*;

@@ -89,7 +89,7 @@
 //! | `base64` | Yes | Password-hash string formatting helpers. |
 //! | `serde` | Yes | Serde serialization support for keys, nonces, and containers. |
 //! | `wincode_0_6` | No | `wincode` 0.6 `SchemaRead`/`SchemaWrite` impls for the `Vec`-backed `DryocBox`, `DryocSecretBox`, and `DryocAead` box and envelope types. |
-//! | `simd_backend` | No | Portable SIMD on nightly; replaces the native BLAKE2b implementation. Not needed for native SIMD. |
+//! | `simd_backend` | No | Portable SIMD on nightly: replaces the native BLAKE2b implementation, and serves Argon2, Poly1305 and XSalsa20 where they have no native kernel. Not needed for native SIMD. |
 //! | `nightly` | No | Nightly compiler features for portable SIMD and documentation feature annotations. |
 //!
 //! ## Security Notes
@@ -155,16 +155,15 @@ mod test_prelude {
     pub(crate) use alloc::string::{String, ToString};
     pub(crate) use alloc::vec::Vec;
 }
-#[cfg(test)]
-#[path = "../tests/support/vectors.rs"]
-mod test_vectors;
 #[cfg(any(
     all(feature = "protected", any(unix, windows)),
     all(doc, not(doctest), feature = "std")
 ))]
 #[cfg_attr(all(feature = "nightly", doc), doc(cfg(feature = "protected")))]
-#[macro_use]
 pub mod protected;
+#[cfg(test)]
+#[path = "../tests/support/vectors.rs"]
+mod test_vectors;
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod aarch64;
@@ -208,7 +207,6 @@ pub mod classic {
     //! envelope](crate::dryocaead) that manages nonces for you.
     pub(crate) mod crypto_aead_chacha20poly1305_impl;
     pub(crate) mod crypto_auth_hmac_impl;
-    mod crypto_box_impl;
     mod crypto_secretbox_impl;
     mod generichash_blake2b;
 

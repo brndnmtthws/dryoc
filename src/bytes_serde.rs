@@ -15,16 +15,6 @@ macro_rules! impl_serialize_bytes {
             }
         }
     };
-    ($ty:ty) => {
-        impl Serialize for $ty {
-            fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-            where
-                S: Serializer,
-            {
-                serializer.serialize_bytes(self.as_slice())
-            }
-        }
-    };
 }
 
 /// Implements [`Deserialize`] for a fixed-size byte container, accepting a
@@ -101,105 +91,6 @@ macro_rules! impl_deserialize_fixed {
     };
 }
 
-/// Implements [`Deserialize`] for a variable-length byte container, accepting
-/// a byte string or a sequence of bytes.
-///
-/// * `$ty`: the container type, with a fallible `try_resize(new_len, value)`.
-/// * `$new`: builds an empty `$ty` as a `Result<$ty, crate::error::Error>`.
-///
-/// Allocation and locking failures are returned as deserialization errors.
-// Only the `protected` module below uses this macro.
-#[cfg(any(
-    all(feature = "protected", any(unix, windows)),
-    all(doc, not(doctest), feature = "std")
-))]
-macro_rules! impl_deserialize_bytes {
-    ($ty:ty, $new:expr) => {
-        impl<'de> Deserialize<'de> for $ty {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                struct BytesVisitor;
-
-                impl<'de> Visitor<'de> for BytesVisitor {
-                    type Value = $ty;
-
-                    fn expecting(&self, formatter: &mut core::fmt::Formatter) -> core::fmt::Result {
-                        write!(formatter, "bytes")
-                    }
-
-                    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-                    where
-                        A: SeqAccess<'de>,
-                    {
-                        let mut arr = $new.map_err(A::Error::custom)?;
-                        // The size hint comes from the input, so it only sizes
-                        // a bounded first allocation; the buffer then doubles
-                        // as elements arrive and is trimmed once at the end.
-                        let initial = seq.size_hint().unwrap_or(0).min(MAX_PREALLOCATION);
-                        arr.try_resize(initial, 0).map_err(A::Error::custom)?;
-                        let mut len: usize = 0;
-
-                        while let Some(elem) = seq.next_element()? {
-                            if len == arr.len() {
-                                let grown = len
-                                    .checked_mul(2)
-                                    .ok_or_else(|| A::Error::custom("byte sequence is too long"))?
-                                    .max(MIN_GROWTH);
-                                arr.try_resize(grown, 0).map_err(A::Error::custom)?;
-                            }
-                            arr[len] = elem;
-                            len += 1;
-                        }
-
-                        arr.try_resize(len, 0).map_err(A::Error::custom)?;
-
-                        Ok(arr)
-                    }
-
-                    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
-                    where
-                        E: Error,
-                    {
-                        let mut arr = $new.map_err(E::custom)?;
-                        arr.try_resize(v.len(), 0).map_err(E::custom)?;
-                        arr.copy_from_slice(v);
-                        Ok(arr)
-                    }
-
-                    /// Wipes the owned buffer that the deserializer handed
-                    /// over, which would otherwise be freed with its bytes.
-                    fn visit_byte_buf<E>(self, v: alloc::vec::Vec<u8>) -> Result<Self::Value, E>
-                    where
-                        E: Error,
-                    {
-                        let v = zeroize::Zeroizing::new(v);
-                        self.visit_bytes(&v)
-                    }
-                }
-
-                deserializer.deserialize_bytes(BytesVisitor)
-            }
-        }
-    };
-}
-
-/// The largest allocation a sequence's (untrusted) size hint can request
-/// before any of its elements have been read.
-#[cfg(any(
-    all(feature = "protected", any(unix, windows)),
-    all(doc, not(doctest), feature = "std")
-))]
-const MAX_PREALLOCATION: usize = 4096;
-
-/// The smallest capacity a growing sequence buffer is resized to.
-#[cfg(any(
-    all(feature = "protected", any(unix, windows)),
-    all(doc, not(doctest), feature = "std")
-))]
-const MIN_GROWTH: usize = 64;
-
 impl_serialize_bytes!([const LENGTH: usize] StackByteArray<LENGTH>);
 
 impl_deserialize_fixed!(
@@ -220,6 +111,98 @@ mod protected {
     use super::*;
     use crate::protected::*;
 
+    /// Implements [`Deserialize`] for a variable-length byte container,
+    /// accepting a byte string or a sequence of bytes.
+    ///
+    /// * `$ty`: the container type, with a fallible `try_resize(new_len,
+    ///   value)`.
+    /// * `$new`: builds an empty `$ty` as a `Result<$ty, crate::error::Error>`.
+    ///
+    /// Allocation and locking failures are returned as deserialization errors.
+    macro_rules! impl_deserialize_bytes {
+        ($ty:ty, $new:expr) => {
+            impl<'de> Deserialize<'de> for $ty {
+                fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+                where
+                    D: Deserializer<'de>,
+                {
+                    struct BytesVisitor;
+
+                    impl<'de> Visitor<'de> for BytesVisitor {
+                        type Value = $ty;
+
+                        fn expecting(
+                            &self,
+                            formatter: &mut core::fmt::Formatter,
+                        ) -> core::fmt::Result {
+                            write!(formatter, "bytes")
+                        }
+
+                        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                        where
+                            A: SeqAccess<'de>,
+                        {
+                            let mut arr = $new.map_err(A::Error::custom)?;
+                            // The size hint comes from the input, so it only sizes
+                            // a bounded first allocation; the buffer then doubles
+                            // as elements arrive and is trimmed once at the end.
+                            let initial = seq.size_hint().unwrap_or(0).min(MAX_PREALLOCATION);
+                            arr.try_resize(initial, 0).map_err(A::Error::custom)?;
+                            let mut len: usize = 0;
+
+                            while let Some(elem) = seq.next_element()? {
+                                if len == arr.len() {
+                                    let grown = len
+                                        .checked_mul(2)
+                                        .ok_or_else(|| {
+                                            A::Error::custom("byte sequence is too long")
+                                        })?
+                                        .max(MIN_GROWTH);
+                                    arr.try_resize(grown, 0).map_err(A::Error::custom)?;
+                                }
+                                arr[len] = elem;
+                                len += 1;
+                            }
+
+                            arr.try_resize(len, 0).map_err(A::Error::custom)?;
+
+                            Ok(arr)
+                        }
+
+                        fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+                        where
+                            E: Error,
+                        {
+                            let mut arr = $new.map_err(E::custom)?;
+                            arr.try_resize(v.len(), 0).map_err(E::custom)?;
+                            arr.copy_from_slice(v);
+                            Ok(arr)
+                        }
+
+                        /// Wipes the owned buffer that the deserializer handed
+                        /// over, which would otherwise be freed with its bytes.
+                        fn visit_byte_buf<E>(self, v: alloc::vec::Vec<u8>) -> Result<Self::Value, E>
+                        where
+                            E: Error,
+                        {
+                            let v = zeroize::Zeroizing::new(v);
+                            self.visit_bytes(&v)
+                        }
+                    }
+
+                    deserializer.deserialize_bytes(BytesVisitor)
+                }
+            }
+        };
+    }
+
+    /// The largest allocation a sequence's (untrusted) size hint can request
+    /// before any of its elements have been read.
+    const MAX_PREALLOCATION: usize = 4096;
+
+    /// The smallest capacity a growing sequence buffer is resized to.
+    const MIN_GROWTH: usize = 64;
+
     impl_serialize_bytes!([const LENGTH: usize] HeapByteArray<LENGTH>);
 
     impl_serialize_bytes!([const LENGTH: usize] Locked<HeapByteArray<LENGTH>>);
@@ -230,11 +213,11 @@ mod protected {
         |v| HeapByteArray::<LENGTH>::try_from(v).map_err(E::custom)
     );
 
-    impl_serialize_bytes!(HeapBytes);
+    impl_serialize_bytes!([] HeapBytes);
 
-    impl_serialize_bytes!(LockedBytes);
+    impl_serialize_bytes!([] LockedBytes);
 
-    impl_serialize_bytes!(LockedRO<HeapBytes>);
+    impl_serialize_bytes!([] LockedRO<HeapBytes>);
 
     impl_deserialize_bytes!(
         HeapBytes,

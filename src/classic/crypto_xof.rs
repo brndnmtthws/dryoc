@@ -274,10 +274,7 @@ mod tests {
     fn test_crypto_xof_matches_libsodium() {
         use crate::keccak::{RATE_128, RATE_256};
         use crate::native_test_util as sodium;
-
-        fn pattern(len: usize) -> Vec<u8> {
-            (0..len as u32).map(|i| (i * 31 % 251) as u8).collect()
-        }
+        use crate::utils::test_util::pattern;
 
         macro_rules! check {
             (

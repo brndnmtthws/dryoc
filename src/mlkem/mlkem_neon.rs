@@ -28,7 +28,7 @@
 //!
 //! Zeroization: the kernels load rows of the caller's polynomial, transform
 //! them in vector registers and store them back in place. The polynomials
-//! belong to [`super`], which keeps secret ones in `Zeroizing` buffers or
+//! belong to [`super`], which keeps secret ones in `WideZeroizing` buffers or
 //! wipes them explicitly. The NTT's vector arrays are indexed only by
 //! constants (see [`ntt_unchecked`]) and stay in registers and spill slots.
 //! Rust cannot reliably wipe those, and wiping them would force them into
@@ -50,165 +50,10 @@ use core::arch::aarch64::{
     vzip1q_s16, vzip1q_s32, vzip2q_s16, vzip2q_s32,
 };
 
-use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS};
+use super::mlkem_soft::{BARRETT_V, INVNTT_F, QINV, R2, ZETAS, ZETAS_QINV};
+use super::vec128::{BASEMUL, INVNTT_LEN2, INVNTT_LEN4, NTT_LEN2, NTT_LEN4, Twiddle, pairs, rows};
 use super::{N, Poly, Q, REJ_COMPRESS, REJ_COUNT};
 use crate::aarch64::Neon;
-
-/// A kernel the running CPU has been verified to support: it holds the
-/// [`Neon`] token that makes its methods' calls into the
-/// `#[target_feature(enable = "neon")]` kernels safe.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Kernel(Neon);
-
-/// The NEON kernel, if the running CPU supports it.
-#[inline]
-pub(super) fn detect() -> Option<Kernel> {
-    Neon::new().map(Kernel)
-}
-
-impl Kernel {
-    /// Every kernel the running CPU supports.
-    #[cfg(test)]
-    pub(super) fn all() -> alloc::vec::Vec<Kernel> {
-        detect().into_iter().collect()
-    }
-
-    #[inline]
-    pub(super) fn ntt(self, r: &mut Poly) {
-        ntt(self.0, r)
-    }
-
-    #[inline]
-    pub(super) fn invntt_tomont(self, r: &mut Poly) {
-        invntt_tomont(self.0, r)
-    }
-
-    #[inline]
-    pub(super) fn basemul_acc<const K: usize>(self, r: &mut Poly, a: &[Poly; K], b: &[Poly; K]) {
-        basemul_rows(self.0, [r], [a], b)
-    }
-
-    #[inline]
-    pub(super) fn basemul_rows<const K: usize, const R: usize>(
-        self,
-        r: [&mut Poly; R],
-        a: [&[Poly; K]; R],
-        b: &[Poly; K],
-    ) {
-        basemul_rows(self.0, r, a, b)
-    }
-
-    #[inline]
-    pub(super) fn reduce(self, r: &mut Poly) {
-        reduce(self.0, r)
-    }
-
-    /// `super::poly_to_msg` of a Barrett-reduced polynomial.
-    #[inline]
-    pub(super) fn poly_to_msg(self, m: &mut [u8; 32], a: &Poly) {
-        poly_to_msg(self.0, m, a)
-    }
-
-    /// `super::decompress_u` on the coefficients as rows of eight, from ten
-    /// bytes each.
-    #[inline]
-    pub(super) fn decompress10(self, rows: &mut [[i16; 8]], bytes: &[u8]) {
-        decompress10(self.0, rows, bytes)
-    }
-
-    /// `super::compress_u` on the coefficients as rows of sixteen, to twenty
-    /// bytes each.
-    #[inline]
-    pub(super) fn compress10(self, bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
-        compress10(self.0, bytes, rows)
-    }
-
-    /// `super::compress_v`.
-    #[inline]
-    pub(super) fn compress4(self, bytes: &mut [u8; 128], a: &Poly) {
-        compress4(self.0, bytes, a)
-    }
-
-    #[inline]
-    pub(super) fn add_reduce<const M: usize>(self, r: &mut Poly, addends: [&Poly; M]) {
-        add_reduce(self.0, r, addends)
-    }
-
-    #[inline]
-    pub(super) fn tomont_add_reduce(self, r: &mut Poly, a: &Poly) {
-        tomont_add_reduce(self.0, r, a)
-    }
-
-    /// The bulk of `super::rej_uniform`: samples from the start of `bytes`
-    /// while whole eight-candidate groups fit, and returns how many bytes it
-    /// consumed (a multiple of three) for the scalar loop to finish.
-    #[inline]
-    pub(super) fn rej_uniform(self, poly: &mut Poly, filled: &mut usize, bytes: &[u8]) -> usize {
-        rej_uniform(self.0, poly, filled, bytes)
-    }
-}
-
-/// Per-lane twiddle factors with their Montgomery multipliers `zeta * q^-1
-/// mod 2^16`, so a product by a twiddle needs no low multiply by `q^-1`.
-#[derive(Clone, Copy)]
-struct Twiddle {
-    zeta: [i16; 8],
-    zeta_qinv: [i16; 8],
-}
-
-/// `ZETAS[i] * q^-1 mod 2^16`, for the layers that use one twiddle per
-/// vector.
-const ZETAS_QINV: [i16; 128] = {
-    let mut table = [0; 128];
-    let mut i = 0;
-    while i < 128 {
-        table[i] = ZETAS[i].wrapping_mul(QINV);
-        i += 1;
-    }
-    table
-};
-
-/// Sixteen per-lane twiddle vectors, one per pair of coefficient vectors
-/// `p`: lane `l` holds `ZETAS[base + i]` (or `ZETAS[base - i]` when
-/// `descending`) for `i = step * p + l / (8 / step)`, i.e. `step` twiddles
-/// per pair, each repeated over `8 / step` lanes; with `alternate`, odd
-/// lanes are negated.
-const fn twiddles(base: usize, step: usize, descending: bool, alternate: bool) -> [Twiddle; 16] {
-    let mut table = [Twiddle {
-        zeta: [0; 8],
-        zeta_qinv: [0; 8],
-    }; 16];
-    let mut p = 0;
-    while p < 16 {
-        let mut l = 0;
-        while l < 8 {
-            let i = step * p + l / (8 / step);
-            let zeta = ZETAS[if descending { base - i } else { base + i }];
-            let zeta = if alternate && l % 2 == 1 { -zeta } else { zeta };
-            table[p].zeta[l] = zeta;
-            table[p].zeta_qinv[l] = zeta.wrapping_mul(QINV);
-            l += 1;
-        }
-        p += 1;
-    }
-    table
-}
-
-/// Forward layer `len = 4` on the pair regrouped as `[0..4, 8..12]` and
-/// `[4..8, 12..16]`: blocks `2p` and `2p + 1`.
-const NTT_LEN4: [Twiddle; 16] = twiddles(32, 2, false, false);
-/// Forward layer `len = 2` on the pair regrouped as 32-bit lanes `[0, 4, 8,
-/// 12]` and `[2, 6, 10, 14]`: blocks `4p .. 4p + 4`.
-const NTT_LEN2: [Twiddle; 16] = twiddles(64, 4, false, false);
-/// Inverse layer `len = 2`, same grouping as [`NTT_LEN2`], twiddles from the
-/// top of the table down.
-const INVNTT_LEN2: [Twiddle; 16] = twiddles(127, 4, true, false);
-/// Inverse layer `len = 4`, same grouping as [`NTT_LEN4`].
-const INVNTT_LEN4: [Twiddle; 16] = twiddles(63, 2, true, false);
-/// Base multiplication on the even/odd coefficients of sixteen: lane `m` is
-/// the degree-one residue `m`, of group `4p + m / 2`, whose modulus is
-/// `X^2 - zeta` for even `m` and `X^2 + zeta` for odd `m`.
-const BASEMUL: [Twiddle; 16] = twiddles(64, 4, false, true);
 
 /// Loads eight coefficients (`ldr q`).
 #[inline]
@@ -287,7 +132,7 @@ fn add_reduce_unchecked<const M: usize>(r: &mut Poly, addends: [&Poly; M]) {
 
 /// [`add_reduce_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn add_reduce<const M: usize>(_: Neon, r: &mut Poly, addends: [&Poly; M]) {
+pub(super) fn add_reduce<const M: usize>(_: Neon, r: &mut Poly, addends: [&Poly; M]) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { add_reduce_unchecked::<M>(r, addends) }
@@ -306,7 +151,7 @@ fn tomont_add_reduce_unchecked(r: &mut Poly, a: &Poly) {
 
 /// [`tomont_add_reduce_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn tomont_add_reduce(_: Neon, r: &mut Poly, a: &Poly) {
+pub(super) fn tomont_add_reduce(_: Neon, r: &mut Poly, a: &Poly) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { tomont_add_reduce_unchecked(r, a) }
@@ -314,7 +159,7 @@ fn tomont_add_reduce(_: Neon, r: &mut Poly, a: &Poly) {
 
 /// [`reduce_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn reduce(_: Neon, r: &mut Poly) {
+pub(super) fn reduce(_: Neon, r: &mut Poly) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { reduce_unchecked(r) }
@@ -474,12 +319,6 @@ macro_rules! invntt_pair {
     }};
 }
 
-/// The polynomial as 32 rows of eight coefficients.
-#[inline]
-fn rows(r: &mut Poly) -> &mut [[i16; 8]; 32] {
-    r.as_chunks_mut::<8>().0.try_into().unwrap()
-}
-
 /// The eight rows `$rows[$j + $s * m]`, `m in 0..8`, as vectors. Spelled
 /// out so every index into the vectors is a constant; see [`ntt_unchecked`].
 macro_rules! load_rows {
@@ -567,7 +406,7 @@ fn ntt_unchecked(r: &mut Poly) {
 
 /// [`ntt_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn ntt(_: Neon, r: &mut Poly) {
+pub(super) fn ntt(_: Neon, r: &mut Poly) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { ntt_unchecked(r) }
@@ -641,16 +480,10 @@ fn invntt_tomont_unchecked(r: &mut Poly) {
 
 /// [`invntt_tomont_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn invntt_tomont(_: Neon, r: &mut Poly) {
+pub(super) fn invntt_tomont(_: Neon, r: &mut Poly) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { invntt_tomont_unchecked(r) }
-}
-
-/// The polynomial as sixteen pairs of rows of eight coefficients.
-#[inline]
-fn pairs(r: &Poly) -> &[[[i16; 8]; 2]; 16] {
-    r.as_chunks::<8>().0.as_chunks::<2>().0.try_into().unwrap()
 }
 
 /// The Montgomery reductions `(x - lo(x * q^-1) * q) / 2^16` of the 32-bit
@@ -729,7 +562,7 @@ fn accumulate(sums: (int32x4_t, int32x4_t), a: int16x8_t, b: int16x8_t) -> (int3
 
 /// [`basemul_rows_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn basemul_rows<const K: usize, const R: usize>(
+pub(super) fn basemul_rows<const K: usize, const R: usize>(
     _: Neon,
     r: [&mut Poly; R],
     a: [&[Poly; K]; R],
@@ -740,25 +573,19 @@ fn basemul_rows<const K: usize, const R: usize>(
     unsafe { basemul_rows_unchecked::<K, R>(r, a, b) }
 }
 
-/// Byte gather that puts candidate `j` of twelve bytes (two per three
-/// bytes) in 16-bit lane `j`: bytes `3j/2, 3j/2 + 1`, still to be masked
-/// (even `j`) or shifted right by four (odd `j`).
-const REJ_GATHER: [u8; 16] = [0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11];
-/// Per-lane shifts for [`REJ_GATHER`]'s lanes: odd candidates are the high
-/// twelve bits of their pair.
-const REJ_SHIFT: [i16; 8] = [0, -4, 0, -4, 0, -4, 0, -4];
-/// Lane `j`'s bit in the acceptance mask.
-const REJ_BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+/// Lane `j`'s bit in a mask of eight lanes.
+const LANE_BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
 /// `super::poly_to_msg` (`ByteEncode_1(Compress_1(a))`) of a
 /// Barrett-reduced polynomial, coefficients in `[0, q]`: `Compress_1` is 1
 /// exactly for the coefficients in `[833, 2496]` (`q` itself maps to 0), so
 /// bit `j` of byte `i` is one unsigned compare of coefficient `8 i + j`
 /// minus 833 against 1664, and the byte the sum of the lane weights
-/// [`REJ_BITS`] the compare selects. No branch or index depends on the
+/// [`LANE_BITS`] the compare selects. No branch or index depends on the
 /// coefficients, which are secret (the decrypted message).
 #[target_feature(enable = "neon")]
 fn poly_to_msg_unchecked(m: &mut [u8; 32], a: &Poly) {
-    let bits = load_u16(&REJ_BITS);
+    let bits = load_u16(&LANE_BITS);
     let (low, width) = (vdupq_n_s16(833), vdupq_n_u16(1664));
     for (byte, row) in m.iter_mut().zip(a.as_chunks::<8>().0) {
         let d = vreinterpretq_u16_s16(vsubq_s16(load(row), low));
@@ -768,7 +595,7 @@ fn poly_to_msg_unchecked(m: &mut [u8; 32], a: &Poly) {
 
 /// [`poly_to_msg_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn poly_to_msg(_: Neon, m: &mut [u8; 32], a: &Poly) {
+pub(super) fn poly_to_msg(_: Neon, m: &mut [u8; 32], a: &Poly) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { poly_to_msg_unchecked(m, a) }
@@ -816,7 +643,7 @@ fn decompress10_unchecked(rows: &mut [[i16; 8]], bytes: &[u8]) {
 
 /// [`decompress10_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn decompress10(_: Neon, rows: &mut [[i16; 8]], bytes: &[u8]) {
+pub(super) fn decompress10(_: Neon, rows: &mut [[i16; 8]], bytes: &[u8]) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { decompress10_unchecked(rows, bytes) }
@@ -868,7 +695,7 @@ fn compress10_unchecked(bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
 
 /// [`compress10_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn compress10(_: Neon, bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
+pub(super) fn compress10(_: Neon, bytes: &mut [[u8; 20]], rows: &[[i16; 16]]) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { compress10_unchecked(bytes, rows) }
@@ -896,7 +723,7 @@ fn compress4_unchecked(bytes: &mut [u8; 128], a: &Poly) {
 
 /// [`compress4_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn compress4(_: Neon, bytes: &mut [u8; 128], a: &Poly) {
+pub(super) fn compress4(_: Neon, bytes: &mut [u8; 128], a: &Poly) {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { compress4_unchecked(bytes, a) }
@@ -930,6 +757,14 @@ fn load_u16(c: &[u16; 8]) -> uint16x8_t {
     unsafe { vld1q_u16(c.as_ptr()) }
 }
 
+/// Byte gather that puts candidate `j` of twelve bytes (two per three
+/// bytes) in 16-bit lane `j`: bytes `3j/2, 3j/2 + 1`, still to be masked
+/// (even `j`) or shifted right by four (odd `j`).
+const REJ_GATHER: [u8; 16] = [0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11];
+/// Per-lane shifts for [`REJ_GATHER`]'s lanes: odd candidates are the high
+/// twelve bits of their pair.
+const REJ_SHIFT: [i16; 8] = [0, -4, 0, -4, 0, -4, 0, -4];
+
 /// `super::rej_uniform` eight candidates (twelve bytes) at a time, while
 /// `poly` has room for all eight: the accepted ones are packed to the front
 /// by a [`REJ_COMPRESS`] shuffle and stored at `poly[*filled..]` with the
@@ -940,7 +775,7 @@ fn load_u16(c: &[u16; 8]) -> uint16x8_t {
 fn rej_uniform_unchecked(poly: &mut Poly, filled: &mut usize, bytes: &[u8]) -> usize {
     let gather = load_u8(&REJ_GATHER);
     let shift = load(&REJ_SHIFT);
-    let bits = load_u16(&REJ_BITS);
+    let bits = load_u16(&LANE_BITS);
     let (mask12, q) = (vdupq_n_u16(0x0fff), vdupq_n_u16(Q as u16));
     let (mut n, mut used) = (*filled, 0);
     // Each group reads sixteen bytes and consumes twelve.
@@ -970,7 +805,7 @@ fn rej_uniform_unchecked(poly: &mut Poly, filled: &mut usize, bytes: &[u8]) -> u
 
 /// [`rej_uniform_unchecked`], safe to call with a [`Neon`] token.
 #[inline(always)]
-fn rej_uniform(_: Neon, poly: &mut Poly, filled: &mut usize, bytes: &[u8]) -> usize {
+pub(super) fn rej_uniform(_: Neon, poly: &mut Poly, filled: &mut usize, bytes: &[u8]) -> usize {
     // SAFETY: a `Neon` token exists only after detection of `neon`, the
     // feature the kernel is compiled for.
     unsafe { rej_uniform_unchecked(poly, filled, bytes) }
@@ -982,7 +817,7 @@ mod tests {
     use crate::mlkem::mlkem_soft;
     use crate::test_prelude::*;
 
-    /// Lane `i` of `v`.
+    /// The lanes of `v`.
     #[target_feature(enable = "neon")]
     fn lanes(v: int16x8_t) -> [i16; 8] {
         let mut out = [0; 8];

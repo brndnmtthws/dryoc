@@ -475,12 +475,9 @@ mod tests {
     use num_bigint::BigUint;
 
     use super::*;
+    use crate::fe25519::tests::{limbs_to_int, prime};
     use crate::test_prelude::*;
     use crate::utils::test_util::XorShift64;
-
-    fn prime() -> BigUint {
-        (BigUint::from(1u8) << 255u32) - 19u8
-    }
 
     fn int(x: &Fe64) -> BigUint {
         x.0.iter()
@@ -531,11 +528,7 @@ mod tests {
                 fe.0.iter().all(|&l| l < (1 << 51) + (1 << 13)),
                 "to_fe {i} bound"
             );
-            let limbs =
-                fe.0.iter()
-                    .rev()
-                    .fold(BigUint::ZERO, |acc, &l| (acc << 51u32) + l);
-            assert_eq!(modp(limbs), modp(ia.clone()), "to_fe {i}");
+            assert_eq!(modp(limbs_to_int(&fe.0)), modp(ia.clone()), "to_fe {i}");
             for (j, b) in values.iter().enumerate() {
                 let ib = int(b);
                 assert_eq!(modp(int(&a.mul(b))), modp(&ia * &ib), "mul {i} {j}");

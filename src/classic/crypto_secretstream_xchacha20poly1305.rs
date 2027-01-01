@@ -362,16 +362,23 @@ fn push_message<const N: usize>(
     if done < mlen {
         cipher.apply_keystream_and_mac(message, &mut ciphertext[1 + done..1 + mlen], &mut mac);
     }
-    finish_push_mac(&mut mac, ciphertext, associated_data.len(), mlen);
+    finish_mac(
+        &mut mac,
+        associated_data.len(),
+        mlen,
+        &mut ciphertext[1 + mlen..],
+    );
 }
 
+/// The message's padding and the two lengths, then the MAC into `output`.
 #[inline(always)]
-fn finish_push_mac(mac: &mut Poly1305, ciphertext: &mut [u8], ad_len: usize, mlen: usize) {
-    // Match libsodium's historical padding length, mlen mod 16 rather
-    // than the complement to a full block.
+fn finish_mac(mac: &mut Poly1305, ad_len: usize, mlen: usize, output: &mut [u8]) {
+    // libsodium pads by mlen mod 16 rather than by the complement to a full
+    // block, a bug it keeps for compatibility (see its commit
+    // 290197ba3ee72245fdab5e971c8de43a82b19874) and without a safety issue.
     mac.update(&[0; 16][..mlen & 0xf]);
     mac.update(&secretstream_length_block(ad_len, mlen));
-    mac.finalize(&mut ciphertext[1 + mlen..]);
+    mac.finalize(output);
 }
 
 /// Encrypts `message` from the stream for `state`, with `tag` and optional
@@ -498,15 +505,7 @@ fn pull_message<const N: usize>(
 
     let (body, tag) = ciphertext[1..].split_at(ciphertext.len() - 17);
     mac.update(body);
-    // this is to workaround an unfortunate padding bug in libsodium, there's a
-    // note in commit 290197ba3ee72245fdab5e971c8de43a82b19874. There's no
-    // safety issue, so we can just pretend it's not a bug.
-    mac.update(&[0; 16][..body.len() & 0xf]);
-    mac.update(&secretstream_length_block(
-        associated_data.len(),
-        body.len(),
-    ));
-    mac.finalize(computed);
+    finish_mac(&mut mac, associated_data.len(), body.len(), computed);
     // The MAC state is key material: wipe it before decrypting.
     drop(mac);
 
@@ -803,141 +802,69 @@ mod tests {
         }
     }
 
+    /// Associated data shorter than a Poly1305 block and longer than several
+    /// authenticates the message, and a change to it is rejected. The message
+    /// buffer may be longer than the message, whose length pull returns.
     #[test]
-    fn test_secretstream_large_aad() {
+    fn test_secretstream_aad() {
         let mut key = Key::default();
         crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-        let mut push_state = State::new();
-        let mut push_header = Header::default();
-        crypto_secretstream_xchacha20poly1305_init_push(&mut push_state, &mut push_header, &key);
-
         let message = b"hello world";
-        let large_aad = vec![0x42u8; 328]; // 328 bytes of 0x42
 
-        let mut ciphertext =
-            vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-        crypto_secretstream_xchacha20poly1305_push(
-            &mut push_state,
-            &mut ciphertext,
-            message,
-            Some(&large_aad),
-            Tag::Message.bits(),
-        )
-        .expect("push failed");
+        let large_aad = [0x42u8; 328];
+        let mut wrong_large_aad = large_aad;
+        wrong_large_aad[100] = 0x43;
+        for (aad, wrong_aad) in [
+            (&large_aad[..], &wrong_large_aad[..]),
+            (&b"abc"[..], &b"xyz"[..]),
+        ] {
+            let mut push_state = State::new();
+            let mut header = Header::default();
+            crypto_secretstream_xchacha20poly1305_init_push(&mut push_state, &mut header, &key);
+            let mut pull_state = State::new();
+            crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &header, &key);
 
-        let mut pull_state = State::new();
-        crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &push_header, &key);
+            let mut ciphertext =
+                vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
+            crypto_secretstream_xchacha20poly1305_push(
+                &mut push_state,
+                &mut ciphertext,
+                message,
+                Some(aad),
+                Tag::Message.bits(),
+            )
+            .expect("push failed");
 
-        let mut decrypted = vec![0u8; message.len()];
-        let mut tag = 0u8;
+            let mut output = vec![0xa5u8; ciphertext.len()];
+            let mut tag = 0x5a;
+            assert!(matches!(
+                crypto_secretstream_xchacha20poly1305_pull(
+                    &mut pull_state,
+                    &mut output,
+                    &mut tag,
+                    &ciphertext,
+                    Some(wrong_aad),
+                ),
+                Err(Error::AuthenticationFailed)
+            ));
 
-        crypto_secretstream_xchacha20poly1305_pull(
-            &mut pull_state,
-            &mut decrypted,
-            &mut tag,
-            &ciphertext,
-            Some(&large_aad),
-        )
-        .expect("pull failed");
-
-        assert_eq!(message.as_slice(), decrypted.as_slice());
-        assert_eq!(tag, Tag::Message.bits());
-
-        // Test with wrong AAD should fail
-        let mut wrong_aad = large_aad.clone();
-        wrong_aad[100] = 0x43; // Change one byte
-
-        let mut wrong_aad_pull_state = State::new();
-        crypto_secretstream_xchacha20poly1305_init_pull(
-            &mut wrong_aad_pull_state,
-            &push_header,
-            &key,
-        );
-
-        let mut decrypted = vec![0u8; message.len()];
-        let mut tag = 0u8;
-
-        assert!(
-            crypto_secretstream_xchacha20poly1305_pull(
-                &mut wrong_aad_pull_state,
-                &mut decrypted,
+            let mlen = crypto_secretstream_xchacha20poly1305_pull(
+                &mut pull_state,
+                &mut output,
                 &mut tag,
                 &ciphertext,
-                Some(&wrong_aad),
+                Some(aad),
             )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn test_secretstream_small_aad() {
-        let mut key = Key::default();
-        crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-        let mut push_state = State::new();
-        let mut push_header = Header::default();
-        crypto_secretstream_xchacha20poly1305_init_push(&mut push_state, &mut push_header, &key);
-
-        let message = b"hello world";
-        let small_aad = b"abc"; // 3 bytes of AAD
-
-        let mut ciphertext =
-            vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-        crypto_secretstream_xchacha20poly1305_push(
-            &mut push_state,
-            &mut ciphertext,
-            message,
-            Some(small_aad),
-            Tag::Message.bits(),
-        )
-        .expect("push failed");
-
-        let mut pull_state = State::new();
-        crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &push_header, &key);
-
-        let mut decrypted = vec![0u8; message.len()];
-        let mut tag = 0u8;
-
-        crypto_secretstream_xchacha20poly1305_pull(
-            &mut pull_state,
-            &mut decrypted,
-            &mut tag,
-            &ciphertext,
-            Some(small_aad),
-        )
-        .expect("pull failed");
-
-        assert_eq!(message.as_slice(), decrypted.as_slice());
-        assert_eq!(tag, Tag::Message.bits());
-
-        // Test with wrong AAD should fail
-        let wrong_aad = b"xyz"; // Different 3 byte AAD
-
-        let mut wrong_aad_pull_state = State::new();
-        crypto_secretstream_xchacha20poly1305_init_pull(
-            &mut wrong_aad_pull_state,
-            &push_header,
-            &key,
-        );
-
-        let mut decrypted = vec![0u8; message.len()];
-        let mut tag = 0u8;
-
-        assert!(
-            crypto_secretstream_xchacha20poly1305_pull(
-                &mut wrong_aad_pull_state,
-                &mut decrypted,
-                &mut tag,
-                &ciphertext,
-                Some(wrong_aad),
-            )
-            .is_err()
-        );
+            .expect("pull failed");
+            assert_eq!((&output[..mlen], tag), (&message[..], Tag::Message.bits()));
+            assert!(output[mlen..].iter().all(|&byte| byte == 0xa5));
+        }
     }
 
     #[cfg(dryoc_native_tests)]
     mod native_tests {
+        use libsodium_sys::crypto_secretstream_xchacha20poly1305_state as SoState;
+
         use super::*;
         use crate::constants::{
             CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_TAG_FINAL,
@@ -946,29 +873,20 @@ mod tests {
         };
 
         /// libsodium's state mirroring `state`.
-        fn so_state(state: &State) -> libsodium_sys::crypto_secretstream_xchacha20poly1305_state {
-            libsodium_sys::crypto_secretstream_xchacha20poly1305_state {
+        fn so_state(state: &State) -> SoState {
+            SoState {
                 k: state.k,
                 nonce: state.nonce,
                 _pad: [0u8; 8],
             }
         }
 
-        fn assert_same_state(
-            so: &libsodium_sys::crypto_secretstream_xchacha20poly1305_state,
-            state: &State,
-            ctx: &str,
-        ) {
+        fn assert_same_state(so: &SoState, state: &State, ctx: &str) {
             assert_eq!((so.k, so.nonce), (state.k, state.nonce), "{ctx}: state");
         }
 
         /// libsodium's push, returning the ciphertext.
-        fn so_push(
-            so: &mut libsodium_sys::crypto_secretstream_xchacha20poly1305_state,
-            message: &[u8],
-            ad: &[u8],
-            tag: u8,
-        ) -> Vec<u8> {
+        fn so_push(so: &mut SoState, message: &[u8], ad: &[u8], tag: u8) -> Vec<u8> {
             crate::native_test_util::init();
             let mut ciphertext =
                 vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
@@ -993,11 +911,7 @@ mod tests {
         }
 
         /// libsodium's pull, returning the message and tag.
-        fn so_pull(
-            so: &mut libsodium_sys::crypto_secretstream_xchacha20poly1305_state,
-            ciphertext: &[u8],
-            ad: &[u8],
-        ) -> (Vec<u8>, u8) {
+        fn so_pull(so: &mut SoState, ciphertext: &[u8], ad: &[u8]) -> (Vec<u8>, u8) {
             crate::native_test_util::init();
             let mut message =
                 vec![0u8; ciphertext.len() - CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
@@ -1027,9 +941,9 @@ mod tests {
         #[allow(clippy::too_many_arguments)]
         fn check_push_pull_match_libsodium(
             push_state: &mut State,
-            so_push_state: &mut libsodium_sys::crypto_secretstream_xchacha20poly1305_state,
+            so_push_state: &mut SoState,
             pull_state: &mut State,
-            so_pull_state: &mut libsodium_sys::crypto_secretstream_xchacha20poly1305_state,
+            so_pull_state: &mut SoState,
             message: &[u8],
             ad: &[u8],
             tag: u8,
@@ -1210,493 +1124,103 @@ mod tests {
             }
         }
 
-        #[test]
-        fn test_secretstream_basic_push() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-            use libsodium_sys::{
-                crypto_secretstream_xchacha20poly1305_init_pull as so_crypto_secretstream_xchacha20poly1305_init_pull,
-                crypto_secretstream_xchacha20poly1305_pull as so_crypto_secretstream_xchacha20poly1305_pull,
-                crypto_secretstream_xchacha20poly1305_push as so_crypto_secretstream_xchacha20poly1305_push,
-                crypto_secretstream_xchacha20poly1305_state,
-            };
-
-            use crate::constants::CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES;
-            use crate::dryocstream::Tag;
-
+        /// libsodium's `init_push`: its state and the header it drew.
+        fn so_init_push(key: &Key) -> (SoState, Header) {
             crate::native_test_util::init();
+            let mut so = so_state(&State::new());
+            let mut header = Header::default();
+            // SAFETY: `so` is a live state, and `header` and `key` are arrays
+            // of libsodium's sizes.
+            let rc = unsafe {
+                libsodium_sys::crypto_secretstream_xchacha20poly1305_init_push(
+                    &mut so,
+                    header.as_mut_ptr(),
+                    key.as_ptr(),
+                )
+            };
+            assert_eq!(rc, 0);
+            (so, header)
+        }
 
+        /// libsodium's `init_pull`.
+        fn so_init_pull(header: &Header, key: &Key) -> SoState {
+            crate::native_test_util::init();
+            let mut so = so_state(&State::new());
+            // SAFETY: as in `so_init_push`.
+            let rc = unsafe {
+                libsodium_sys::crypto_secretstream_xchacha20poly1305_init_pull(
+                    &mut so,
+                    header.as_ptr(),
+                    key.as_ptr(),
+                )
+            };
+            assert_eq!(rc, 0);
+            so
+        }
+
+        /// Either implementation's header initializes both to the same state,
+        /// and the streams stay in step over many messages, every seventh of
+        /// which rekeys.
+        #[test]
+        fn test_init_and_long_streams_match_libsodium() {
             let mut key = Key::default();
             crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-            let mut push_state = State::new();
-            let mut push_header = Header::default();
-            crypto_secretstream_xchacha20poly1305_init_push(
-                &mut push_state,
-                &mut push_header,
-                &key,
-            );
-            let push_state_init = push_state.clone();
-
-            let message = b"hello";
-            let mut output =
-                vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-            let aad = b"";
-            let tag = Tag::Message.bits();
-            crypto_secretstream_xchacha20poly1305_push(
-                &mut push_state,
-                &mut output,
-                message,
-                Some(aad),
-                tag,
-            )
-            .expect("push failed");
-
-            let mut so_output = output.clone();
-            unsafe {
-                use libc::{c_uchar, c_ulonglong};
-                let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                    k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                    nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                    _pad: [0u8; 8],
+            for sodium_header in [false, true] {
+                let mut push_state = State::new();
+                let (mut so_push_state, header) = if sodium_header {
+                    let (so, header) = so_init_push(&key);
+                    crypto_secretstream_xchacha20poly1305_init_pull(&mut push_state, &header, &key);
+                    (so, header)
+                } else {
+                    let mut header = Header::default();
+                    crypto_secretstream_xchacha20poly1305_init_push(
+                        &mut push_state,
+                        &mut header,
+                        &key,
+                    );
+                    (so_init_pull(&header, &key), header)
                 };
-                so_state.k.copy_from_slice(&push_state_init.k);
-                so_state.nonce.copy_from_slice(&push_state_init.nonce);
-                let mut clen_p: c_ulonglong = 0;
-                let ret = so_crypto_secretstream_xchacha20poly1305_push(
-                    &mut so_state,
-                    so_output.as_mut_ptr(),
-                    &mut clen_p,
-                    message.as_ptr(),
-                    message.len() as u64,
-                    aad.as_ptr(),
-                    aad.len() as u64,
-                    0,
-                );
-                assert_eq!(ret, 0);
-                so_output.resize(clen_p as usize, 0);
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&so_output),
-                    general_purpose::STANDARD.encode(&output)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD.encode(so_state.k),
-                    general_purpose::STANDARD.encode(push_state.k)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD.encode(so_state.nonce),
-                    general_purpose::STANDARD.encode(push_state.nonce)
-                );
+                let mut pull_state = State::new();
+                crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &header, &key);
+                let mut so_pull_state = so_init_pull(&header, &key);
+                let ctx = format!("libsodium header {sodium_header}");
+                assert_same_state(&so_push_state, &push_state, &ctx);
+                assert_same_state(&so_pull_state, &pull_state, &ctx);
 
-                let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                    k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                    nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                    _pad: [0u8; 8],
-                };
-                let mut mlen_p: c_ulonglong = 0;
-                let mut tag_p: c_uchar = 0;
-                let ret = so_crypto_secretstream_xchacha20poly1305_init_pull(
-                    &mut so_state,
-                    push_header.as_ptr(),
-                    key.as_ptr(),
-                );
-                assert_eq!(ret, 0);
-                assert_eq!(
-                    general_purpose::STANDARD.encode(so_state.k),
-                    general_purpose::STANDARD.encode(push_state_init.k)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD.encode(so_state.nonce),
-                    general_purpose::STANDARD.encode(push_state_init.nonce)
-                );
-                assert!(so_output.len() >= CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES);
-                let ret = so_crypto_secretstream_xchacha20poly1305_pull(
-                    &mut so_state,
-                    so_output.as_mut_ptr(),
-                    &mut mlen_p,
-                    &mut tag_p,
-                    output.as_ptr(),
-                    output.len() as u64,
-                    aad.as_ptr(),
-                    aad.len() as u64,
-                );
-                assert_eq!(ret, 0);
-                so_output.resize(mlen_p as usize, 0);
+                for i in 0..100 {
+                    let tag = if i % 7 == 0 { Tag::Rekey } else { Tag::Message };
+                    check_push_pull_match_libsodium(
+                        &mut push_state,
+                        &mut so_push_state,
+                        &mut pull_state,
+                        &mut so_pull_state,
+                        format!("hello {i}").as_bytes(),
+                        format!("aad {i}").as_bytes(),
+                        tag.bits(),
+                        &format!("{ctx}, message {i}"),
+                    );
+                }
             }
-            assert_eq!(
-                general_purpose::STANDARD.encode(message),
-                general_purpose::STANDARD.encode(&so_output)
-            );
-
-            let mut pull_state = State::default();
-            crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &push_header, &key);
-
-            assert_eq!(
-                general_purpose::STANDARD.encode(pull_state.k),
-                general_purpose::STANDARD.encode(push_state_init.k)
-            );
-            assert_eq!(
-                general_purpose::STANDARD.encode(pull_state.nonce),
-                general_purpose::STANDARD.encode(push_state_init.nonce)
-            );
-
-            let mut pull_result_message =
-                vec![0u8; output.len() - CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-            let mut pull_result_tag = 0u8;
-            crypto_secretstream_xchacha20poly1305_pull(
-                &mut pull_state,
-                &mut pull_result_message,
-                &mut pull_result_tag,
-                &output,
-                Some(&[]),
-            )
-            .expect("pull failed");
-
-            assert_eq!(Tag::Message, Tag::try_from(pull_result_tag).expect("tag"));
-            assert_eq!(
-                general_purpose::STANDARD.encode(&pull_result_message),
-                general_purpose::STANDARD.encode(message)
-            );
         }
 
         #[test]
         fn test_rekey() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-            use libsodium_sys::{
-                crypto_secretstream_xchacha20poly1305_rekey as so_crypto_secretstream_xchacha20poly1305_rekey,
-                crypto_secretstream_xchacha20poly1305_state,
-            };
-
-            use crate::constants::CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES;
-
             crate::native_test_util::init();
 
             let mut key = Key::default();
             crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-            let mut push_state = State::default();
-            let mut push_header: Header = Header::default();
+            let mut state = State::new();
             crypto_secretstream_xchacha20poly1305_init_push(
-                &mut push_state,
-                &mut push_header,
+                &mut state,
+                &mut Header::default(),
                 &key,
             );
-            let push_state_init = push_state.clone();
+            let mut so = so_state(&state);
 
-            crypto_secretstream_xchacha20poly1305_rekey(&mut push_state);
-
-            let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                _pad: [0u8; 8],
-            };
-            so_state.k.copy_from_slice(&push_state_init.k);
-            so_state.nonce.copy_from_slice(&push_state_init.nonce);
-            unsafe {
-                so_crypto_secretstream_xchacha20poly1305_rekey(&mut so_state);
-            }
-            assert_eq!(
-                general_purpose::STANDARD.encode(so_state.k),
-                general_purpose::STANDARD.encode(push_state.k)
-            );
-            assert_eq!(
-                general_purpose::STANDARD.encode(so_state.nonce),
-                general_purpose::STANDARD.encode(push_state.nonce)
-            );
-        }
-
-        #[test]
-        fn test_secretstream_lots_of_messages_push() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-            use libc::{c_uchar, c_ulonglong};
-            use libsodium_sys::{
-                crypto_secretstream_xchacha20poly1305_init_pull as so_crypto_secretstream_xchacha20poly1305_init_pull,
-                crypto_secretstream_xchacha20poly1305_pull as so_crypto_secretstream_xchacha20poly1305_pull,
-                crypto_secretstream_xchacha20poly1305_state,
-            };
-
-            use crate::constants::CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES;
-            use crate::dryocstream::Tag;
-
-            crate::native_test_util::init();
-
-            let mut key = Key::default();
-            crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-            let mut push_state = State::new();
-            let mut push_header = Header::default();
-            crypto_secretstream_xchacha20poly1305_init_push(
-                &mut push_state,
-                &mut push_header,
-                &key,
-            );
-            let push_state_init = push_state.clone();
-
-            let mut pull_state = State::default();
-            crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &push_header, &key);
-
-            assert_eq!(
-                general_purpose::STANDARD.encode(pull_state.k),
-                general_purpose::STANDARD.encode(push_state_init.k)
-            );
-            assert_eq!(
-                general_purpose::STANDARD.encode(pull_state.nonce),
-                general_purpose::STANDARD.encode(push_state_init.nonce)
-            );
-
-            let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                _pad: [0u8; 8],
-            };
-            so_state.k.copy_from_slice(&push_state_init.k);
-            so_state.nonce.copy_from_slice(&push_state_init.nonce);
-
-            let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                _pad: [0u8; 8],
-            };
-            let mut mlen_p: c_ulonglong = 0;
-            let mut tag_p: c_uchar = 0;
-            unsafe {
-                let ret = so_crypto_secretstream_xchacha20poly1305_init_pull(
-                    &mut so_state,
-                    push_header.as_ptr(),
-                    key.as_ptr(),
-                );
-                assert_eq!(ret, 0);
-            }
-            assert_eq!(
-                general_purpose::STANDARD.encode(so_state.k),
-                general_purpose::STANDARD.encode(push_state_init.k)
-            );
-            assert_eq!(
-                general_purpose::STANDARD.encode(so_state.nonce),
-                general_purpose::STANDARD.encode(push_state_init.nonce)
-            );
-
-            for i in 0..100 {
-                let message = format!("hello {}", i);
-                let aad = format!("aad {}", i);
-                let tag = if i % 7 == 0 { Tag::Rekey } else { Tag::Message };
-
-                let mut output =
-                    vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-                crypto_secretstream_xchacha20poly1305_push(
-                    &mut push_state,
-                    &mut output,
-                    message.as_bytes(),
-                    Some(aad.as_bytes()),
-                    tag.bits(),
-                )
-                .expect("push failed");
-
-                let mut so_output = output.clone();
-                unsafe {
-                    assert!(so_output.len() >= CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES);
-                    let ret = so_crypto_secretstream_xchacha20poly1305_pull(
-                        &mut so_state,
-                        so_output.as_mut_ptr(),
-                        &mut mlen_p,
-                        &mut tag_p,
-                        output.as_ptr(),
-                        output.len() as u64,
-                        aad.as_ptr(),
-                        aad.len() as u64,
-                    );
-                    assert_eq!(ret, 0);
-                    so_output.resize(mlen_p as usize, 0);
-                }
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&message),
-                    general_purpose::STANDARD.encode(&so_output)
-                );
-
-                let mut pull_result_message =
-                    vec![0u8; output.len() - CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-                let mut pull_result_tag = 0u8;
-                crypto_secretstream_xchacha20poly1305_pull(
-                    &mut pull_state,
-                    &mut pull_result_message,
-                    &mut pull_result_tag,
-                    &output,
-                    Some(aad.as_bytes()),
-                )
-                .expect("pull failed");
-
-                assert_eq!(tag, Tag::try_from(pull_result_tag).expect("tag"));
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&pull_result_message),
-                    general_purpose::STANDARD.encode(&message)
-                );
-            }
-        }
-
-        #[test]
-        fn test_secretstream_basic_pull() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-            use libc::c_ulonglong;
-            use libsodium_sys::{
-                crypto_secretstream_xchacha20poly1305_init_push as so_crypto_secretstream_xchacha20poly1305_init_push,
-                crypto_secretstream_xchacha20poly1305_push as so_crypto_secretstream_xchacha20poly1305_push,
-                crypto_secretstream_xchacha20poly1305_state,
-            };
-
-            use crate::constants::CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES;
-
-            crate::native_test_util::init();
-
-            let mut key = Key::default();
-            crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-            let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                _pad: [0u8; 8],
-            };
-            let mut so_header = Header::default();
-            unsafe {
-                so_crypto_secretstream_xchacha20poly1305_init_push(
-                    &mut so_state,
-                    so_header.as_mut_ptr(),
-                    key.as_ptr(),
-                );
-            }
-
-            let mut pull_state = State::new();
-            crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &so_header, &key);
-
-            let message = b"hello";
-            let aad = b"aad";
-            let mut so_output =
-                vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-            let mut clen_p: c_ulonglong = 0;
-
-            unsafe {
-                let ret = so_crypto_secretstream_xchacha20poly1305_push(
-                    &mut so_state,
-                    so_output.as_mut_ptr(),
-                    &mut clen_p,
-                    message.as_ptr(),
-                    message.len() as u64,
-                    aad.as_ptr(),
-                    aad.len() as u64,
-                    0,
-                );
-                assert_eq!(ret, 0);
-                so_output.resize(clen_p as usize, 0);
-            }
-
-            let mut output = vec![0u8; so_output.len()];
-            let mut tag = 0u8;
-            let mlen = crypto_secretstream_xchacha20poly1305_pull(
-                &mut pull_state,
-                &mut output,
-                &mut tag,
-                &so_output,
-                Some(aad),
-            )
-            .expect("decrypt failed");
-            output.resize(mlen, 0);
-
-            assert_eq!(
-                general_purpose::STANDARD.encode(&output),
-                general_purpose::STANDARD.encode(message)
-            );
-            assert_eq!(tag, 0);
-        }
-
-        #[test]
-        fn test_secretstream_lots_of_messages_pull() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-            use libc::c_ulonglong;
-            use libsodium_sys::{
-                crypto_secretstream_xchacha20poly1305_init_push as so_crypto_secretstream_xchacha20poly1305_init_push,
-                crypto_secretstream_xchacha20poly1305_push as so_crypto_secretstream_xchacha20poly1305_push,
-                crypto_secretstream_xchacha20poly1305_state,
-            };
-
-            use crate::constants::CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES;
-            use crate::dryocstream::Tag;
-
-            crate::native_test_util::init();
-
-            let mut key = Key::default();
-            crypto_secretstream_xchacha20poly1305_keygen(&mut key);
-
-            let mut so_state = crypto_secretstream_xchacha20poly1305_state {
-                k: [0u8; CRYPTO_STREAM_CHACHA20_IETF_KEYBYTES],
-                nonce: [0u8; CRYPTO_STREAM_CHACHA20_IETF_NONCEBYTES],
-                _pad: [0u8; 8],
-            };
-            let mut so_header = Header::default();
-            unsafe {
-                so_crypto_secretstream_xchacha20poly1305_init_push(
-                    &mut so_state,
-                    so_header.as_mut_ptr(),
-                    key.as_ptr(),
-                );
-            }
-
-            let mut pull_state = State::new();
-            crypto_secretstream_xchacha20poly1305_init_pull(&mut pull_state, &so_header, &key);
-
-            for i in 0..100 {
-                let message = format!("hello {}", i);
-                let aad = format!("aad {}", i);
-                let mut so_output =
-                    vec![0u8; message.len() + CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-                let mut clen_p: c_ulonglong = 0;
-
-                let tag = if i % 7 == 0 { Tag::Rekey } else { Tag::Message };
-
-                unsafe {
-                    let ret = so_crypto_secretstream_xchacha20poly1305_push(
-                        &mut so_state,
-                        so_output.as_mut_ptr(),
-                        &mut clen_p,
-                        message.as_ptr(),
-                        message.len() as u64,
-                        aad.as_ptr(),
-                        aad.len() as u64,
-                        tag.bits(),
-                    );
-                    assert_eq!(ret, 0);
-                    so_output.resize(clen_p as usize, 0);
-                }
-
-                let mut output =
-                    vec![0u8; so_output.len() - CRYPTO_SECRETSTREAM_XCHACHA20POLY1305_ABYTES];
-                let mut outtag = 0u8;
-                crypto_secretstream_xchacha20poly1305_pull(
-                    &mut pull_state,
-                    &mut output,
-                    &mut outtag,
-                    &so_output,
-                    Some(aad.as_bytes()),
-                )
-                .expect("decrypt failed");
-
-                assert_eq!(
-                    general_purpose::STANDARD.encode(so_state.k),
-                    general_purpose::STANDARD.encode(pull_state.k)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD.encode(so_state.nonce),
-                    general_purpose::STANDARD.encode(pull_state.nonce)
-                );
-
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&output),
-                    general_purpose::STANDARD.encode(&message)
-                );
-                assert_eq!(outtag, tag.bits());
-            }
+            crypto_secretstream_xchacha20poly1305_rekey(&mut state);
+            // SAFETY: `so` is an initialized state.
+            unsafe { libsodium_sys::crypto_secretstream_xchacha20poly1305_rekey(&mut so) };
+            assert_same_state(&so, &state, "rekey");
         }
 
         #[cfg(feature = "nightly")]

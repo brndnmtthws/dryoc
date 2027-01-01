@@ -20,7 +20,8 @@ use core::arch::aarch64::{
 
 use super::salsa20_soft as soft;
 use crate::aarch64::{Neon, Sha3, Sve2};
-use crate::neon::{Dest, transpose, xor_block};
+use crate::neon::{Dest, finish_lanes};
+use crate::stream::finish_scalar_block;
 
 /// Blocks per 4-lane vector set.
 const SET_BLOCKS: u64 = 4;
@@ -66,44 +67,10 @@ pub(super) fn detect() -> Option<Kernel> {
 
 /// Bytes of keystream one stitched run produces (the vector set's four
 /// blocks and one scalar block), and of MAC input it absorbs
-/// ([`Kernel::xor_chunk_poly`]).
+/// ([`xor_chunk_sve2_poly`]).
 pub(super) const POLY_CHUNK: usize = (SET_BLOCKS as usize + 1) * 64;
 
 impl Kernel {
-    /// With SVE2, XORs the keystream of blocks `counter..counter +
-    /// POLY_CHUNK / 64` into `output` (from `input`, or in place) while the
-    /// same asm block advances one Poly1305 lane `h` over the 20 blocks of
-    /// `mac_input`, in radix 2^64 with the key `r = [r0, r1, r1 + r1 / 4]`
-    /// (see `chacha20_neon::Kernel::xor_chunk_poly`): the lane shares the
-    /// integer pipes with the kernel's scalar block. Returns `false`, doing
-    /// nothing, on the other kernels.
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn xor_chunk_poly(
-        self,
-        state: &[u32; 16],
-        counter: u64,
-        input: Option<&[u8; POLY_CHUNK]>,
-        output: &mut [u8; POLY_CHUNK],
-        h: &mut [u64; 3],
-        r: &[u64; 3],
-        mac_input: &[u8; POLY_CHUNK],
-    ) -> bool {
-        match self.0 {
-            Variant::Sve2(sve2) => {
-                xor_chunk_sve2_poly(sve2, state, counter, input, output, h, r, mac_input);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether [`xor_chunk_poly`](Self::xor_chunk_poly) runs (SVE2).
-    #[inline]
-    pub(super) fn stitches_poly(self) -> bool {
-        matches!(self.0, Variant::Sve2(_))
-    }
-
     /// Every kernel the running CPU supports.
     #[cfg(test)]
     pub(super) fn all() -> alloc::vec::Vec<Kernel> {
@@ -209,52 +176,6 @@ macro_rules! input_lanes {
     };
 }
 
-/// Finalises a 4-block vector set: adds the input back, transposes into block
-/// order and XORs the keystream into blocks `0..4` of `$dest`.
-///
-/// A macro rather than a function so it expands inside whichever kernel uses
-/// it (a `#[target_feature]` function cannot be `#[inline(always)]`, and the
-/// SVE2 kernel's results would otherwise take a round trip through memory).
-macro_rules! finish_set {
-    ($x:expr, $initial:expr, $dest:expr) => {{
-        let mut x: [uint32x4_t; 16] = $x;
-        for (word, init) in x.iter_mut().zip($initial) {
-            *word = vaddq_u32(*word, *init);
-        }
-        // `r<i>[block]` holds words `4 * i .. 4 * i + 4` of `block`.
-        let r0 = transpose(x[0], x[1], x[2], x[3]);
-        let r1 = transpose(x[4], x[5], x[6], x[7]);
-        let r2 = transpose(x[8], x[9], x[10], x[11]);
-        let r3 = transpose(x[12], x[13], x[14], x[15]);
-        xor_block!([r0[0], r1[0], r2[0], r3[0]], 0, $dest);
-        xor_block!([r0[1], r1[1], r2[1], r3[1]], 1, $dest);
-        xor_block!([r0[2], r1[2], r2[2], r3[2]], 2, $dest);
-        xor_block!([r0[3], r1[3], r2[3], r3[3]], 3, $dest);
-    }};
-}
-
-/// Finalises a scalar block: adds the input back and XORs the 64 keystream
-/// bytes into `output`. Spelled out with
-/// [`each_word`](crate::stream::each_word): at opt-level `z` a `zip` over
-/// `x` and `initial` was out of line and took both blocks' addresses.
-#[inline(always)]
-fn finish_scalar_block(
-    x: &[u32; 16],
-    initial: &[u32; 16],
-    input: Option<&[u8; 64]>,
-    output: &mut [u8; 64],
-) {
-    let input = input.map(|input| input.as_chunks::<4>().0);
-    let output = output.as_chunks_mut::<4>().0;
-    crate::stream::each_word!(I, {
-        let source = match input {
-            Some(input) => input[I],
-            None => output[I],
-        };
-        output[I] = (u32::from_le_bytes(source) ^ x[I].wrapping_add(initial[I])).to_le_bytes();
-    });
-}
-
 /// Defines `$unchecked`, which XORs the keystream for blocks `counter ..
 /// counter + NEON_BLOCKS` into `output`, reading the plaintext/ciphertext
 /// from `input` (or from `output` itself when `input` is `None`), using
@@ -323,7 +244,7 @@ macro_rules! define_xor_chunk {
                     finish_scalar_block(&b, &initial_b, source, out);
                 }
             }
-            finish_set!(v, &initial_v, &mut dest);
+            finish_lanes!(v, &initial_v, 0, &mut dest);
         }
 
         /// The kernel above, safe to call with the token for its features.
@@ -634,7 +555,7 @@ fn xor_chunk_sve2_unchecked(
     // the compiler from merging the two computations into one spilled copy.
     let state = core::hint::black_box(state);
     let initial_v = input_lanes!(state, counter);
-    finish_set!(v, &initial_v, &mut dest);
+    finish_lanes!(v, &initial_v, 0, &mut dest);
 }
 
 /// One vector double round with one scalar double round threaded through
@@ -667,7 +588,7 @@ macro_rules! asm_vector_dr_1scalar_poly {
 
 /// The rounds of [`double_rounds_sve2`] (the vector set and the scalar block
 /// `s`) with a Poly1305 lane over the 20 blocks of `mac_input`, two per
-/// double round; see [`Kernel::xor_chunk_poly`]. With the scalar block's 17
+/// double round; see [`xor_chunk_sve2_poly`]. With the scalar block's 17
 /// registers the lane has no room for the `1` register of the `2^128` bit,
 /// which it adds as an immediate instead.
 #[inline]
@@ -719,9 +640,8 @@ fn double_rounds_sve2_poly(
     }
 }
 
-/// [`Kernel::xor_chunk_poly`] on SVE2: the vector set's four blocks and one
-/// scalar block, as in [`xor_chunk_sve2_unchecked`], with the Poly1305 lane
-/// in their asm block.
+/// The vector set's four blocks and one scalar block, as in
+/// [`xor_chunk_sve2_unchecked`], with the Poly1305 lane in their asm block.
 #[target_feature(enable = "neon,sve2")]
 #[allow(clippy::too_many_arguments)]
 fn xor_chunk_sve2_poly_unchecked(
@@ -744,13 +664,18 @@ fn xor_chunk_sve2_poly_unchecked(
     // Initial lanes rebuilt after the rounds, as in `xor_chunk_sve2_unchecked`.
     let state = core::hint::black_box(state);
     let initial_v = input_lanes!(state, counter);
-    finish_set!(v, &initial_v, &mut dest);
+    finish_lanes!(v, &initial_v, 0, &mut dest);
 }
 
-/// [`xor_chunk_sve2_poly_unchecked`], safe to call with an [`Sve2`] token.
+/// XORs the keystream of blocks `counter..counter + POLY_CHUNK / 64` into
+/// `output` (from `input`, or in place) while the same asm block advances one
+/// Poly1305 lane `h` over the 20 blocks of `mac_input`, in radix 2^64 with the
+/// key `r = [r0, r1, r1 + r1 / 4]` (see `chacha20_neon::xor_chunk_sve2_poly`):
+/// the lane shares the integer pipes with the kernel's scalar block. Safe to
+/// call with an [`Sve2`] token.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn xor_chunk_sve2_poly(
+pub(super) fn xor_chunk_sve2_poly(
     _: Sve2,
     state: &[u32; 16],
     counter: u64,

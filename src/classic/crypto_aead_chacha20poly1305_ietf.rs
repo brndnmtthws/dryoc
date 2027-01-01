@@ -171,10 +171,10 @@ mod tests {
     #[cfg(dryoc_native_tests)]
     use crate::classic::crypto_aead_chacha20poly1305_impl::test_util::check_matches_libsodium;
     use crate::classic::crypto_aead_chacha20poly1305_impl::test_util::{
-        Aead, check_failures_leave_outputs_untouched,
+        Aead, KEY, check_failures_leave_outputs_untouched, check_known_answer,
     };
     use crate::error::{Error, LengthConstraint};
-    use crate::test_prelude::*;
+    use crate::utils::test_util::hex;
 
     #[test]
     fn test_message_len_bound_is_ietf_max() {
@@ -197,22 +197,14 @@ mod tests {
         }
     }
 
-    const MESSAGE: &[u8] =
-        b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
-    const AD: &[u8] = &[
-        0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
-    ];
-    const KEY: Key = [
-        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e,
-        0x8f, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d,
-        0x9e, 0x9f,
-    ];
     const NONCE: Nonce = [
         0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
     ];
 
-    fn expected() -> Vec<u8> {
-        hex::decode(concat!(
+    /// RFC 8439 section 2.8.2.
+    #[test]
+    fn test_rfc_8439_known_answer() {
+        let expected = hex(concat!(
             "d31a8d34648e60db7b86afbc53ef7ec2",
             "a4aded51296e08fea9e2b5a736ee62d6",
             "3dbea45e8ca9671282fafb69da92728b",
@@ -221,84 +213,8 @@ mod tests {
             "fab324e4fad675945585808b4831d7bc",
             "3ff4def08e4b7a9de576d26586cec64b",
             "61161ae10b594f09e26a7e902ecbd0600691"
-        ))
-        .expect("valid test vector")
-    }
-
-    #[test]
-    fn test_rfc_8439_known_answer() {
-        let mut ciphertext = vec![0u8; MESSAGE.len() + CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES];
-        crypto_aead_chacha20poly1305_ietf_encrypt(&mut ciphertext, MESSAGE, Some(AD), &NONCE, &KEY)
-            .expect("encrypt");
-        assert_eq!(ciphertext, expected());
-
-        let mut decrypted = vec![0u8; MESSAGE.len()];
-        crypto_aead_chacha20poly1305_ietf_decrypt(
-            &mut decrypted,
-            &ciphertext,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("decrypt");
-        assert_eq!(decrypted, MESSAGE);
-    }
-
-    #[test]
-    fn test_detached_and_inplace_match_combined() {
-        let expected = expected();
-        let mut detached = MESSAGE.to_vec();
-        let mut mac = Mac::default();
-        crypto_aead_chacha20poly1305_ietf_encrypt_detached_inplace(
-            &mut detached,
-            &mut mac,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("detached encrypt");
-        assert_eq!(detached, expected[..MESSAGE.len()]);
-        assert_eq!(mac, expected[MESSAGE.len()..]);
-
-        crypto_aead_chacha20poly1305_ietf_decrypt_detached_inplace(
-            &mut detached,
-            &mac,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("detached decrypt");
-        assert_eq!(detached, MESSAGE);
-
-        let mut combined = MESSAGE.to_vec();
-        combined.resize(MESSAGE.len() + CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES, 0);
-        crypto_aead_chacha20poly1305_ietf_encrypt_inplace(&mut combined, Some(AD), &NONCE, &KEY)
-            .expect("in-place encrypt");
-        assert_eq!(combined, expected);
-    }
-
-    #[test]
-    fn test_empty_message_and_length_errors() {
-        let mut ciphertext = [0u8; CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES];
-        crypto_aead_chacha20poly1305_ietf_encrypt(&mut ciphertext, &[], None, &NONCE, &KEY)
-            .expect("empty encrypt");
-        crypto_aead_chacha20poly1305_ietf_decrypt(&mut [], &ciphertext, None, &NONCE, &KEY)
-            .expect("empty decrypt");
-
-        assert!(
-            crypto_aead_chacha20poly1305_ietf_decrypt(
-                &mut [],
-                &[0u8; CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES - 1],
-                None,
-                &NONCE,
-                &KEY,
-            )
-            .is_err()
-        );
-        assert!(
-            crypto_aead_chacha20poly1305_ietf_encrypt(&mut [0u8; 1], &[], None, &NONCE, &KEY,)
-                .is_err()
-        );
+        ));
+        check_known_answer(&aead(), &KEY, &NONCE, &expected);
     }
 
     /// The RFC 8439 state for `nonce`, as the scalar block function's input:
@@ -418,80 +334,13 @@ mod tests {
     #[cfg(dryoc_native_tests)]
     #[test]
     fn test_matches_libsodium_detached_and_combined() {
-        crate::native_test_util::init();
         check_matches_libsodium(
             &aead(),
-            libsodium_sys::crypto_aead_chacha20poly1305_ietf_encrypt_detached,
+            crate::native_test_util::crypto_aead_chacha20poly1305_ietf_encrypt,
+            crate::native_test_util::crypto_aead_chacha20poly1305_ietf_decrypt,
             &KEY,
             &NONCE,
         );
-    }
-
-    #[cfg(dryoc_native_tests)]
-    #[test]
-    fn test_libsodium_constants() {
-        use libsodium_sys::{
-            crypto_aead_chacha20poly1305_ietf_abytes, crypto_aead_chacha20poly1305_ietf_keybytes,
-            crypto_aead_chacha20poly1305_ietf_messagebytes_max,
-            crypto_aead_chacha20poly1305_ietf_npubbytes,
-            crypto_aead_chacha20poly1305_ietf_nsecbytes,
-        };
-
-        use crate::constants::CRYPTO_AEAD_CHACHA20POLY1305_IETF_NSECBYTES;
-
-        crate::native_test_util::init();
-
-        // SAFETY: These parameter-free libsodium functions only return
-        // compile-time constants.
-        unsafe {
-            assert_eq!(
-                crypto_aead_chacha20poly1305_ietf_keybytes(),
-                CRYPTO_AEAD_CHACHA20POLY1305_IETF_KEYBYTES
-            );
-            assert_eq!(
-                crypto_aead_chacha20poly1305_ietf_nsecbytes(),
-                CRYPTO_AEAD_CHACHA20POLY1305_IETF_NSECBYTES
-            );
-            assert_eq!(
-                crypto_aead_chacha20poly1305_ietf_npubbytes(),
-                CRYPTO_AEAD_CHACHA20POLY1305_IETF_NPUBBYTES
-            );
-            assert_eq!(
-                crypto_aead_chacha20poly1305_ietf_abytes(),
-                CRYPTO_AEAD_CHACHA20POLY1305_IETF_ABYTES
-            );
-            assert_eq!(
-                crypto_aead_chacha20poly1305_ietf_messagebytes_max(),
-                CRYPTO_AEAD_CHACHA20POLY1305_IETF_MESSAGEBYTES_MAX
-            );
-        }
-    }
-
-    #[cfg(dryoc_native_tests)]
-    #[test]
-    fn test_libsodium_interop() {
-        use crate::native_test_util::{
-            crypto_aead_chacha20poly1305_ietf_decrypt as open,
-            crypto_aead_chacha20poly1305_ietf_encrypt as seal,
-        };
-
-        let ciphertext = expected();
-        assert_eq!(
-            open(&ciphertext, Some(AD), &NONCE, &KEY).expect("libsodium open"),
-            MESSAGE
-        );
-
-        let sodium_ciphertext = seal(MESSAGE, Some(AD), &NONCE, &KEY);
-        let mut plaintext = vec![0u8; MESSAGE.len()];
-        crypto_aead_chacha20poly1305_ietf_decrypt(
-            &mut plaintext,
-            &sodium_ciphertext,
-            Some(AD),
-            &NONCE,
-            &KEY,
-        )
-        .expect("dryoc decrypt");
-        assert_eq!(plaintext, MESSAGE);
     }
 }
 

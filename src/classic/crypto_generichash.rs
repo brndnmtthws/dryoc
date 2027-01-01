@@ -158,6 +158,7 @@ mod tests {
     use crate::constants::CRYPTO_GENERICHASH_KEYBYTES_MAX;
     use crate::native_test_util;
     use crate::test_prelude::*;
+    use crate::utils::test_util::pattern;
 
     /// Output lengths around libsodium's accepted range (1 to 64) and the
     /// recommended minimum (16).
@@ -165,10 +166,6 @@ mod tests {
     /// Key lengths around libsodium's accepted range (0 to 64) and the
     /// recommended minimum (16).
     const KEYLENS: [usize; 6] = [0, 1, 15, 16, 64, 65];
-
-    fn message(len: usize) -> Vec<u8> {
-        (0..len as u32).map(|i| (i * 31 % 251) as u8).collect()
-    }
 
     /// `None` and keys of every length in [`KEYLENS`].
     fn keys(key: &[u8]) -> impl Iterator<Item = Option<&[u8]>> {
@@ -214,7 +211,7 @@ mod tests {
             .map(|i| i.wrapping_mul(37).wrapping_add(11))
             .collect();
         for len in [0usize, 1, 127, 128, 129, 300] {
-            let input = message(len);
+            let input = pattern(len);
             let parts = parts(&input);
             for outlen in OUTLENS {
                 for key in keys(&key) {
@@ -249,9 +246,9 @@ mod tests {
     /// lengths outside 1 to 64 with an error, where libsodium aborts.
     #[test]
     fn final_with_mismatched_output_length_matches_libsodium() {
-        let input = message(200);
+        let input = pattern(200);
         let parts = parts(&input);
-        let key = message(32);
+        let key = pattern(32);
         for key in [None, Some(&key[..])] {
             for (init_outlen, final_outlen) in [(32, 64), (64, 16), (16, 1), (1, 64), (15, 16)] {
                 let expected =

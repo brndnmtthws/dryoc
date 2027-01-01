@@ -24,7 +24,7 @@ pub type Digest = StackByteArray<CRYPTO_HASH_SHA512_BYTES>;
 
 const BLOCK_BYTES: usize = 128;
 
-const IV: [u64; 8] = [
+pub(crate) const IV: [u64; 8] = [
     0x6a09e667f3bcc908,
     0xbb67ae8584caa73b,
     0x3c6ef372fe94f82b,
@@ -57,6 +57,19 @@ fn compress(state: &mut [u64; 8], blocks: &[[u8; BLOCK_BYTES]]) {
     crate::sha2::sha2_soft::compress512(state, blocks);
 }
 
+/// Compresses `a` into `sa` and `b` into `sb`, interleaved where a kernel can
+/// do that. Like [`compress`], it only gets references to secret state.
+#[inline]
+fn compress2(sa: &mut [u64; 8], a: &[u8; BLOCK_BYTES], sb: &mut [u64; 8], b: &[u8; BLOCK_BYTES]) {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    if let Some(sha3) = crate::aarch64::Sha3::new() {
+        sha512_aarch64::compress2(sha3, sa, a, sb, b);
+        return;
+    }
+    compress(sa, core::slice::from_ref(a));
+    compress(sb, core::slice::from_ref(b));
+}
+
 sha2_hasher! {
     /// SHA-512 hasher.
     ///
@@ -66,41 +79,13 @@ sha2_hasher! {
     pub struct Sha512;
     algorithm: "SHA-512",
     word: u64,
-    word_bytes: 8,
     length: u128,
-    length_bytes: 16,
     block_bytes: BLOCK_BYTES,
     digest_bytes: CRYPTO_HASH_SHA512_BYTES,
     iv: IV,
     compress: compress,
+    compress2: compress2,
     wipe_words: zeroize_u64s,
-}
-
-impl Sha512 {
-    /// [`Self::absorb_key_block`] of `a` into the fresh hasher `self` and of
-    /// `b` into the fresh hasher `other` (the HMAC inner and outer key
-    /// blocks), compressed together where the hardware path can interleave
-    /// them (see `sha512_aarch64::compress2`). Both chaining states are
-    /// compressed in place.
-    #[inline]
-    pub(crate) fn absorb_key_blocks(
-        &mut self,
-        a: &[u8; BLOCK_BYTES],
-        other: &mut Self,
-        b: &[u8; BLOCK_BYTES],
-    ) {
-        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        if let Some(sha3) = crate::aarch64::Sha3::new() {
-            debug_assert!(self.len == 0 && self.buflen == 0);
-            debug_assert!(other.len == 0 && other.buflen == 0);
-            sha512_aarch64::compress2(sha3, &mut self.state, a, &mut other.state, b);
-            self.len = BLOCK_BYTES as u128;
-            other.len = BLOCK_BYTES as u128;
-            return;
-        }
-        self.absorb_key_block(a);
-        other.absorb_key_block(b);
-    }
 }
 
 #[cfg(all(test, feature = "alloc"))]
@@ -108,8 +93,21 @@ mod tests {
     use sha2::Digest as _;
 
     use super::*;
+    use crate::sha2::tests as shared;
     use crate::test_prelude::*;
     use crate::utils::test_util::hex;
+
+    fn hash_pieces(pieces: &[&[u8]]) -> Vec<u8> {
+        let mut hasher = Sha512::new();
+        for piece in pieces {
+            hasher.update(*piece);
+        }
+        hasher.finalize_to_vec()
+    }
+
+    fn reference(message: &[u8]) -> Vec<u8> {
+        sha2::Sha512::digest(message).to_vec()
+    }
 
     /// FIPS 180-2 test vectors, including the 112-byte message whose padding
     /// needs a second block.
@@ -141,111 +139,30 @@ mod tests {
         );
     }
 
-    /// The interleaved two-state compression gives the same states as two
-    /// single compressions, on random block pairs and edge patterns.
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    #[test]
-    fn test_compress2_matches_compress() {
-        let Some(sha3) = crate::aarch64::Sha3::new() else {
-            return;
-        };
-        let mut seed = 0x1234_5678_9abc_def0u64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for i in 0..500 {
-            let mut a = [0u8; BLOCK_BYTES];
-            let mut b = [0u8; BLOCK_BYTES];
-            match i {
-                0 => {}
-                1 => b = [0xff; BLOCK_BYTES],
-                _ => {
-                    for chunk in a.chunks_mut(8).chain(b.chunks_mut(8)) {
-                        chunk.copy_from_slice(&next().to_le_bytes());
-                    }
-                }
-            }
-            let mut sa = IV;
-            let mut sb = IV;
-            if i % 3 == 0 {
-                // Non-IV starting states too.
-                for w in sa.iter_mut().chain(sb.iter_mut()) {
-                    *w = next();
-                }
-            }
-            let (mut ea, mut eb) = (sa, sb);
-            compress(&mut ea, core::slice::from_ref(&a));
-            compress(&mut eb, core::slice::from_ref(&b));
-            sha512_aarch64::compress2(sha3, &mut sa, &a, &mut sb, &b);
-            assert_eq!(sa, ea, "state a {i}");
-            assert_eq!(sb, eb, "state b {i}");
-        }
-        let (mut x, mut y) = (Sha512::new(), Sha512::new());
-        x.absorb_key_blocks(&[0x36; BLOCK_BYTES], &mut y, &[0x5c; BLOCK_BYTES]);
-        let (mut ex, mut ey) = (Sha512::new(), Sha512::new());
-        ex.absorb_key_block(&[0x36; BLOCK_BYTES]);
-        ey.absorb_key_block(&[0x5c; BLOCK_BYTES]);
-        assert_eq!(x.state, ex.state);
-        assert_eq!(y.state, ey.state);
-    }
-
-    /// Every buffer fill level and padding boundary, absorbed in one call and
-    /// in irregular chunks, matches the `sha2` crate.
     #[test]
     fn test_sha512_matches_sha2_for_all_lengths_and_chunkings() {
-        let message: Vec<u8> = (0..1200u32).map(|i| (i * 31 % 251) as u8).collect();
-        for len in (0..400).chain([511, 512, 513, 1023, 1024, 1025, 1199, 1200]) {
-            let expected = sha2::Sha512::digest(&message[..len]).to_vec();
-            assert_eq!(
-                Sha512::compute_to_vec(&message[..len]),
-                expected,
-                "len {len}"
-            );
-
-            let mut hasher = Sha512::new();
-            let mut offset = 0;
-            for chunk in [1usize, 7, 127, 128, 129, 200, 3].iter().cycle() {
-                if offset >= len {
-                    break;
-                }
-                let end = (offset + chunk).min(len);
-                hasher.update(&message[offset..end]);
-                offset = end;
-            }
-            assert_eq!(hasher.finalize_to_vec(), expected, "chunked len {len}");
-        }
+        shared::check_lengths_and_chunkings(
+            BLOCK_BYTES,
+            Sha512::compute_to_vec,
+            hash_pieces,
+            reference,
+        );
     }
 
-    /// Empty updates at every buffer state and updates that end exactly on
-    /// a block boundary from a partially filled buffer (1 + 127, 127 + 1), a
-    /// whole block from an empty buffer, and finalization from both an empty
-    /// and an almost-full buffer, against the `sha2` crate.
     #[test]
     fn test_empty_and_exact_fill_updates_match_sha2() {
-        const B: usize = BLOCK_BYTES;
-        let message: Vec<u8> = (0..3 * B as u32).map(|i| (i * 31 % 251) as u8).collect();
-        for len in [B, B + 1, 2 * B, 2 * B + 1, 3 * B - 1, 3 * B] {
-            let message = &message[..len];
-            let mut cuts: Vec<usize> = [0, 1, B, 2 * B, 3 * B - 1, len]
-                .into_iter()
-                .filter(|&cut| cut <= len)
-                .collect();
-            cuts.dedup();
-            let mut hasher = Sha512::new();
-            hasher.update(b"");
-            for window in cuts.windows(2) {
-                hasher.update(&message[window[0]..window[1]]);
-                hasher.update(b"");
-            }
-            assert_eq!(
-                hasher.finalize_to_vec(),
-                sha2::Sha512::digest(message).to_vec(),
-                "len {len}"
-            );
-        }
+        shared::check_empty_and_exact_fill_updates(BLOCK_BYTES, hash_pieces, reference);
+    }
+
+    /// Whichever kernels the running CPU selects.
+    #[test]
+    fn test_hw_compress_matches_portable() {
+        shared::check_compress(IV, compress, sha2::block_api::compress512);
+    }
+
+    #[test]
+    fn test_compress2_matches_compress() {
+        shared::check_compress2(IV, compress2, sha2::block_api::compress512);
     }
 
     #[cfg(dryoc_native_tests)]
@@ -267,27 +184,5 @@ mod tests {
         let our_digest = our_state.finalize_to_vec();
 
         assert_eq!(their_digest.as_slice(), our_digest);
-    }
-
-    /// The hardware loop agrees with the portable compression for every block
-    /// count around its loop boundaries, including the empty run.
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    #[test]
-    fn test_hw_compress_matches_portable() {
-        let Some(token) = crate::aarch64::Sha3::new() else {
-            return;
-        };
-        let blocks: Vec<[u8; 128]> = (0..if cfg!(miri) { 5 } else { 40u32 })
-            .map(|b| {
-                core::array::from_fn(|i| (b * 128 + i as u32).wrapping_mul(2654435761) as u8 >> 1)
-            })
-            .collect();
-        for n in 0..=blocks.len() {
-            let mut expected = IV;
-            let mut actual = IV;
-            sha2::block_api::compress512(&mut expected, &blocks[..n]);
-            sha512_aarch64::compress(token, &mut actual, &blocks[..n]);
-            assert_eq!(actual, expected, "{n} blocks");
-        }
     }
 }

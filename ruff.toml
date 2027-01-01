@@ -1,5 +1,5 @@
 # Covers every Python file in the repository: the bindings in `python/`,
-# `release.py` and `src/keccak/keccak3_aarch64.py`. CI runs
+# `release.py`, `examples/` and the code generators in `src/`. CI runs
 # `ruff check ..` and `ruff format --check ..` from `python/`.
 line-length = 100
 target-version = "py311"

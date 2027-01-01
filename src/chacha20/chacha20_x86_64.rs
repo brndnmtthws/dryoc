@@ -30,10 +30,10 @@ use core::arch::x86_64::{
 
 use zeroize::Zeroize;
 
+use crate::stream::finish_scalar_block;
 use crate::x86_64::{
     Avx2, Avx512, Avx512Vl, Dest, LANES, LANES512, LaneSet, finish_lanes, finish_lanes512,
     input_lanes, input_lanes512, load_words, load128, store_words, store128, xor_block,
-    xor_scalar_words,
 };
 
 /// Blocks (including a trailing partial one) a run may hold to be served by
@@ -756,8 +756,7 @@ impl HChaCha20 {
     }
 }
 
-/// XORs the keystream for blocks `counter .. counter + LANES512` into
-/// `output`; see [`xor_chunk_avx2`] for the `output`/`partial` contract.
+/// XORs the keystream for blocks `counter .. counter + LANES512` into `dest`.
 ///
 /// One 16-block lane set in 16 of the 32 `zmm` registers, so nothing spills,
 /// and each rotation is a single `vprold`: a quarter round is twelve
@@ -971,7 +970,7 @@ fn xor_chunk_avx512_with_block_unchecked(
         scalar_double_round(&mut s);
     }
     finish_lanes512!(x, &initial, &mut dest);
-    xor_scalar_words(&s, &scalar_initial, extra);
+    finish_scalar_block(&s, &scalar_initial, None, extra);
     s.zeroize();
 }
 

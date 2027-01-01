@@ -218,10 +218,8 @@ pub(super) fn forward(_: Neon, poly: &mut Poly) {
     unsafe { forward_unchecked(poly) }
 }
 
-// SAFETY: The caller must ensure this CPU supports NEON. All accesses use
-// disjoint in-bounds slices.
 #[target_feature(enable = "neon")]
-unsafe fn forward_unchecked(poly: &mut Poly) {
+fn forward_unchecked(poly: &mut Poly) {
     // Each centered root product has magnitude < q. Starting from canonical
     // input, eight butterflies stay below 9*q.
     forward_layers::<64>(poly);
@@ -333,15 +331,12 @@ pub(super) fn row_product<const L: usize>(
     v: &[Poly; L],
     subtract: Option<(&Poly, &Poly)>,
 ) {
-    // SAFETY: The token proves NEON support; all references are to complete
-    // polynomials.
+    // SAFETY: The token proves that the processor supports NEON.
     unsafe { row_product_unchecked(out, row, v, subtract) }
 }
 
-// SAFETY: The caller must ensure NEON support. Each vector is read or
-// written through an in-bounds four-coefficient slice, with exclusive output.
 #[target_feature(enable = "neon")]
-unsafe fn row_product_unchecked<const L: usize>(
+fn row_product_unchecked<const L: usize>(
     out: &mut Poly,
     row: &[Poly; L],
     v: &[Poly; L],
@@ -380,11 +375,8 @@ pub(super) fn product(_: Neon, out: &mut Poly, a: &Poly, b: &Poly) {
 // From products below 0.502*q the sums of the inverse transform stay below
 // 256*0.502*q < 0.252*2^32. SQRDMULH then estimates the quotients of the final
 // products with an error below 1/2 + 0.252, which leaves less than 0.76*q.
-//
-// SAFETY: The caller must ensure this CPU supports NEON. The output slice is
-// exclusively borrowed.
 #[target_feature(enable = "neon")]
-unsafe fn product_unchecked(out: &mut Poly, a: &Poly, b: &Poly) {
+fn product_unchecked(out: &mut Poly, a: &Poly, b: &Poly) {
     let (a, _) = a.0.as_chunks::<4>();
     let (b, _) = b.0.as_chunks::<4>();
     for ((out, a), b) in out.0.as_chunks_mut::<4>().0.iter_mut().zip(a).zip(b) {
@@ -403,13 +395,8 @@ pub(super) fn sample_matrix_block(
     unsafe { sample_matrix_block_unchecked(out, bytes) }
 }
 
-// SAFETY: The caller must ensure NEON support. Loads stay within a 24-byte
-// input group; `store` receives disjoint four-word slices of the output.
 #[target_feature(enable = "neon")]
-unsafe fn sample_matrix_block_unchecked(
-    out: &mut [i32],
-    bytes: &[u8; crate::keccak::RATE_128],
-) -> usize {
+fn sample_matrix_block_unchecked(out: &mut [i32], bytes: &[u8; crate::keccak::RATE_128]) -> usize {
     const LO: [u8; 16] = [0, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 10, 11, 255];
     const HI: [u8; 16] = [4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255];
     let (lo, hi) = (crate::neon::load(&LO), crate::neon::load(&HI));

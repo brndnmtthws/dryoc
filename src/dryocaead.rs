@@ -395,9 +395,8 @@ macro_rules! impl_aead_algorithm {
                 let mut new = Self {
                     algorithm: PhantomData,
                     tag: Mac::new_byte_array(),
-                    data: Data::new_bytes(),
+                    data: zeroed_bytes(message.len()),
                 };
-                new.data.resize(message.len(), 0);
 
                 $encrypt_detached(
                     new.data.as_mut_slice(),
@@ -435,6 +434,34 @@ macro_rules! impl_aead_algorithm {
             }
         }
 
+        impl $algorithm {
+            /// Decrypts `ciphertext` into a new `Output`.
+            fn decrypt_detached<Output: ResizableBytes + NewBytes>(
+                ciphertext: &[u8],
+                tag: &[u8; $abytes],
+                associated_data: Option<&[u8]>,
+                nonce: &[u8; $npubbytes],
+                key: &[u8; $keybytes],
+            ) -> Result<Output, Error> {
+                use crate::classic::$module::$decrypt_detached;
+
+                // Reject oversized input before allocating output for it.
+                validate_length!(max $messagebytes_max, ciphertext.len(), ErrorContext::Message);
+                let mut message: Output = zeroed_bytes(ciphertext.len());
+
+                $decrypt_detached(
+                    message.as_mut_slice(),
+                    ciphertext,
+                    tag,
+                    associated_data,
+                    nonce,
+                    key,
+                )?;
+
+                Ok(message)
+            }
+        }
+
         impl<Mac: ByteArray<$abytes>, Data: Bytes> AeadBox<$algorithm, Mac, Data> {
             /// Decrypts this box using `key`, `nonce`, and optional associated data.
             ///
@@ -461,23 +488,13 @@ macro_rules! impl_aead_algorithm {
                 nonce: &Nonce,
                 key: &SecretKey,
             ) -> Result<Output, Error> {
-                use crate::classic::$module::$decrypt_detached;
-
-                // Reject oversized input before allocating output for it.
-                validate_length!(max $messagebytes_max, self.data.as_slice().len(), ErrorContext::Message);
-                let mut message = Output::new_bytes();
-                message.resize(self.data.as_slice().len(), 0);
-
-                $decrypt_detached(
-                    message.as_mut_slice(),
+                $algorithm::decrypt_detached(
                     self.data.as_slice(),
                     self.tag.as_array(),
                     associated_data,
                     nonce.as_array(),
                     key.as_array(),
-                )?;
-
-                Ok(message)
+                )
             }
         }
 
@@ -534,23 +551,13 @@ macro_rules! impl_aead_algorithm {
                 associated_data: Option<&[u8]>,
                 key: &SecretKey,
             ) -> Result<Output, Error> {
-                use crate::classic::$module::$decrypt_detached;
-
-                // Reject oversized input before allocating output for it.
-                validate_length!(max $messagebytes_max, self.data.as_slice().len(), ErrorContext::Message);
-                let mut message = Output::new_bytes();
-                message.resize(self.data.as_slice().len(), 0);
-
-                $decrypt_detached(
-                    message.as_mut_slice(),
+                $algorithm::decrypt_detached(
                     self.data.as_slice(),
                     self.tag.as_array(),
                     associated_data,
                     self.nonce.as_array(),
                     key.as_array(),
-                )?;
-
-                Ok(message)
+                )
             }
         }
 
@@ -799,10 +806,10 @@ impl<Algorithm: AeadAlgorithm, Mac: Bytes, Data: Bytes> AeadBox<Algorithm, Mac, 
     /// Panics if the tag is shorter than the algorithm's tag size.
     #[must_use]
     pub fn to_bytes<Output: NewBytes + ResizableBytes>(&self) -> Output {
-        concat_bytes(
+        concat_bytes([
             self.data.as_slice(),
             &self.tag.as_slice()[..Algorithm::ABYTES],
-        )
+        ])
     }
 }
 
@@ -859,15 +866,11 @@ impl<Algorithm: AeadAlgorithm, Nonce: Bytes, Mac: Bytes, Data: Bytes>
     /// Panics if the nonce or tag is shorter than the algorithm's size.
     #[must_use]
     pub fn to_bytes<Output: NewBytes + ResizableBytes>(&self) -> Output {
-        let nonce = &self.nonce.as_slice()[..Algorithm::NPUBBYTES];
-        let tag = &self.tag.as_slice()[..Algorithm::ABYTES];
-        let mut data = Output::new_bytes();
-        data.resize(nonce.len() + self.data.len() + tag.len(), 0);
-        let s = data.as_mut_slice();
-        s[..nonce.len()].copy_from_slice(nonce);
-        s[nonce.len()..nonce.len() + self.data.len()].copy_from_slice(self.data.as_slice());
-        s[nonce.len() + self.data.len()..].copy_from_slice(tag);
-        data
+        concat_bytes([
+            &self.nonce.as_slice()[..Algorithm::NPUBBYTES],
+            self.data.as_slice(),
+            &self.tag.as_slice()[..Algorithm::ABYTES],
+        ])
     }
 }
 

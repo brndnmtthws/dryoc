@@ -10,11 +10,17 @@ use crate::keccak::batch_lanes;
 use crate::keccak::{Companion, DOMAIN_SHAKE, ParSponge, RATE_128, RATE_256, ROUNDS_FULL, Sponge};
 use crate::utils::WideZeroizing;
 
-fn start_shake256(sponge: &mut Sponge<RATE_256, ROUNDS_FULL>, parts: &[&[u8]]) {
-    for part in parts {
-        sponge.absorb(part);
-    }
+fn start_shake256(sponge: &mut Sponge<RATE_256, ROUNDS_FULL>, input: &[u8]) {
+    sponge.absorb(input);
     sponge.pad(DOMAIN_SHAKE);
+}
+
+/// Little-endian words, written in place so that no copy of them is left.
+#[inline(always)]
+fn load_words(words: &mut [u64], bytes: &[u8]) {
+    for (word, bytes) in words.iter_mut().zip(bytes.as_chunks().0) {
+        *word = u64::from_le_bytes(*bytes);
+    }
 }
 
 /// Whether [`matrix_rows`] and a companion fill the multi-state permutations
@@ -126,13 +132,7 @@ fn bounded_value(nibble: i32, eta: i32) -> i32 {
 #[inline(always)]
 fn select_secrets<const B: usize>(poly: &mut Poly, bytes: &[[u8; 32]; B], eta: i32) -> usize {
     let mut words = Zeroizing::new([[0u64; 4]; B]);
-    for (word, bytes) in words
-        .as_flattened_mut()
-        .iter_mut()
-        .zip(bytes.as_flattened().as_chunks().0)
-    {
-        *word = u64::from_le_bytes(*bytes);
-    }
+    load_words(words.as_flattened_mut(), bytes.as_flattened());
     let mut planes = Zeroizing::new([[0; B]; 4]);
     to_planes(&mut planes, &mut words);
     let mut accepted = Zeroizing::new([0; B]);
@@ -261,7 +261,7 @@ pub(super) fn mask_vector<const L: usize>(
 /// commitment, not on a signing secret or a rejected signing attempt.
 pub(super) fn public_challenge(poly: &mut Poly, commitment: &[u8], tau: usize) {
     let mut sponge = Sponge::new();
-    start_shake256(&mut sponge, &[commitment]);
+    start_shake256(&mut sponge, commitment);
     let mut block = WideZeroizing::new([0; RATE_256]);
     sponge.squeeze(&mut block[..]);
     let (signs, candidates) = block.split_first_chunk::<8>().expect("SHAKE256 rate");
@@ -292,7 +292,7 @@ pub(super) fn challenge(arith: Arith, poly: &mut Poly, seed: &[u8], tau: usize) 
 /// `B` is the number of 64-candidate blocks in the budget.
 fn challenge_with_budget<const B: usize>(arith: Arith, poly: &mut Poly, seed: &[u8], tau: usize) {
     let mut sponge = Sponge::new();
-    start_shake256(&mut sponge, &[seed]);
+    start_shake256(&mut sponge, seed);
     let mut signs = Zeroizing::new([0u8; 8]);
     let mut bytes = WideZeroizing::new([[0u8; 64]; B]);
     sponge.squeeze(&mut signs[..]);
@@ -336,13 +336,7 @@ fn select_bytes<const B: usize>(
     accepted: &mut [u64; B],
 ) {
     let mut words = Zeroizing::new([[0u64; 8]; B]);
-    for (word, bytes) in words
-        .as_flattened_mut()
-        .iter_mut()
-        .zip(bytes.as_flattened().as_chunks().0)
-    {
-        *word = u64::from_le_bytes(*bytes);
-    }
+    load_words(words.as_flattened_mut(), bytes.as_flattened());
     let mut planes = Zeroizing::new([[0; B]; 8]);
     to_planes(&mut planes, &mut words);
     let mut selected = Zeroizing::new([[0; 1]; 8]);

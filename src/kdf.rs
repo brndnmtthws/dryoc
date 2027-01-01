@@ -414,9 +414,8 @@ mod tests {
     #[cfg(dryoc_native_tests)]
     #[test]
     fn matches_libsodium_derive_from_key() {
+        use crate::native_test_util::kdf_blake2b_derive_from_key;
         use crate::utils::test_util::XorShift64;
-
-        crate::native_test_util::init();
 
         let mut rng = XorShift64::new(0x6b64_665f_7465_7374);
         for _ in 0..8 {
@@ -426,20 +425,9 @@ mod tests {
             let kdf = Kdf::from_parts(key.clone(), context.clone());
             for subkey_id in [0, rng.next_u64(), u64::MAX] {
                 for length in [CRYPTO_KDF_BYTES_MIN, 32, CRYPTO_KDF_BYTES_MAX] {
-                    let mut sodium = vec![0u8; length];
-                    let rc = unsafe {
-                        libsodium_sys::crypto_kdf_derive_from_key(
-                            sodium.as_mut_ptr(),
-                            length,
-                            subkey_id,
-                            context.as_ptr().cast(),
-                            key.as_ptr(),
-                        )
-                    };
-                    assert_eq!(rc, 0);
                     assert_eq!(
                         kdf.derive_subkey_to_vec(subkey_id, length).expect("derive"),
-                        sodium
+                        kdf_blake2b_derive_from_key(length, subkey_id, &context, &key)
                     );
                 }
             }

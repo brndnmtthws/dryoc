@@ -29,34 +29,23 @@ use super::keccak3_aarch64::permute3;
 use super::{Companion, RC, ROUNDS_FULL};
 use crate::aarch64::Sha3;
 
-/// A kernel the running CPU has been verified to support: its variant holds
-/// the [`Sha3`] token, which is what makes the permutation methods safe.
+/// The kernel of the SHA3 extension (`FEAT_SHA3`). It holds the [`Sha3`]
+/// token, which is what makes the permutation methods safe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kernel {
-    /// The SHA3 extension (`FEAT_SHA3`).
-    Sha3(Sha3),
-}
+pub(super) struct Kernel(Sha3);
 
-/// The kernel the running CPU supports, if any.
+/// The kernel, if the running CPU supports it.
 #[inline]
 pub(super) fn detect() -> Option<Kernel> {
-    Sha3::new().map(Kernel::Sha3)
+    Sha3::new().map(Kernel)
 }
 
 impl Kernel {
-    /// Every kernel the running CPU supports.
-    #[cfg(test)]
-    pub(super) fn all() -> alloc::vec::Vec<Kernel> {
-        detect().into_iter().collect()
-    }
-
     /// Keccak-p[1600, `ROUNDS`] on one state, in place.
     #[cfg(any(target_vendor = "apple", test))]
     #[inline]
     pub(super) fn permute1<const ROUNDS: usize>(self, state: &mut [u64; 25]) {
-        match self {
-            Kernel::Sha3(sha3) => permute1_sha3::<ROUNDS>(sha3, state),
-        }
+        permute1_sha3::<ROUNDS>(self.0, state)
     }
 
     /// For each block, Keccak-p[1600, `ROUNDS`] on one state and then the XOR
@@ -68,25 +57,19 @@ impl Kernel {
         state: &mut [u64; 25],
         blocks: &[[u8; RATE]],
     ) {
-        match self {
-            Kernel::Sha3(sha3) => permute1_xor_sha3::<RATE, ROUNDS>(sha3, state, blocks),
-        }
+        permute1_xor_sha3::<RATE, ROUNDS>(self.0, state, blocks)
     }
 
     /// Keccak-p[1600, `ROUNDS`] on two states, in place.
     #[inline]
     pub(super) fn permute2<const ROUNDS: usize>(self, a: &mut [u64; 25], b: &mut [u64; 25]) {
-        match self {
-            Kernel::Sha3(sha3) => permute2_sha3::<ROUNDS>(sha3, a, b),
-        }
+        permute2_sha3::<ROUNDS>(self.0, a, b)
     }
 
     /// Keccak-p[1600, 24] on three states, in place.
     #[inline]
     pub(super) fn permute3(self, a: &mut [u64; 25], b: &mut [u64; 25], c: &mut [u64; 25]) {
-        match self {
-            Kernel::Sha3(sha3) => permute3(sha3, a, b, c),
-        }
+        permute3(self.0, a, b, c)
     }
 
     /// Applies Keccak-p[1600, `ROUNDS`] to every state in `selected` and
@@ -325,13 +308,13 @@ macro_rules! permute {
     };
 }
 
-/// Like `permute!`, but runs `$rounds` rounds for each of `$blocks` (byte
-/// arrays), XORing the block into the first lanes after them.
+/// Like `permute!`, but on `$state` in the low halves alone, and runs
+/// `$rounds` rounds for each of `$blocks` (byte arrays), XORing the block into
+/// the first lanes after them.
 #[cfg(any(target_vendor = "apple", test))]
 macro_rules! permute_xor {
-    ($rounds:expr, $blocks:ident, $load:ident, $store:ident;
-     $($i:literal $s:ident $v:tt),*) => {
-        $(let mut $s: uint64x2_t = $load!($i);)*
+    ($rounds:expr, $state:ident, $blocks:ident; $($i:literal $s:ident $v:tt),*) => {
+        $(let mut $s: uint64x2_t = low($state[$i]);)*
         for block in $blocks {
             rounds!($rounds; $($i $s $v),*);
             let words = block.as_chunks::<8>().0;
@@ -339,7 +322,7 @@ macro_rules! permute_xor {
                 $s = veorq_u64($s, low(u64::from_le_bytes(*word)));
             })*
         }
-        $($store!($i, $s);)*
+        $($state[$i] = vgetq_lane_u64::<0>($s);)*
     };
 }
 
@@ -412,17 +395,7 @@ fn permute1_xor_sha3_unchecked<const RATE: usize, const ROUNDS: usize>(
     state: &mut [u64; 25],
     blocks: &[[u8; RATE]],
 ) {
-    macro_rules! load {
-        ($i:literal) => {
-            low(state[$i])
-        };
-    }
-    macro_rules! store {
-        ($i:literal, $v:ident) => {
-            state[$i] = vgetq_lane_u64::<0>($v);
-        };
-    }
-    with_lanes!(permute_xor!(ROUNDS, blocks, load, store));
+    with_lanes!(permute_xor!(ROUNDS, state, blocks));
 }
 
 /// [`permute1_xor_sha3_unchecked`], safe to call with a [`Sha3`] token.

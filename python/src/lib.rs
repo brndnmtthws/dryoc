@@ -36,10 +36,7 @@ fn add<T: pyo3::PyTypeInfo>(module: &Bound<'_, PyModule>, name: &str) -> PyResul
 /// system.
 #[pyfunction]
 fn random_bytes(py: Python<'_>, size: usize) -> PyResult<Bound<'_, PyBytes>> {
-    PyBytes::new_with(py, size, |buffer| {
-        util::maybe_detach(py, size, || dryoc::rng::copy_randombytes(buffer));
-        Ok(())
-    })
+    util::new_filled(py, size, dryoc::rng::copy_randombytes)
 }
 
 #[pymodule(gil_used = false)]

@@ -59,33 +59,23 @@ impl KeyPair {
 
 /// A secret-key argument: a `KeyPair` or a `SecretKey`.
 #[derive(FromPyObject)]
-pub(crate) enum SecretArg<'py> {
+enum SecretArg<'py> {
     Pair(Bound<'py, KeyPair>),
     Key(Bound<'py, SecretKey>),
 }
 
 impl SecretArg<'_> {
-    pub(crate) fn key_pair(&self) -> KeyPairRef<'_> {
+    fn secret_key(&self) -> &StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> {
         match self {
-            SecretArg::Pair(pair) => KeyPairRef::Borrowed(&pair.get().pair),
-            SecretArg::Key(key) => KeyPairRef::Owned(KeyPair::from_secret(&key.get().key).pair),
+            SecretArg::Pair(pair) => &pair.get().pair.secret_key,
+            SecretArg::Key(key) => &key.get().key,
         }
     }
-}
 
-/// A key pair borrowed from a `KeyPair` or derived from a `SecretKey`.
-pub(crate) enum KeyPairRef<'a> {
-    Borrowed(&'a StackKeyPair),
-    Owned(StackKeyPair),
-}
-
-impl core::ops::Deref for KeyPairRef<'_> {
-    type Target = StackKeyPair;
-
-    fn deref(&self) -> &StackKeyPair {
+    fn key_pair(&self) -> StackKeyPair {
         match self {
-            KeyPairRef::Borrowed(pair) => pair,
-            KeyPairRef::Owned(pair) => pair,
+            SecretArg::Pair(pair) => pair.get().pair.clone(),
+            SecretArg::Key(key) => StackKeyPair::from_secret_key(key.get().key.clone()),
         }
     }
 }
@@ -187,9 +177,8 @@ impl PublicBox {
     /// Raises `InvalidInputError` if `public_key` is a low-order point.
     #[new]
     fn py_new(secret_key: SecretArg<'_>, public_key: &Bound<'_, PublicKey>) -> PyResult<Self> {
-        let pair = secret_key.key_pair();
-        let shared =
-            PrecalcSecretKey::precalculate(&public_key.get().key, &pair.secret_key).or_raise()?;
+        let shared = PrecalcSecretKey::precalculate(&public_key.get().key, secret_key.secret_key())
+            .or_raise()?;
         Ok(Self { shared })
     }
 
@@ -278,7 +267,7 @@ impl SealedBox {
         let secret: SecretArg<'_> = recipient.extract().map_err(|_| {
             PyTypeError::new_err("recipient must be a dryoc.box PublicKey, KeyPair or SecretKey")
         })?;
-        let pair = secret.key_pair().clone();
+        let pair = secret.key_pair();
         Ok(Self {
             public_key: pair.public_key.clone(),
             pair: Some(pair),

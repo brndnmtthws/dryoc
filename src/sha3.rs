@@ -13,11 +13,9 @@
 //!
 //! let digest: Digest256 = Sha3256::compute(b"file contents");
 //! ```
-#[cfg(feature = "alloc")]
-use alloc::vec::Vec;
-
 use crate::constants::{CRYPTO_HASH_SHA3256_BYTES, CRYPTO_HASH_SHA3512_BYTES};
 use crate::keccak::{DOMAIN_SHA3, RATE_256, RATE_512, ROUNDS_FULL, Sponge};
+use crate::sha2::digest_methods;
 use crate::types::*;
 
 /// Type alias for a SHA3-256 digest.
@@ -68,52 +66,9 @@ macro_rules! sha3_hasher {
                 hasher.finalize_in_place(output.as_mut_array());
             }
 
-            #[doc = concat!(
-                "One-time interface to compute ",
-                $algo,
-                " digest for `input`."
-            )]
-            #[must_use]
-            pub fn compute<Output: NewByteArray<$digest_bytes>, Input: Bytes + ?Sized>(
-                input: &Input,
-            ) -> Output {
-                let mut hasher = Self::new();
-                hasher.update(input);
-                let mut hash = Output::new_byte_array();
-                hasher.finalize_in_place(hash.as_mut_array());
-                hash
-            }
-
-            #[doc = concat!(
-                "Wrapper around [`",
-                stringify!($name),
-                "::compute`], returning a [`Vec`]. Provided for\nconvenience."
-            )]
-            #[cfg(feature = "alloc")]
-            #[must_use]
-            pub fn compute_to_vec<Input: Bytes + ?Sized>(input: &Input) -> Vec<u8> {
-                Self::compute::<StackByteArray<$digest_bytes>, _>(input).to_vec()
-            }
-
             #[doc = concat!("Updates ", $algo, " hash state with `input`.")]
             pub fn update<Input: Bytes + ?Sized>(&mut self, input: &Input) {
                 self.sponge.absorb(input.as_slice())
-            }
-
-            /// Consumes hasher and return final computed hash.
-            #[must_use]
-            pub fn finalize<Output: NewByteArray<$digest_bytes>>(mut self) -> Output {
-                let mut hash = Output::new_byte_array();
-                self.finalize_in_place(hash.as_mut_array());
-                hash
-            }
-
-            /// Consumes hasher and writes final computed hash into `output`.
-            pub fn finalize_into_bytes<Output: MutByteArray<$digest_bytes>>(
-                mut self,
-                output: &mut Output,
-            ) {
-                self.finalize_in_place(output.as_mut_array());
             }
 
             /// Pads and squeezes the digest without moving the hasher: every
@@ -127,14 +82,7 @@ macro_rules! sha3_hasher {
                 self.sponge.squeeze(output);
             }
 
-            /// Consumes hasher and returns final computed hash as a [`Vec`].
-            #[cfg(feature = "alloc")]
-            #[must_use]
-            pub fn finalize_to_vec(mut self) -> Vec<u8> {
-                let mut hash = StackByteArray::<$digest_bytes>::default();
-                self.finalize_in_place(hash.as_mut_array());
-                hash.to_vec()
-            }
+            digest_methods!($name, $algo, $digest_bytes);
         }
 
         impl Default for $name {
@@ -174,11 +122,7 @@ sha3_hasher! {
 pub(crate) mod test_vectors {
     pub(crate) use crate::keccak::{RATE_256 as SHA3_256_RATE, RATE_512 as SHA3_512_RATE};
     use crate::test_prelude::*;
-    use crate::utils::test_util::hex;
-
-    fn pattern(len: usize) -> Vec<u8> {
-        (0..len as u32).map(|i| (i * 31 % 251) as u8).collect()
-    }
+    use crate::utils::test_util::{hex, pattern};
 
     /// `(message, digest)` pairs for SHA3-256 at lengths 0, 3, 135, 136,
     /// 137, 272 and 1,000,000.
@@ -316,71 +260,43 @@ pub(crate) mod test_vectors {
 mod tests {
     use super::test_vectors::*;
     use super::*;
+    use crate::utils::test_util::check_hash;
 
-    /// Every vector: one-shot, and streamed in rate-sized pieces so each
-    /// update ends exactly on a permutation, with the last (partial or empty)
-    /// piece left for `finalize`.
     #[test]
     fn test_sha3256_known_answers() {
         for (message, expected) in sha3_256() {
-            let len = message.len();
-            assert_eq!(Sha3256::compute_to_vec(&message), expected, "len {len}");
-            let mut digest = Digest256::default();
-            Sha3256::compute_into_bytes(&mut digest, &message);
-            assert_eq!(digest.as_slice(), expected, "len {len}");
-
-            let mut state = Sha3256::new();
-            for chunk in message.chunks(SHA3_256_RATE) {
-                state.update(chunk);
-            }
-            assert_eq!(state.finalize_to_vec(), expected, "rate chunks, len {len}");
+            check_hash(
+                &message,
+                &expected,
+                SHA3_256_RATE,
+                Sha3256::compute_into_bytes,
+                Sha3256::new,
+                Sha3256::update,
+                Sha3256::finalize_into_bytes,
+            );
+            assert_eq!(Sha3256::compute_to_vec(&message), expected);
+            let mut hasher = Sha3256::new();
+            hasher.update(&message);
+            assert_eq!(hasher.finalize_to_vec(), expected);
         }
     }
 
     #[test]
     fn test_sha3512_known_answers() {
         for (message, expected) in sha3_512() {
-            let len = message.len();
-            assert_eq!(Sha3512::compute_to_vec(&message), expected, "len {len}");
-            let mut digest = Digest512::default();
-            Sha3512::compute_into_bytes(&mut digest, &message);
-            assert_eq!(digest.as_slice(), expected, "len {len}");
-
-            let mut state = Sha3512::new();
-            for chunk in message.chunks(SHA3_512_RATE) {
-                state.update(chunk);
-            }
-            assert_eq!(state.finalize_to_vec(), expected, "rate chunks, len {len}");
-        }
-    }
-
-    /// One byte at a time, with an empty update before and after each byte,
-    /// so the absorb buffer crosses the rate boundary from every fill level.
-    #[test]
-    fn test_byte_and_empty_updates_match_known_answers() {
-        for (message, expected) in sha3_256()
-            .into_iter()
-            .filter(|(m, _)| m.len() <= 2 * SHA3_256_RATE)
-        {
-            let mut state = Sha3256::new();
-            state.update(b"");
-            for byte in &message {
-                state.update(core::slice::from_ref(byte));
-                state.update(b"");
-            }
-            assert_eq!(state.finalize_to_vec(), expected, "len {}", message.len());
-        }
-        for (message, expected) in sha3_512()
-            .into_iter()
-            .filter(|(m, _)| m.len() <= 2 * SHA3_512_RATE)
-        {
-            let mut state = Sha3512::new();
-            state.update(b"");
-            for byte in &message {
-                state.update(core::slice::from_ref(byte));
-                state.update(b"");
-            }
-            assert_eq!(state.finalize_to_vec(), expected, "len {}", message.len());
+            check_hash(
+                &message,
+                &expected,
+                SHA3_512_RATE,
+                Sha3512::compute_into_bytes,
+                Sha3512::new,
+                Sha3512::update,
+                Sha3512::finalize_into_bytes,
+            );
+            assert_eq!(Sha3512::compute_to_vec(&message), expected);
+            let mut hasher = Sha3512::new();
+            hasher.update(&message);
+            assert_eq!(hasher.finalize_to_vec(), expected);
         }
     }
 }

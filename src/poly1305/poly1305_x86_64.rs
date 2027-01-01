@@ -47,24 +47,24 @@ use crate::x86_64::{Avx2, Avx512, Avx512Ifma, load, load512};
 /// Minimum run of full blocks worth handing to the AVX2 path; below this the
 /// eight key powers and limb conversions cost more than they save. Must be
 /// at least one [`CHUNK`].
-const AVX2_MIN_BYTES: usize = 768;
+pub(super) const AVX2_MIN_BYTES: usize = 768;
 
 /// Minimum run of full blocks worth handing to the AVX-512 path, whose
 /// sixteen key powers cost twice the AVX2 path's; below this the AVX2 path
 /// is as fast or faster. Must be at least one [`CHUNK512`].
-const AVX512_MIN_BYTES: usize = 2048;
+pub(super) const AVX512_MIN_BYTES: usize = 2048;
 
 /// Minimum run of full blocks worth handing to the AVX-512 IFMA path, whose
 /// eight key powers come from three vector multiplies; measured to beat the
 /// scalar loop from two 128-byte chunks (one chunk is a draw). Must be at
 /// least one [`CHUNK_IFMA`].
-const IFMA_MIN_BYTES: usize = 256;
+pub(super) const IFMA_MIN_BYTES: usize = 256;
 
 /// Minimum run of full blocks worth handing to the two-chain AVX-512 IFMA
 /// path, which needs one more vector multiply for its sixteen key powers;
 /// measured crossover against the single chain. Must be at least one
 /// [`CHUNK_IFMA2`].
-const IFMA2_MIN_BYTES: usize = 1024;
+pub(super) const IFMA2_MIN_BYTES: usize = 1024;
 
 /// Processes the longest kernel-eligible prefix of `input` (a whole number
 /// of full blocks) into the radix-2^64 `h` with the clamped 3x44-bit `r`, using

@@ -1,4 +1,4 @@
-use crate::constant_time::ct_eq_bytes;
+use crate::constant_time::verify_ct;
 use crate::constants::{CRYPTO_AUTH_HMACSHA256_BYTES, CRYPTO_AUTH_HMACSHA512_BYTES};
 use crate::error::Error;
 use crate::rng::copy_randombytes;
@@ -214,13 +214,9 @@ where
 {
     let mut computed_mac = [0u8; OUT_BYTES];
     hmac::<H, KEY_BYTES, BLOCK_BYTES, OUT_BYTES>(&mut computed_mac, input, key);
-    let valid = ct_eq_bytes(mac, &computed_mac);
+    let result = verify_ct(mac, &computed_mac);
     zeroize_bytes(&mut computed_mac);
-    if valid {
-        Ok(())
-    } else {
-        Err(Error::AuthenticationFailed)
-    }
+    result
 }
 
 pub(crate) fn hmac_keygen<const KEY_BYTES: usize>() -> [u8; KEY_BYTES] {

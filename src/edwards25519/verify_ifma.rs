@@ -12,10 +12,10 @@
 use core::arch::x86_64::*;
 
 use super::{EDWARDS_D2, Naf, Niels, Point, TABLES, VerifySum};
-use crate::fe25519::Fe;
 use crate::fe25519::lanes_ifma::{
-    Lanes, TWO_P, add_signed, carry, from_elements, limbs, mul, perm, square, to_elements,
+    Lanes, add_signed, carry, from_elements, limbs, mul, perm, square, to_elements,
 };
+use crate::fe25519::{Fe, TWO_P};
 use crate::x86_64::Avx512IfmaVl;
 
 /// A point in extended coordinates `(X, Y, Z, T)`, reduced.
@@ -30,6 +30,8 @@ struct Extended(Lanes);
 /// `2^52`.
 #[derive(Clone, Copy)]
 struct Cached(Lanes);
+
+const TWO: Fe = Fe([2, 0, 0, 0, 0]);
 
 impl Extended {
     #[inline]
@@ -100,7 +102,6 @@ impl Extended {
     #[inline]
     #[target_feature(enable = "avx512f,avx512vl,avx512ifma")]
     fn to_cached(self) -> Cached {
-        const TWO: Fe = Fe([2, 0, 0, 0, 0]);
         let scale = from_elements([&Fe::ONE, &Fe::ONE, &TWO, &EDWARDS_D2]);
         Cached(mul(&self.sum_and_difference(), &scale))
     }
@@ -133,7 +134,6 @@ impl Cached {
     #[inline]
     #[target_feature(enable = "avx512f,avx512vl,avx512ifma")]
     fn from_niels(n: &Niels) -> Cached {
-        const TWO: Fe = Fe([2, 0, 0, 0, 0]);
         Cached(from_elements([&n.y_plus_x, &n.y_minus_x, &TWO, &n.xy2d]))
     }
 
@@ -191,6 +191,7 @@ pub(super) fn is_identity(_: Avx512IfmaVl, sum: &VerifySum) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edwards25519::test_vectors::from_dalek;
     use crate::test_prelude::*;
     use crate::utils::test_util::XorShift64;
 
@@ -250,7 +251,7 @@ mod tests {
         for (i, torsion) in EIGHT_TORSION.iter().enumerate() {
             let multiple = ED25519_BASEPOINT_TABLE * &Scalar::from(i as u64 + 0x1234_5678_9abc);
             for point in [*torsion, multiple + torsion] {
-                let point = Point::decompress(&point.compress().to_bytes()).unwrap();
+                let point = from_dalek(&point);
                 points.extend([point, point.neg(), point.double()]);
             }
         }

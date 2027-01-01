@@ -30,7 +30,6 @@ macro_rules! mac_class {
         $(#[$meta:meta])*
         $rust:ident, $inner:ty, $name:literal, $display:literal,
         key: $key_bytes:expr, tag: $tag_bytes:expr, block: $block:expr,
-        update: |$state:ident, $data:ident| $update:expr,
         oneshot: $oneshot:ident
     ) => {
         $(#[$meta])*
@@ -42,9 +41,8 @@ macro_rules! mac_class {
         impl $rust {
             fn absorb(&self, py: Python<'_>, data: &[u8]) -> PyResult<()> {
                 let mut guard = self.state.lock(py)?;
-                let $state = guard.running.as_mut().ok_or_else(finished)?;
-                let $data = data;
-                maybe_detach(py, data.len(), || $update);
+                let state = guard.running.as_mut().ok_or_else(finished)?;
+                maybe_detach(py, data.len(), || state.update(data));
                 Ok(())
             }
 
@@ -151,7 +149,6 @@ mac_class! {
     /// HMAC-SHA-256 (RFC 2104 / FIPS 198-1) with a 32-byte key.
     HmacSha256, dryoc::hmac::HmacSha256, "HmacSha256", "hmac-sha256",
     key: CRYPTO_AUTH_HMACSHA256_KEYBYTES, tag: CRYPTO_AUTH_HMACSHA256_BYTES, block: 64,
-    update: |state, data| state.update(data),
     oneshot: hmac_sha256
 }
 
@@ -159,7 +156,6 @@ mac_class! {
     /// HMAC-SHA-512 (RFC 2104 / FIPS 198-1) with a 32-byte key.
     HmacSha512, dryoc::hmac::HmacSha512, "HmacSha512", "hmac-sha512",
     key: CRYPTO_AUTH_HMACSHA512_KEYBYTES, tag: CRYPTO_AUTH_HMACSHA512_BYTES, block: 128,
-    update: |state, data| state.update(data),
     oneshot: hmac_sha512
 }
 
@@ -168,7 +164,6 @@ mac_class! {
     /// default `crypto_auth` MAC.
     HmacSha512256, dryoc::hmac::HmacSha512256, "HmacSha512256", "hmac-sha512-256",
     key: CRYPTO_AUTH_HMACSHA512256_KEYBYTES, tag: CRYPTO_AUTH_HMACSHA512256_BYTES, block: 128,
-    update: |state, data| state.update(data),
     oneshot: hmac_sha512256
 }
 
@@ -180,6 +175,5 @@ mac_class! {
     /// message.
     Poly1305, dryoc::onetimeauth::OnetimeAuth, "Poly1305", "poly1305",
     key: CRYPTO_ONETIMEAUTH_KEYBYTES, tag: CRYPTO_ONETIMEAUTH_BYTES, block: 16,
-    update: |state, data| state.update(&data),
     oneshot: poly1305
 }

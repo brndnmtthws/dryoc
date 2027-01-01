@@ -171,12 +171,7 @@ mod tests {
 
     use super::*;
     use crate::sha3::test_vectors::{SHA3_256_RATE, SHA3_512_RATE, sha3_256, sha3_512};
-    use crate::test_prelude::*;
-    use crate::utils::test_util::hex;
-
-    fn pattern(len: usize) -> Vec<u8> {
-        (0..len as u32).map(|i| (i * 31 % 251) as u8).collect()
-    }
+    use crate::utils::test_util::{check_hash, hex, pattern};
 
     /// Lengths around the padding boundary (the last message length whose
     /// `0x80` and bit-length field still fit the same block), the block
@@ -197,34 +192,6 @@ mod tests {
             2 * block,
         ]
         .into_iter()
-    }
-
-    /// Drives a classic `init`/`update`/`final` triple over `message` with
-    /// each chunking: one update, exact `block`-sized updates, and one byte
-    /// per update with an empty update around every byte.
-    fn streamed<S>(
-        message: &[u8],
-        block: usize,
-        init: impl Fn() -> S,
-        update: impl Fn(&mut S, &[u8]),
-        finalize: impl Fn(S) -> Vec<u8>,
-    ) -> [Vec<u8>; 3] {
-        let mut one = init();
-        update(&mut one, message);
-
-        let mut blocks = init();
-        for chunk in message.chunks(block) {
-            update(&mut blocks, chunk);
-        }
-
-        let mut bytes = init();
-        update(&mut bytes, b"");
-        for byte in message {
-            update(&mut bytes, core::slice::from_ref(byte));
-            update(&mut bytes, b"");
-        }
-
-        [finalize(one), finalize(blocks), finalize(bytes)]
     }
 
     /// FIPS 180-4 SHA-256 known answers through the one-shot function.
@@ -272,23 +239,15 @@ mod tests {
             ),
         ] {
             let expected = hex(expected);
-            let mut digest = [0u8; CRYPTO_HASH_SHA512_BYTES];
-            crypto_hash(&mut digest, message);
-            assert_eq!(digest.to_vec(), expected);
-
-            for actual in streamed(
+            check_hash(
                 message,
+                &expected,
                 128,
+                crypto_hash,
                 crypto_hash_sha512_init,
                 crypto_hash_sha512_update,
-                |state| {
-                    let mut digest = [0u8; CRYPTO_HASH_SHA512_BYTES];
-                    crypto_hash_sha512_final(state, &mut digest);
-                    digest.to_vec()
-                },
-            ) {
-                assert_eq!(actual, expected);
-            }
+                crypto_hash_sha512_final,
+            );
         }
     }
 
@@ -298,23 +257,16 @@ mod tests {
     fn test_crypto_hash_sha256_boundaries_match_sha2() {
         for len in sha2_lengths(64, 8) {
             let message = pattern(len);
-            let expected = sha2::Sha256::digest(&message).to_vec();
-            let mut digest = [0u8; CRYPTO_HASH_SHA256_BYTES];
-            crypto_hash_sha256(&mut digest, &message);
-            assert_eq!(digest.to_vec(), expected, "one-shot len {len}");
-            for actual in streamed(
+            let expected = sha2::Sha256::digest(&message);
+            check_hash(
                 &message,
+                &expected,
                 64,
+                crypto_hash_sha256,
                 crypto_hash_sha256_init,
                 crypto_hash_sha256_update,
-                |state| {
-                    let mut digest = [0u8; CRYPTO_HASH_SHA256_BYTES];
-                    crypto_hash_sha256_final(state, &mut digest);
-                    digest.to_vec()
-                },
-            ) {
-                assert_eq!(actual, expected, "streamed len {len}");
-            }
+                crypto_hash_sha256_final,
+            );
         }
     }
 
@@ -324,79 +276,47 @@ mod tests {
     fn test_crypto_hash_sha512_boundaries_match_sha2() {
         for len in sha2_lengths(128, 16) {
             let message = pattern(len);
-            let expected = sha2::Sha512::digest(&message).to_vec();
-            let mut digest = [0u8; CRYPTO_HASH_SHA512_BYTES];
-            crypto_hash_sha512(&mut digest, &message);
-            assert_eq!(digest.to_vec(), expected, "one-shot len {len}");
-            for actual in streamed(
+            let expected = sha2::Sha512::digest(&message);
+            check_hash(
                 &message,
+                &expected,
                 128,
+                crypto_hash_sha512,
                 crypto_hash_sha512_init,
                 crypto_hash_sha512_update,
-                |state| {
-                    let mut digest = [0u8; CRYPTO_HASH_SHA512_BYTES];
-                    crypto_hash_sha512_final(state, &mut digest);
-                    digest.to_vec()
-                },
-            ) {
-                assert_eq!(actual, expected, "streamed len {len}");
-            }
+                crypto_hash_sha512_final,
+            );
         }
     }
 
-    /// FIPS 202 SHA3-256 answers at the rate boundaries through the one-shot
-    /// function and every `init`/`update`/`final` chunking (rate-sized
-    /// updates end exactly on a permutation).
+    /// FIPS 202 answers at the rate boundaries through the classic API.
     #[test]
     fn test_crypto_hash_sha3256_known_answers() {
         for (message, expected) in sha3_256() {
-            let len = message.len();
-            let mut digest = [0u8; CRYPTO_HASH_SHA3256_BYTES];
-            crypto_hash_sha3256(&mut digest, &message);
-            assert_eq!(digest.to_vec(), expected, "one-shot len {len}");
-            if len > 2 * SHA3_256_RATE {
-                // The million-byte message only needs the one-shot check.
-                continue;
-            }
-            for actual in streamed(
+            check_hash(
                 &message,
+                &expected,
                 SHA3_256_RATE,
+                crypto_hash_sha3256,
                 crypto_hash_sha3256_init,
                 crypto_hash_sha3256_update,
-                |state| {
-                    let mut digest = [0u8; CRYPTO_HASH_SHA3256_BYTES];
-                    crypto_hash_sha3256_final(state, &mut digest);
-                    digest.to_vec()
-                },
-            ) {
-                assert_eq!(actual, expected, "streamed len {len}");
-            }
+                crypto_hash_sha3256_final,
+            );
         }
     }
 
     #[test]
     fn test_crypto_hash_sha3512_known_answers() {
         for (message, expected) in sha3_512() {
-            let len = message.len();
-            let mut digest = [0u8; CRYPTO_HASH_SHA3512_BYTES];
-            crypto_hash_sha3512(&mut digest, &message);
-            assert_eq!(digest.to_vec(), expected, "one-shot len {len}");
-            if len > 2 * SHA3_512_RATE {
-                continue;
-            }
-            for actual in streamed(
+            check_hash(
                 &message,
+                &expected,
                 SHA3_512_RATE,
+                crypto_hash_sha3512,
                 crypto_hash_sha3512_init,
                 crypto_hash_sha3512_update,
-                |state| {
-                    let mut digest = [0u8; CRYPTO_HASH_SHA3512_BYTES];
-                    crypto_hash_sha3512_final(state, &mut digest);
-                    digest.to_vec()
-                },
-            ) {
-                assert_eq!(actual, expected, "streamed len {len}");
-            }
+                crypto_hash_sha3512_final,
+            );
         }
     }
 

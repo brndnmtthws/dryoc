@@ -13,7 +13,6 @@ use crate::salsa20::{detect_hsalsa20, hsalsa20_avx512vl};
 use crate::scalarmult_curve25519::{
     crypto_scalarmult_curve25519, crypto_scalarmult_curve25519_base,
 };
-use crate::types::*;
 use crate::utils::{SIGMA, load_u32_le};
 
 /// Stack-allocated HChaCha20 input.
@@ -57,6 +56,12 @@ pub fn crypto_scalarmult(
 ) -> Result<(), Error> {
     crypto_scalarmult_curve25519(q, n, p);
 
+    reject_zero_secret(q)
+}
+
+/// Rejects the all-zero shared secret of a low-order public key.
+#[inline(always)]
+fn reject_zero_secret(q: &[u8; CRYPTO_SCALARMULT_BYTES]) -> Result<(), Error> {
     if ct_eq_bytes(q, &[0u8; CRYPTO_SCALARMULT_BYTES]) {
         Err(Error::invalid_key(crate::ErrorContext::Curve25519PublicKey))
     } else {
@@ -79,11 +84,7 @@ pub(crate) fn crypto_scalarmult_and_base(
 ) -> Result<(), Error> {
     crate::scalarmult_curve25519::crypto_scalarmult_curve25519_and_base(q, public, n, p);
 
-    if ct_eq_bytes(q, &[0u8; CRYPTO_SCALARMULT_BYTES]) {
-        Err(Error::invalid_key(crate::ErrorContext::Curve25519PublicKey))
-    } else {
-        Ok(())
-    }
+    reject_zero_secret(q)
 }
 
 /// Implements the HChaCha20 function.
@@ -95,8 +96,7 @@ pub fn crypto_core_hchacha20(
     key: &HChaCha20Key,
     constants: Option<(u32, u32, u32, u32)>,
 ) {
-    let constants = constants.map_or(SIGMA, |(c0, c1, c2, c3)| [c0, c1, c2, c3]);
-    ChaCha20::hchacha20(constants, key, input, output.as_mut_array());
+    ChaCha20::hchacha20(constants.map_or(SIGMA, Into::into), key, input, output);
 }
 
 /// Checks whether `p` is a valid prime-order Ed25519 point.
@@ -130,13 +130,7 @@ pub fn crypto_core_ed25519_is_valid_point(p: &Ed25519Point) -> bool {
 /// prime-order subgroup: not small order and torsion free.
 pub(crate) fn decompress_prime_order_ed25519_point(p: &Ed25519Point) -> Option<Point> {
     decompress_canonical_ed25519_point(p)
-        .filter(|point| !point.is_small_order() && ed25519_is_torsion_free(point))
-}
-
-/// Whether `point` lies in the prime-order subgroup, i.e. `[L]P` is the
-/// identity for the basepoint order `L`. See [`Point::is_torsion_free`].
-pub(crate) fn ed25519_is_torsion_free(point: &Point) -> bool {
-    point.is_torsion_free()
+        .filter(|point| !point.is_small_order() && point.is_torsion_free())
 }
 
 /// Decompresses an Ed25519 point only if its encoding is canonical.
@@ -201,8 +195,13 @@ pub fn crypto_core_hsalsa20(
 ) {
     #[cfg(target_arch = "x86_64")]
     if let Some(token) = detect_hsalsa20() {
-        let constants = constants.map_or(SIGMA, |(a, b, c, d)| [a, b, c, d]);
-        return hsalsa20_avx512vl(token, constants, key, input, output);
+        return hsalsa20_avx512vl(
+            token,
+            constants.map_or(SIGMA, Into::into),
+            key,
+            input,
+            output,
+        );
     }
     let [x0, x5, x10, x15, x6, x7, x8, x9] = hsalsa20_words(input, key, constants);
     // Array chunk stores: at opt-level `z` and `s` `copy_from_slice` is out
@@ -355,8 +354,8 @@ mod tests {
         }
     }
 
-    /// The variable-time subgroup check must agree with dalek's constant-time
-    /// one on prime-order, small-order and mixed-order points.
+    /// The subgroup check must agree with dalek's on prime-order, small-order
+    /// and mixed-order points.
     #[test]
     fn test_torsion_check_matches_dalek() {
         let mut points = vec![curve25519_dalek::constants::ED25519_BASEPOINT_POINT];
@@ -375,7 +374,7 @@ mod tests {
         }
         for point in points {
             let ours = Point::decompress(&point.compress().to_bytes()).unwrap();
-            assert_eq!(ed25519_is_torsion_free(&ours), point.is_torsion_free());
+            assert_eq!(ours.is_torsion_free(), point.is_torsion_free());
         }
     }
 
@@ -442,7 +441,7 @@ mod tests {
             let decoded = decompress_canonical_ed25519_point(&point)
                 .expect("regression vector must be a canonical curve point");
             assert!(!decoded.is_small_order());
-            assert!(!ed25519_is_torsion_free(&decoded));
+            assert!(!decoded.is_torsion_free());
             assert!(!crypto_core_ed25519_is_valid_point(&point));
         }
     }
@@ -584,9 +583,7 @@ mod tests {
 
         #[test]
         fn test_crypto_core_ed25519_is_valid_point_matches_libsodium() {
-            use libsodium_sys::crypto_core_ed25519_is_valid_point as sodium_is_valid_point;
-
-            crate::native_test_util::init();
+            use crate::native_test_util::ed25519_is_valid_point;
 
             let basepoint = curve25519_dalek::constants::ED25519_BASEPOINT_COMPRESSED.to_bytes();
             let mut negative_basepoint = basepoint;
@@ -606,26 +603,22 @@ mod tests {
             .into_iter()
             .chain(legacy_libsodium_mixed_order_points())
             {
-                let dryoc_result = crypto_core_ed25519_is_valid_point(&point);
-                let sodium_result = unsafe { sodium_is_valid_point(point.as_ptr()) } == 1;
-                assert_eq!(dryoc_result, sodium_result, "point: {point:02x?}");
+                assert_eq!(
+                    crypto_core_ed25519_is_valid_point(&point),
+                    ed25519_is_valid_point(&point),
+                    "point: {point:02x?}"
+                );
             }
 
             for _ in 0..20 {
                 let (public_key, _) = crypto_sign_keypair();
-                let sodium_result = unsafe { sodium_is_valid_point(public_key.as_ptr()) } == 1;
-                assert!(sodium_result);
-                assert_eq!(
-                    crypto_core_ed25519_is_valid_point(&public_key),
-                    sodium_result
-                );
+                assert!(ed25519_is_valid_point(&public_key));
+                assert!(crypto_core_ed25519_is_valid_point(&public_key));
             }
         }
 
         #[test]
         fn test_crypto_scalarmult_base() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
             for _ in 0..20 {
                 use crate::native_test_util::scalarmult_curve25519_base;
 
@@ -638,17 +631,12 @@ mod tests {
 
                 let ge = scalarmult_curve25519_base(&sk);
 
-                assert_eq!(
-                    general_purpose::STANDARD.encode(ge),
-                    general_purpose::STANDARD.encode(public_key)
-                );
+                assert_eq!(ge, public_key);
             }
         }
 
         #[test]
         fn test_crypto_scalarmult() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
             for _ in 0..20 {
                 use crate::native_test_util::scalarmult_curve25519;
 
@@ -661,10 +649,7 @@ mod tests {
 
                 let ge = scalarmult_curve25519(&our_sk, &their_pk).expect("scalarmult failed");
 
-                assert_eq!(
-                    general_purpose::STANDARD.encode(ge),
-                    general_purpose::STANDARD.encode(shared_secret)
-                );
+                assert_eq!(ge, shared_secret);
             }
         }
 
@@ -673,9 +658,7 @@ mod tests {
         /// both sides reject them for every scalar tried.
         #[test]
         fn test_crypto_scalarmult_low_order_compatibility() {
-            use libsodium_sys::crypto_scalarmult as sodium_scalarmult;
-
-            crate::native_test_util::init();
+            use crate::native_test_util::scalarmult_curve25519;
 
             let mut rng = crate::utils::test_util::XorShift64::new(0x3c6e_f372_fe94_f82b);
             let scalars = [[0u8; 32], [0xff; 32], [0x42; 32], rng.next_bytes32()];
@@ -687,15 +670,10 @@ mod tests {
                         crypto_scalarmult(&mut shared_secret, &scalar, &public_key).is_err(),
                         "{public_key:02x?}"
                     );
-                    let mut sodium_secret = [0u8; CRYPTO_SCALARMULT_BYTES];
-                    let sodium_result = unsafe {
-                        sodium_scalarmult(
-                            sodium_secret.as_mut_ptr(),
-                            scalar.as_ptr(),
-                            public_key.as_ptr(),
-                        )
-                    };
-                    assert_eq!(sodium_result, -1, "{public_key:02x?}");
+                    assert!(
+                        scalarmult_curve25519(&scalar, &public_key).is_err(),
+                        "{public_key:02x?}"
+                    );
                 }
             }
         }
@@ -705,9 +683,7 @@ mod tests {
         /// the reduced `j`.
         #[test]
         fn test_crypto_scalarmult_noncanonical_compatibility() {
-            use libsodium_sys::crypto_scalarmult as sodium_scalarmult;
-
-            crate::native_test_util::init();
+            use crate::native_test_util::scalarmult_curve25519;
 
             let mut rng = crate::utils::test_util::XorShift64::new(0xa54f_f53a_5f1d_36f1);
             // 0 and 1 are low order (tested above); 2..=18 reach 2^255 - 1.
@@ -724,16 +700,11 @@ mod tests {
                 for public_key in [unreduced, unreduced_high] {
                     let mut shared_secret = [0u8; CRYPTO_SCALARMULT_BYTES];
                     crypto_scalarmult(&mut shared_secret, &scalar, &public_key).unwrap();
-                    let mut sodium_secret = [0u8; CRYPTO_SCALARMULT_BYTES];
-                    let sodium_result = unsafe {
-                        sodium_scalarmult(
-                            sodium_secret.as_mut_ptr(),
-                            scalar.as_ptr(),
-                            public_key.as_ptr(),
-                        )
-                    };
-                    assert_eq!(sodium_result, 0, "j {j}");
-                    assert_eq!(shared_secret, sodium_secret, "j {j}");
+                    assert_eq!(
+                        scalarmult_curve25519(&scalar, &public_key),
+                        Ok(shared_secret),
+                        "j {j}"
+                    );
                     assert_eq!(shared_secret, expected, "j {j}");
                 }
             }

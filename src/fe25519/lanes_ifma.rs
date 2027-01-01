@@ -18,12 +18,6 @@ use crate::x86_64::{Avx512IfmaVl, load_words, store_words};
 #[derive(Clone, Copy)]
 pub(crate) struct Lanes(pub(crate) [__m256i; 5]);
 
-/// `2 p`, limb by limb.
-pub(crate) const TWO_P: [i64; 5] = {
-    let m = 2 * MASK51 as i64;
-    [m - 36, m, m, m, m]
-};
-
 macro_rules! limbs {
     ($i:ident => $e:expr) => {{
         macro_rules! limb {
@@ -188,8 +182,8 @@ pub(crate) fn square(a: &Lanes) -> Lanes {
 /// difference has `2 p` added, which no limb of `y` exceeds.
 #[inline]
 #[target_feature(enable = "avx512f,avx512vl,avx512ifma")]
-pub(crate) fn add_signed<const NEGATE: u8>(x: __m256i, y: __m256i, two_p: i64) -> __m256i {
-    let bias = _mm256_set1_epi64x(two_p);
+pub(crate) fn add_signed<const NEGATE: u8>(x: __m256i, y: __m256i, two_p: u64) -> __m256i {
+    let bias = _mm256_set1_epi64x(two_p as i64);
     _mm256_add_epi64(x, _mm256_mask_sub_epi64(y, NEGATE, bias, y))
 }
 
@@ -240,21 +234,13 @@ pub(crate) use perm;
 
 #[cfg(test)]
 mod tests {
-    use num_bigint::BigUint;
-
     use super::*;
+    use crate::fe25519::tests::{limbs_to_int, prime};
     use crate::utils::test_util::XorShift64;
-
-    fn int(limbs: [u64; 5]) -> BigUint {
-        limbs
-            .iter()
-            .rev()
-            .fold(BigUint::ZERO, |acc, &limb| (acc << 51u32) + limb)
-    }
 
     #[target_feature(enable = "avx512f,avx512vl,avx512ifma")]
     fn check_field_operations(operands: &[Fe]) {
-        let p = (BigUint::from(1u8) << 255u32) - 19u8;
+        let p = prime();
         let reduced = |fe: &Fe| fe.0.iter().all(|&l| l < (1 << 51) + (1 << 15));
         for i in 0..operands.len() {
             let get = |k: usize| &operands[(i + k) % operands.len()];
@@ -263,11 +249,15 @@ mod tests {
             let (va, vb) = (from_elements(a), from_elements(b));
             let (products, squares) = (to_elements(&mul(&va, &vb)), to_elements(&square(&va)));
             for lane in 0..4 {
-                let (ia, ib) = (int(a[lane].0), int(b[lane].0));
+                let (ia, ib) = (limbs_to_int(&a[lane].0), limbs_to_int(&b[lane].0));
                 assert!(reduced(&products[lane]) && reduced(&squares[lane]));
-                assert_eq!(int(products[lane].0) % &p, &ia * &ib % &p, "mul {i} {lane}");
                 assert_eq!(
-                    int(squares[lane].0) % &p,
+                    limbs_to_int(&products[lane].0) % &p,
+                    &ia * &ib % &p,
+                    "mul {i} {lane}"
+                );
+                assert_eq!(
+                    limbs_to_int(&squares[lane].0) % &p,
                     &ia * &ia % &p,
                     "square {i} {lane}"
                 );
@@ -278,7 +268,7 @@ mod tests {
             let carried = to_elements(&carry(from_elements([&Fe(limbs); 4])));
             for lane in carried {
                 assert!(reduced(&lane));
-                assert_eq!(int(lane.0) % &p, int(limbs) % &p);
+                assert_eq!(limbs_to_int(&lane.0) % &p, limbs_to_int(&limbs) % &p);
             }
         }
     }

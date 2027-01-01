@@ -50,14 +50,17 @@
 
 use zeroize::{Zeroize, Zeroizing};
 
+use super::crypto_core::{crypto_core_hsalsa20, crypto_scalarmult};
 use super::crypto_generichash::{
     crypto_generichash_final, crypto_generichash_init, crypto_generichash_update,
 };
-use crate::classic::crypto_box_impl::*;
+use super::crypto_hash::crypto_hash_sha512;
 use crate::classic::crypto_secretbox::*;
 use crate::classic::crypto_secretbox_impl::*;
 use crate::constants::*;
 use crate::error::Error;
+use crate::rng::copy_randombytes;
+use crate::scalarmult_curve25519::crypto_scalarmult_curve25519_base;
 use crate::types::*;
 
 /// Crypto box message authentication code.
@@ -72,7 +75,8 @@ pub type SecretKey = [u8; CRYPTO_BOX_SECRETKEYBYTES];
 
 /// In-place variant of [`crypto_box_keypair`]
 pub fn crypto_box_keypair_inplace(public_key: &mut PublicKey, secret_key: &mut SecretKey) {
-    crypto_box_curve25519xsalsa20poly1305_keypair_inplace(public_key, secret_key)
+    copy_randombytes(secret_key);
+    crypto_scalarmult_curve25519_base(public_key, secret_key);
 }
 
 /// In-place variant of [`crypto_box_seed_keypair`]
@@ -81,14 +85,23 @@ pub fn crypto_box_seed_keypair_inplace(
     secret_key: &mut SecretKey,
     seed: &[u8; CRYPTO_BOX_SEEDBYTES],
 ) {
-    crypto_box_curve25519xsalsa20poly1305_seed_keypair_inplace(public_key, secret_key, seed)
+    let mut hash = [0u8; CRYPTO_HASH_SHA512_BYTES];
+    crypto_hash_sha512(&mut hash, seed);
+    secret_key.copy_from_slice(&hash[..CRYPTO_BOX_SECRETKEYBYTES]);
+    hash.zeroize();
+
+    crypto_scalarmult_curve25519_base(public_key, secret_key);
 }
 
 /// Generates a public/secret key pair from OS-provided random data, using
-/// [`copy_randombytes`](crate::rng::copy_randombytes).
+/// [`copy_randombytes`].
 #[must_use]
 pub fn crypto_box_keypair() -> (PublicKey, SecretKey) {
-    crypto_box_curve25519xsalsa20poly1305_keypair()
+    let mut public_key = PublicKey::default();
+    let mut secret_key = SecretKey::default();
+    crypto_box_keypair_inplace(&mut public_key, &mut secret_key);
+
+    (public_key, secret_key)
 }
 
 /// Deterministically derives a keypair from a 32-byte `seed`.
@@ -96,7 +109,11 @@ pub fn crypto_box_keypair() -> (PublicKey, SecretKey) {
 /// Compatible with libsodium's `crypto_box_seed_keypair`.
 #[must_use]
 pub fn crypto_box_seed_keypair(seed: &[u8; CRYPTO_BOX_SEEDBYTES]) -> (PublicKey, SecretKey) {
-    crypto_box_curve25519xsalsa20poly1305_seed_keypair(seed)
+    let mut public_key = PublicKey::default();
+    let mut secret_key = SecretKey::default();
+    crypto_box_seed_keypair_inplace(&mut public_key, &mut secret_key, seed);
+
+    (public_key, secret_key)
 }
 
 /// Computes a shared secret for the given `public_key` and `secret_key`.
@@ -108,7 +125,38 @@ pub fn crypto_box_seed_keypair(seed: &[u8; CRYPTO_BOX_SEEDBYTES]) -> (PublicKey,
 ///
 /// Returns an error if `public_key` is an unacceptable low-order key.
 pub fn crypto_box_beforenm(public_key: &PublicKey, secret_key: &SecretKey) -> Result<Key, Error> {
-    crypto_box_curve25519xsalsa20poly1305_beforenm(public_key, secret_key)
+    // Wiped when it goes out of scope; only the returned copy survives.
+    let mut key = Zeroizing::new(Key::default());
+    crypto_box_beforenm_into(&mut key, public_key, secret_key)?;
+
+    Ok(*key)
+}
+
+/// [`crypto_box_beforenm`] into `key`, which the caller owns (and wipes), so
+/// the key is never copied through this function's frame or a returned
+/// `Result`.
+pub(crate) fn crypto_box_beforenm_into(
+    key: &mut Key,
+    public_key: &PublicKey,
+    secret_key: &SecretKey,
+) -> Result<(), Error> {
+    let mut s = Zeroizing::new([0u8; CRYPTO_SCALARMULT_BYTES]);
+    crypto_scalarmult(&mut s, secret_key, public_key)?;
+
+    crypto_core_hsalsa20(key, &[0u8; CRYPTO_CORE_HSALSA20_INPUTBYTES], &s, None);
+
+    Ok(())
+}
+
+/// Calls `f` with the key of `public_key` and `secret_key`, and wipes it.
+fn with_box_key(
+    public_key: &PublicKey,
+    secret_key: &SecretKey,
+    f: impl FnOnce(&Key) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut key = Zeroizing::new(Key::default());
+    crypto_box_beforenm_into(&mut key, public_key, secret_key)?;
+    f(&key)
 }
 
 /// Precalculation variant of [`crypto_box_detached`].
@@ -156,19 +204,7 @@ pub fn crypto_box_easy_afternm(
     nonce: &Nonce,
     key: &Key,
 ) -> Result<(), Error> {
-    validate_length!(max CRYPTO_BOX_MESSAGEBYTES_MAX, message.len(), crate::ErrorContext::Message);
-
-    let expected_ciphertext_len = message.len() + CRYPTO_BOX_MACBYTES;
-    validate_length!(
-        exact expected_ciphertext_len,
-        ciphertext.len(),
-        crate::ErrorContext::Ciphertext
-    );
-
-    let (mac, ciphertext) = ciphertext
-        .split_first_chunk_mut::<CRYPTO_BOX_MACBYTES>()
-        .expect("validated ciphertext length");
-    crypto_box_detached_afternm(ciphertext, mac, message, nonce, key)
+    crypto_secretbox_easy(ciphertext, message, nonce, key)
 }
 
 /// Detached variant of [`crypto_box_easy`].
@@ -187,14 +223,9 @@ pub fn crypto_box_detached(
     recipient_public_key: &PublicKey,
     sender_secret_key: &SecretKey,
 ) -> Result<(), Error> {
-    let mut key = Zeroizing::new(Key::default());
-    crypto_box_curve25519xsalsa20poly1305_beforenm_into(
-        &mut key,
-        recipient_public_key,
-        sender_secret_key,
-    )?;
-
-    crypto_box_detached_afternm(ciphertext, mac, message, nonce, &key)
+    with_box_key(recipient_public_key, sender_secret_key, |key| {
+        crypto_box_detached_afternm(ciphertext, mac, message, nonce, key)
+    })
 }
 
 /// In-place variant of [`crypto_box_detached`].
@@ -209,17 +240,12 @@ pub fn crypto_box_detached_inplace(
     recipient_public_key: &PublicKey,
     sender_secret_key: &SecretKey,
 ) -> Result<(), Error> {
-    let mut key = Zeroizing::new(Key::default());
-    crypto_box_curve25519xsalsa20poly1305_beforenm_into(
-        &mut key,
-        recipient_public_key,
-        sender_secret_key,
-    )?;
-
-    crypto_box_detached_afternm_inplace(message, mac, nonce, &key);
-
-    Ok(())
+    with_box_key(recipient_public_key, sender_secret_key, |key| {
+        crypto_box_detached_afternm_inplace(message, mac, nonce, key);
+        Ok(())
+    })
 }
+
 /// Encrypts a message in a box.
 ///
 /// Encrypts `message` with recipient's public key `recipient_public_key`,
@@ -257,12 +283,10 @@ pub fn crypto_box_easy(
         nonce,
         recipient_public_key,
         sender_secret_key,
-    )?;
-
-    Ok(())
+    )
 }
 
-pub(crate) fn crypto_box_seal_nonce(nonce: &mut Nonce, epk: &PublicKey, rpk: &SecretKey) {
+pub(crate) fn crypto_box_seal_nonce(nonce: &mut Nonce, epk: &PublicKey, rpk: &PublicKey) {
     let mut state = crypto_generichash_init(None, CRYPTO_BOX_NONCEBYTES).expect("state");
     crypto_generichash_update(&mut state, epk);
     crypto_generichash_update(&mut state, rpk);
@@ -306,8 +330,9 @@ pub fn crypto_box_seal(
     );
 
     let mut nonce = Nonce::new_byte_array();
-    let (mut epk, esk) = crypto_box_keypair();
-    let esk = Zeroizing::new(esk);
+    let mut epk = PublicKey::default();
+    let mut esk = Zeroizing::new(SecretKey::default());
+    crypto_box_keypair_inplace(&mut epk, &mut esk);
     crypto_box_seal_nonce(&mut nonce, &epk, recipient_public_key);
 
     crypto_box_easy(
@@ -357,22 +382,9 @@ pub fn crypto_box_easy_inplace(
         crate::ErrorContext::Data
     );
 
-    let mut key = Zeroizing::new(Key::default());
-    crypto_box_curve25519xsalsa20poly1305_beforenm_into(
-        &mut key,
-        recipient_public_key,
-        sender_secret_key,
-    )?;
-
-    data.rotate_right(CRYPTO_BOX_MACBYTES);
-
-    let (mac, data) = data
-        .split_first_chunk_mut::<CRYPTO_BOX_MACBYTES>()
-        .expect("validated data length");
-
-    crypto_box_detached_afternm_inplace(data, mac, nonce, &key);
-
-    Ok(())
+    with_box_key(recipient_public_key, sender_secret_key, |key| {
+        crypto_secretbox_easy_inplace(data, nonce, key)
+    })
 }
 
 /// Precalculation variant of [`crypto_box_open_detached`].
@@ -421,19 +433,7 @@ pub fn crypto_box_open_easy_afternm(
     nonce: &Nonce,
     key: &Key,
 ) -> Result<(), Error> {
-    validate_length!(min CRYPTO_BOX_MACBYTES, ciphertext.len(), crate::ErrorContext::Ciphertext);
-
-    let expected_message_len = ciphertext.len() - CRYPTO_BOX_MACBYTES;
-    validate_length!(
-        exact expected_message_len,
-        message.len(),
-        crate::ErrorContext::Message
-    );
-
-    let (mac, ciphertext) = ciphertext
-        .split_first_chunk::<CRYPTO_BOX_MACBYTES>()
-        .expect("validated ciphertext length");
-    crypto_box_open_detached_afternm(message, ciphertext, mac, nonce, key)
+    crypto_secretbox_open_easy(message, ciphertext, nonce, key)
 }
 
 /// Detached variant of [`crypto_box_open_easy`]: decrypts `ciphertext` with
@@ -455,16 +455,9 @@ pub fn crypto_box_open_detached(
     sender_public_key: &PublicKey,
     recipient_secret_key: &SecretKey,
 ) -> Result<(), Error> {
-    let mut key = Zeroizing::new(Key::default());
-    crypto_box_curve25519xsalsa20poly1305_beforenm_into(
-        &mut key,
-        sender_public_key,
-        recipient_secret_key,
-    )?;
-
-    crypto_box_open_detached_afternm(message, ciphertext, mac, nonce, &key)?;
-
-    Ok(())
+    with_box_key(sender_public_key, recipient_secret_key, |key| {
+        crypto_box_open_detached_afternm(message, ciphertext, mac, nonce, key)
+    })
 }
 
 /// In-place variant of [`crypto_box_open_detached`]: decrypts `data` with the
@@ -482,16 +475,9 @@ pub fn crypto_box_open_detached_inplace(
     sender_public_key: &PublicKey,
     recipient_secret_key: &SecretKey,
 ) -> Result<(), Error> {
-    let mut key = Zeroizing::new(Key::default());
-    crypto_box_curve25519xsalsa20poly1305_beforenm_into(
-        &mut key,
-        sender_public_key,
-        recipient_secret_key,
-    )?;
-
-    crypto_box_open_detached_afternm_inplace(data, mac, nonce, &key)?;
-
-    Ok(())
+    with_box_key(sender_public_key, recipient_secret_key, |key| {
+        crypto_box_open_detached_afternm_inplace(data, mac, nonce, key)
+    })
 }
 
 /// Decrypts `ciphertext` with recipient's secret key `recipient_secret_key` and
@@ -599,22 +585,14 @@ pub fn crypto_box_open_easy_inplace(
 ) -> Result<(), Error> {
     validate_length!(min CRYPTO_BOX_MACBYTES, data.len(), crate::ErrorContext::Data);
 
-    let (mac, d) = data
-        .split_first_chunk_mut::<CRYPTO_BOX_MACBYTES>()
-        .expect("validated data length");
-    let mac = &*mac;
-
-    crypto_box_open_detached_inplace(d, mac, nonce, sender_public_key, recipient_secret_key)?;
-
-    data.rotate_left(CRYPTO_BOX_MACBYTES);
-
-    Ok(())
+    with_box_key(sender_public_key, recipient_secret_key, |key| {
+        crypto_secretbox_open_easy_inplace(data, nonce, key)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rng::*;
     use crate::test_prelude::*;
 
     #[test]
@@ -1157,9 +1135,6 @@ mod tests {
         #[test]
         fn test_crypto_box_easy() {
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
                 use crate::native_test_util::{box_easy, box_open_easy};
 
                 let (sender_pk, sender_sk) = crypto_box_keypair();
@@ -1179,10 +1154,7 @@ mod tests {
 
                 let so_ciphertext = box_easy(message.as_bytes(), &nonce, &recipient_pk, &sender_sk);
 
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&ciphertext),
-                    general_purpose::STANDARD_NO_PAD.encode(&so_ciphertext)
-                );
+                assert_eq!(ciphertext, so_ciphertext);
 
                 let mut m = vec![0u8; ciphertext.len() - CRYPTO_BOX_MACBYTES];
                 crypto_box_open_easy(
@@ -1204,9 +1176,6 @@ mod tests {
         #[test]
         fn test_crypto_box_easy_inplace() {
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
                 use crate::native_test_util::{box_easy, box_open_easy};
 
                 let (sender_pk, sender_sk) = crypto_box_keypair();
@@ -1223,10 +1192,7 @@ mod tests {
                 let so_ciphertext =
                     box_easy(message_copy.as_slice(), &nonce, &recipient_pk, &sender_sk);
 
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&ciphertext),
-                    general_purpose::STANDARD_NO_PAD.encode(&so_ciphertext)
-                );
+                assert_eq!(ciphertext, so_ciphertext);
 
                 let mut ciphertext_clone = ciphertext.clone();
                 crypto_box_open_easy_inplace(
@@ -1241,41 +1207,20 @@ mod tests {
                 let so_m = box_open_easy(ciphertext.as_slice(), &nonce, &recipient_pk, &sender_sk)
                     .expect("decrypt failed");
 
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&ciphertext_clone),
-                    general_purpose::STANDARD_NO_PAD.encode(&message_copy)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(&so_m),
-                    general_purpose::STANDARD_NO_PAD.encode(&message_copy)
-                );
+                assert_eq!(ciphertext_clone, message_copy);
+                assert_eq!(so_m, message_copy);
             }
         }
 
         #[test]
-        #[cfg(feature = "alloc")]
         fn test_crypto_box_seed_keypair() {
-            use base64::Engine as _;
-            use base64::engine::general_purpose;
-
             use crate::native_test_util::box_seed_keypair;
 
             for _ in 0..10 {
-                let seed: [u8; CRYPTO_BOX_SEEDBYTES] = randombytes_buf(CRYPTO_BOX_SEEDBYTES)
-                    .try_into()
-                    .expect("seed length");
+                let mut seed = [0u8; CRYPTO_BOX_SEEDBYTES];
+                copy_randombytes(&mut seed);
 
-                let (pk, sk) = crypto_box_seed_keypair(&seed);
-                let (so_pk, so_sk) = box_seed_keypair(&seed);
-
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(pk),
-                    general_purpose::STANDARD_NO_PAD.encode(so_pk)
-                );
-                assert_eq!(
-                    general_purpose::STANDARD_NO_PAD.encode(sk),
-                    general_purpose::STANDARD_NO_PAD.encode(so_sk)
-                );
+                assert_eq!(crypto_box_seed_keypair(&seed), box_seed_keypair(&seed));
             }
         }
 

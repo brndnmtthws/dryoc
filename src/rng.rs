@@ -8,7 +8,7 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-/// Provides random data up to `len` from the OS's random number generator.
+/// Returns `len` random bytes from the OS's random number generator.
 ///
 /// # Panics
 ///
@@ -22,8 +22,7 @@ pub fn randombytes_buf(len: usize) -> Vec<u8> {
     r
 }
 
-/// Provides random data up to length of `data` from the OS's random number
-/// generator.
+/// Fills `dest` with random bytes from the OS's random number generator.
 ///
 /// # Panics
 ///

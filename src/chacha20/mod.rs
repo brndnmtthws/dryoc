@@ -11,8 +11,10 @@
 //! keystream runs of the chunk after it (`apply_keystream_poly`), on the
 //! integer pipes the vector rounds leave idle.
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::stream::{BufferToBuffer, InPlace, Sink};
-use crate::utils::{SIGMA, load_u32_le, zeroize_bytes};
+use crate::utils::{SIGMA, load_key_words, load_u32_le, zeroize_bytes};
 
 mod chacha20_soft;
 
@@ -222,11 +224,11 @@ trait Kernel: Copy + core::fmt::Debug {
 /// discarded, matching libsodium's `_xor_ic` functions when chained. All
 /// callers work in whole blocks, so no partial-block continuity is kept.
 ///
-/// The driver helpers (`apply_head`, `apply_using`, `kernel`, the scalar
-/// block, the slice and `zip` helpers) may be out of line at opt-level `z`
-/// and `s`, which adds no copy: they only get `&` or `&mut` to `state`,
-/// which is wiped on drop, the caller's buffers, and keystream scratch
-/// (`partial`, `staged`, `block`) that is wiped once per call.
+/// The driver helpers (`apply_head`, `apply_using`, the scalar block, the
+/// slice and `zip` helpers) may be out of line at opt-level `z` and `s`,
+/// which adds no copy: they only get `&` or `&mut` to `state`, which is wiped
+/// on drop, the caller's buffers, and keystream scratch (`partial`, `staged`,
+/// `block`) that is wiped once per call.
 pub(crate) struct ChaCha20 {
     /// ChaCha20 input words; words 12 and 13 hold the current 64-bit block
     /// counter (low word first) in both layouts. In the IETF layout word 13
@@ -250,74 +252,49 @@ impl ChaCha20 {
     /// RFC 8439 / libsodium `_ietf` layout: word 12 is the block counter and
     /// words 13..16 hold the 96-bit nonce.
     pub(crate) fn ietf(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> Self {
-        let [k0, k1, k2, k3, k4, k5, k6, k7] = Self::key_words(key);
-        Self {
-            state: [
-                SIGMA[0],
-                SIGMA[1],
-                SIGMA[2],
-                SIGMA[3],
-                k0,
-                k1,
-                k2,
-                k3,
-                k4,
-                k5,
-                k6,
-                k7,
+        Self::new(
+            key,
+            [
                 counter,
                 load_u32_le(&nonce[0..4]),
                 load_u32_le(&nonce[4..8]),
                 load_u32_le(&nonce[8..12]),
             ],
-        }
+        )
     }
 
     /// Original 64-bit counter layout (libsodium `crypto_stream_chacha20` and
     /// the XChaCha20 inner cipher): words 12 and 13 hold the block counter
     /// and words 14..16 the 64-bit nonce.
     pub(crate) fn legacy(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self {
-        let [k0, k1, k2, k3, k4, k5, k6, k7] = Self::key_words(key);
-        Self {
-            state: [
-                SIGMA[0],
-                SIGMA[1],
-                SIGMA[2],
-                SIGMA[3],
-                k0,
-                k1,
-                k2,
-                k3,
-                k4,
-                k5,
-                k6,
-                k7,
+        Self::new(
+            key,
+            [
                 counter as u32,
                 (counter >> 32) as u32,
                 load_u32_le(&nonce[0..4]),
                 load_u32_le(&nonce[4..8]),
             ],
-        }
+        )
     }
 
-    /// The key as eight little-endian words. Spelled out and inlined so the
-    /// constructors build the state in place: a separate keyed state array
-    /// (filled through a `zip` and `copy_from_slice`) was a stack copy of the
-    /// key words, copied again into the result at opt-level `z` and `s` and
-    /// never wiped.
+    /// The state with the counter and nonce words `x12..x16`. Inlined for the
+    /// same reason as [`load_key_words`], and given those words as values:
+    /// `load_u32_le` is out of line at opt-level `z`, and called with the key
+    /// already loaded it had the key words spilled around it.
     #[inline(always)]
-    fn key_words(key: &[u8; 32]) -> [u32; 8] {
-        let k = key.as_chunks::<4>().0;
-        [
-            u32::from_le_bytes(k[0]),
-            u32::from_le_bytes(k[1]),
-            u32::from_le_bytes(k[2]),
-            u32::from_le_bytes(k[3]),
-            u32::from_le_bytes(k[4]),
-            u32::from_le_bytes(k[5]),
-            u32::from_le_bytes(k[6]),
-            u32::from_le_bytes(k[7]),
-        ]
+    fn new(key: &[u8; 32], [x12, x13, x14, x15]: [u32; 4]) -> Self {
+        let [c0, c1, c2, c3] = SIGMA;
+        let [k0, k1, k2, k3, k4, k5, k6, k7] = load_key_words(key);
+        Self {
+            #[rustfmt::skip]
+            state: [
+                c0, c1, c2, c3,
+                k0, k1, k2, k3,
+                k4, k5, k6, k7,
+                x12, x13, x14, x15,
+            ],
+        }
     }
 
     /// XORs the keystream from the current block into `data`.
@@ -332,42 +309,33 @@ impl ChaCha20 {
         self.apply(BufferToBuffer { input, output });
     }
 
-    /// Whether [`apply_keystream_poly`](Self::apply_keystream_poly) runs the
-    /// stitched kernel on this CPU (SVE2).
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    pub(crate) fn poly_stitched() -> bool {
-        matches!(vector::detect(), Some(vector::Kernel::Sve2(_)))
+    /// [`apply_keystream_b2b`](Self::apply_keystream_b2b) from `message`, or
+    /// [`apply_keystream`](Self::apply_keystream) when it is `None`.
+    #[inline(always)]
+    pub(crate) fn apply_keystream_from(&mut self, message: Option<&[u8]>, data: &mut [u8]) {
+        match message {
+            Some(message) => self.apply_keystream_b2b(message, data),
+            None => self.apply_keystream(data),
+        }
     }
 
-    /// Encrypts `ciphertext[done..]` (from `message[done..]`, or in place)
-    /// in whole [`POLY_CHUNK`](Self::POLY_CHUNK)s, each run also absorbing
-    /// the chunk of ciphertext before it, `ciphertext[done - POLY_CHUNK..
-    /// done]`, into `mac`, which holds the ciphertext up to `mac_done ==
-    /// done - POLY_CHUNK`; then absorbs the last chunk with the stitch key's
-    /// powers. Returns the new `(done, mac_done)`, equal: everything before
-    /// is in `mac`, nothing from there on is encrypted. Returns them
-    /// unchanged without the stitched kernel or a whole chunk on either side.
-    /// `mac` must be at a block boundary; the cipher always is.
+    /// Encrypts the whole [`POLY_CHUNK`](Self::POLY_CHUNK)s of `ciphertext`
+    /// (from `message`, or in place) after the first, which is already
+    /// encrypted, and absorbs them and the first into `mac`, which must be at
+    /// a block boundary: each stitched run encrypts a chunk and absorbs the
+    /// one before it, and the last chunk takes the stitch key's powers.
+    /// Returns the length of those chunks. The tail is left to the caller:
+    /// with it in this function, LLVM spilled the last chunk's MAC lanes.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn apply_keystream_poly(
         &mut self,
+        sve2: Sve2,
         message: Option<&[u8]>,
         ciphertext: &mut [u8],
-        mut done: usize,
-        mac_done: usize,
         mac: &mut crate::poly1305::Poly1305,
-    ) -> (usize, usize) {
+    ) -> usize {
         const CHUNK: usize = vector::POLY_CHUNK;
-        let Some(kernel) = vector::detect() else {
-            return (done, mac_done);
-        };
-        if done < CHUNK
-            || done - mac_done != CHUNK
-            || ciphertext.len() - done < CHUNK
-            || !Self::poly_stitched()
-        {
-            return (done, mac_done);
-        }
+        let mut done = CHUNK;
         let key = mac.stitch_key();
         while ciphertext.len() - done >= CHUNK {
             let mut lanes = mac.stitch_lanes();
@@ -375,7 +343,8 @@ impl ChaCha20 {
             let mac_input = &before[done - CHUNK..].as_chunks::<CHUNK>().0[0];
             let output = &mut rest.as_chunks_mut::<CHUNK>().0[0];
             let input = message.map(|m| &m[done..].as_chunks::<CHUNK>().0[0]);
-            let stitched = kernel.xor_chunk_poly(
+            vector::xor_chunk_sve2_poly(
+                sve2,
                 &self.state,
                 self.counter(),
                 input,
@@ -384,14 +353,13 @@ impl ChaCha20 {
                 &key.r,
                 mac_input,
             );
-            debug_assert!(stitched);
             mac.stitch_join(&lanes, &key);
             zeroize::Zeroize::zeroize(&mut lanes);
             self.advance_counter((CHUNK / 64) as u64);
             done += CHUNK;
         }
         mac.stitch_finish(&key, &ciphertext[done - CHUNK..].as_chunks::<CHUNK>().0[0]);
-        (done, done)
+        done
     }
 
     /// Encrypts `message` into `ciphertext` (in place when `message` is
@@ -406,23 +374,17 @@ impl ChaCha20 {
         mac: &mut crate::poly1305::Poly1305,
     ) {
         #[allow(unused_mut)]
-        let (mut done, mut mac_from) = (0, 0);
+        let mut done = 0;
         #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-        if ciphertext.len() >= 2 * Self::POLY_CHUNK && Self::poly_stitched() {
+        if ciphertext.len() >= 2 * Self::POLY_CHUNK
+            && let Some(sve2) = Sve2::new()
+        {
             let first = Self::POLY_CHUNK;
-            match message {
-                Some(message) => {
-                    self.apply_keystream_b2b(&message[..first], &mut ciphertext[..first])
-                }
-                None => self.apply_keystream(&mut ciphertext[..first]),
-            }
-            (done, mac_from) = self.apply_keystream_poly(message, ciphertext, first, 0, mac);
+            self.apply_keystream_from(message.map(|m| &m[..first]), &mut ciphertext[..first]);
+            done = self.apply_keystream_poly(sve2, message, ciphertext, mac);
         }
-        match message {
-            Some(message) => self.apply_keystream_b2b(&message[done..], &mut ciphertext[done..]),
-            None => self.apply_keystream(&mut ciphertext[done..]),
-        }
-        mac.update(&ciphertext[mac_from..]);
+        self.apply_keystream_from(message.map(|m| &m[done..]), &mut ciphertext[done..]);
+        mac.update(&ciphertext[done..]);
     }
 
     /// HChaCha20: the first and last rows of the permuted state, without the
@@ -441,20 +403,13 @@ impl ChaCha20 {
         chacha20_soft::hchacha20(constants, key, input, output);
     }
 
-    /// Vector kernel for this run: the best one the CPU supports.
-    #[cfg(dryoc_stream_kernel)]
-    #[inline]
-    fn kernel() -> Option<vector::Kernel> {
-        vector::detect()
-    }
-
     /// How many of the next `blocks` blocks of keystream to produce together
     /// when only the first ones are needed at once, as the MAC key is before a
     /// message is decrypted: those that a vector run adds to them for less
     /// than they cost later. Zero if there are none.
     pub(crate) fn prefix_blocks(blocks: usize) -> usize {
         #[cfg(dryoc_stream_kernel)]
-        if let Some(kernel) = Self::kernel() {
+        if let Some(kernel) = vector::detect() {
             let max = Self::PREFIX_BLOCKS
                 .min(vector::SMALL_BLOCKS)
                 .min(kernel.blocks());
@@ -475,7 +430,7 @@ impl ChaCha20 {
     #[inline]
     pub(crate) fn write_prefix(&mut self, prefix: &mut [[u8; 64]]) {
         #[cfg(dryoc_stream_kernel)]
-        if let Some(kernel) = Self::kernel()
+        if let Some(kernel) = vector::detect()
             && (kernel.small_min_blocks()..=vector::SMALL_BLOCKS.min(kernel.blocks()))
                 .contains(&prefix.len())
         {
@@ -540,9 +495,7 @@ impl ChaCha20 {
 
     fn apply_with_head<S: Sink>(&mut self, head: &mut [u8; 64], sink: S) {
         #[cfg(dryoc_stream_kernel)]
-        {
-            self.apply_with_head_using(Self::kernel(), head, sink);
-        }
+        self.apply_with_head_using(vector::detect(), head, sink);
         #[cfg(not(dryoc_stream_kernel))]
         {
             self.apply_head(head);
@@ -676,7 +629,7 @@ impl ChaCha20 {
 
     fn apply<S: Sink>(&mut self, sink: S) {
         #[cfg(dryoc_stream_kernel)]
-        self.apply_using(Self::kernel(), sink);
+        self.apply_using(vector::detect(), sink);
         #[cfg(not(dryoc_stream_kernel))]
         self.apply_scalar(sink);
     }
@@ -943,7 +896,7 @@ mod tests {
         let nonce = [0x24u8; 12];
         let mut mac_key = MacKey::default();
         mac_key.copy_from_slice(&[0x5au8; 32]);
-        for len in [0, 100, 1023, 1024, 1025, 1536, 1537, 3000, 8192] {
+        for len in [0, 100, 1023, 1024, 1025, 1535, 1536, 1537, 2048, 3000, 8192] {
             let message = pattern(len);
             for in_place in [false, true] {
                 let mut reference = ChaCha20::ietf(&key, &nonce, 2);
@@ -1309,110 +1262,12 @@ mod tests {
             lens
         }
 
-        /// The driver must XOR exactly the scalar keystream for blocks
-        /// `counter..` and advance the counter by `ceil(len / 64)` whichever
-        /// kernel it runs (or none), in place and buffer to buffer.
-        #[test]
-        fn test_driver_matches_scalar_keystream_for_every_kernel() {
-            let key = [0x33u8; 32];
-            let nonce = [0x44u8; 8];
-            let lens = threshold_lens();
-            for kernel in drivers() {
-                for &len in &lens {
-                    let plaintext = pattern(len);
-                    let cipher = ChaCha20::legacy(&key, &nonce, 5);
-                    let mut expected = plaintext.clone();
-                    scalar_xor(&cipher.state, cipher.counter(), &mut expected);
-                    let expected_counter = 5 + len.div_ceil(64) as u64;
-
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 5);
-                    let mut actual = plaintext.clone();
-                    cipher.apply_using(kernel, InPlace(&mut actual));
-                    assert_eq!(actual, expected, "{kernel:?} in place, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 5);
-                    let mut actual = vec![0u8; len];
-                    cipher.apply_using(
-                        kernel,
-                        BufferToBuffer {
-                            input: &plaintext,
-                            output: &mut actual,
-                        },
-                    );
-                    assert_eq!(actual, expected, "{kernel:?} b2b, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-                }
-            }
-        }
-
-        /// The head-block driver must equal the scalar keystream for block
-        /// `counter` (the head) followed by the data, for every kernel and
-        /// every data length around the fused-run and kernel thresholds
-        /// (including no data at all).
-        #[test]
-        fn test_head_driver_matches_scalar_keystream_for_every_kernel() {
-            let key = [0x77u8; 32];
-            let nonce = [0x88u8; 8];
-            let lens = threshold_lens();
-            for kernel in drivers() {
-                for &len in &lens {
-                    let plaintext = pattern(len);
-                    let cipher = ChaCha20::legacy(&key, &nonce, 3);
-                    let mut expected_head = [0u8; 64];
-                    chacha20_soft::block(&cipher.state, 3, &mut expected_head);
-                    let mut expected = plaintext.clone();
-                    scalar_xor(&cipher.state, 4, &mut expected);
-                    let expected_counter = 4 + len.div_ceil(64) as u64;
-
-                    let mut head = [0u8; 64];
-                    let mut in_place = plaintext.clone();
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 3);
-                    cipher.apply_with_head_using(kernel, &mut head, InPlace(&mut in_place));
-                    assert_eq!(head, expected_head, "{kernel:?} in place head, len {len}");
-                    assert_eq!(in_place, expected, "{kernel:?} in place, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-
-                    let mut head = [0u8; 64];
-                    let mut b2b = vec![0u8; len];
-                    let mut cipher = ChaCha20::legacy(&key, &nonce, 3);
-                    cipher.apply_with_head_using(
-                        kernel,
-                        &mut head,
-                        BufferToBuffer {
-                            input: &plaintext,
-                            output: &mut b2b,
-                        },
-                    );
-                    assert_eq!(head, expected_head, "{kernel:?} b2b head, len {len}");
-                    assert_eq!(b2b, expected, "{kernel:?} b2b, len {len}");
-                    assert_eq!(
-                        cipher.counter(),
-                        expected_counter,
-                        "{kernel:?} counter, len {len}"
-                    );
-                }
-            }
-        }
-
         /// The public entry points pick a kernel on this machine and equal
         /// the driver forced to that kernel, output and counter, with and
         /// without a head block, in place and buffer to buffer.
         #[test]
         fn test_default_dispatch_uses_detected_kernel() {
-            let kernel = ChaCha20::kernel();
+            let kernel = vector::detect();
             #[cfg(target_arch = "aarch64")]
             assert!(kernel.is_some(), "NEON path must run on this machine");
             let key = [0x99u8; 32];
@@ -1512,7 +1367,7 @@ mod tests {
         /// shot in place and buffer to buffer, split at block boundaries so
         /// the wrap falls in either call, and with a head block at `start`
         /// followed by the data from `start + 1`.
-        fn check_driver_across_wrap(
+        fn check_driver_from(
             kernel: Option<vector::Kernel>,
             layout: Layout,
             start: u64,
@@ -1587,6 +1442,20 @@ mod tests {
             assert_eq!(cipher.counter(), head_end, "{ctx}, b2b head counter");
         }
 
+        /// Every kernel (and the scalar path) from counters far from any wrap,
+        /// over the lengths around every kernel threshold.
+        #[test]
+        fn test_driver_matches_scalar_keystream_for_every_kernel() {
+            let lens = threshold_lens();
+            for kernel in drivers() {
+                for start in [3, 5] {
+                    for &len in &lens {
+                        check_driver_from(kernel, Layout::Legacy, start, len);
+                    }
+                }
+            }
+        }
+
         /// Every kernel (and the scalar path) on both layouts, from every
         /// start in [`wrap_starts`], over the lengths around the kernel
         /// thresholds up to two chunks and a block.
@@ -1619,7 +1488,7 @@ mod tests {
                 for start in wrap_starts(blocks) {
                     for layout in [Layout::Legacy, Layout::Ietf] {
                         for &len in &lens {
-                            check_driver_across_wrap(kernel, layout, start, len);
+                            check_driver_from(kernel, layout, start, len);
                         }
                     }
                 }
@@ -1639,7 +1508,7 @@ mod tests {
                         for len in (1..=kernel.chunk() + 64)
                             .filter(|len| !cfg!(miri) || matches!(len % 64, 0 | 1 | 63))
                         {
-                            check_driver_across_wrap(Some(kernel), layout, start, len);
+                            check_driver_from(Some(kernel), layout, start, len);
                         }
                     }
                 }

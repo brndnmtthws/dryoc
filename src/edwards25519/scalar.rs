@@ -337,13 +337,7 @@ mod tests {
         }
 
         let mut rng = XorShift64::new(0xa409_3822_299f_31d0);
-        let mut random = || {
-            let mut x = [0u8; 32];
-            for word in x.as_chunks_mut::<8>().0 {
-                *word = rng.next_u64().to_le_bytes();
-            }
-            x
-        };
+        let mut random = || rng.next_bytes32();
         for _ in 0..iterations(10_000) {
             check_mul_add(&random(), &random(), &random());
         }
@@ -378,10 +372,7 @@ mod tests {
         check(&[0xff; 32]);
         let mut rng = XorShift64::new(0x082e_fa98_ec4e_6c89);
         for _ in 0..iterations(2000) {
-            let mut s = [0u8; 32];
-            for word in s.as_chunks_mut::<8>().0 {
-                *word = rng.next_u64().to_le_bytes();
-            }
+            let mut s = rng.next_bytes32();
             s[31] &= 0x1f;
             check(&s);
         }

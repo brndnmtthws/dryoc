@@ -110,7 +110,7 @@ pub mod protected {
     //! // Generate a random secret key, lock it, protect memory as read-only
     //! let secret_key = Key::generate_readonly_locked().expect("key failed");
     //!
-    //! // Generate a random secret key, lock it, protect memory as read-only
+    //! // Generate a random nonce, lock it, protect memory as read-only
     //! let nonce = Nonce::generate_readonly_locked().expect("nonce failed");
     //!
     //! // Load a message, lock it, protect memory as read-only
@@ -206,9 +206,8 @@ impl<
 
         let mut new = Self {
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.len()),
         };
-        new.data.resize(message.len(), 0);
 
         crypto_secretbox_detached(
             new.data.as_mut_slice(),
@@ -308,8 +307,7 @@ impl<Mac: ByteArray<CRYPTO_SECRETBOX_MACBYTES> + Zeroize, Data: Bytes + Zeroize>
     ) -> Result<Output, Error> {
         use crate::classic::crypto_secretbox::crypto_secretbox_open_detached;
 
-        let mut message = Output::new_bytes();
-        message.resize(self.data.as_slice().len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.as_slice().len());
 
         crypto_secretbox_open_detached(
             message.as_mut_slice(),
@@ -325,7 +323,7 @@ impl<Mac: ByteArray<CRYPTO_SECRETBOX_MACBYTES> + Zeroize, Data: Bytes + Zeroize>
     /// Copies `self` into the target. Can be used with protected memory.
     #[must_use]
     pub fn to_bytes<Bytes: NewBytes + ResizableBytes>(&self) -> Bytes {
-        concat_bytes(self.tag.as_array(), self.data.as_slice())
+        concat_bytes([self.tag.as_array(), self.data.as_slice()])
     }
 }
 
@@ -394,32 +392,17 @@ mod tests {
     use super::*;
     use crate::LengthConstraint;
     use crate::test_prelude::*;
+    use crate::utils::test_util::nacl_box::*;
+    use crate::utils::test_util::{hex, hex_array};
 
-    /// NaCl `tests/secretbox.c` vector: `firstkey`, `nonce`, the 131-byte
-    /// message, and the 147-byte `tag || ciphertext` output.
-    const NACL_KEY: &str = "1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389";
-    const NACL_NONCE: &str = "69696ee955b62b73cd62bda875fc73d68219e0036b7a0b37";
-    const NACL_MESSAGE: &str = concat!(
-        "be075fc53c81f2d5cf141316ebeb0c7b5228c52a4c62cbd44b66849b64244ffce5ecbaaf33bd751a1ac728d4",
-        "5e6c61296cdc3c01233561f41db66cce314adb310e3be8250c46f06dceea3a7fa1348057e2f6556ad6b1318a",
-        "024a838f21af1fde048977eb48f59ffd4924ca1c60902e52f0a089bc76897040e082f937763848645e0705",
-    );
-    const NACL_BOXED: &str = concat!(
-        "f3ffc7703f9400e52a7dfb4b3d3305d98e993b9f48681273c29650ba32fc76ce48332ea7164d96a4476fb8c5",
-        "31a1186ac0dfc17c98dce87b4da7f011ec48c97271d2c20f9b928fe2270d6fb863d51738b48eeee314a7cc8a",
-        "b932164548e526ae90224368517acfeabd6bb3732bc0e9da99832b61ca01b6de56244a9e88d5f9b37973f622",
-        "a43d14a6599b1f654cb45a74e355a5",
-    );
-
+    /// NaCl `tests/secretbox.c` vector: key, nonce, message, and
+    /// `tag || ciphertext`.
     fn nacl_vector() -> (Key, Nonce, Vec<u8>, Vec<u8>) {
-        let key = Key::try_from(hex::decode(NACL_KEY).expect("key hex").as_slice()).expect("key");
-        let nonce =
-            Nonce::try_from(hex::decode(NACL_NONCE).expect("nonce hex").as_slice()).expect("nonce");
         (
-            key,
-            nonce,
-            hex::decode(NACL_MESSAGE).expect("message hex"),
-            hex::decode(NACL_BOXED).expect("boxed hex"),
+            hex_array(SHARED_KEY).into(),
+            hex_array(NONCE).into(),
+            hex(MESSAGE),
+            hex(BOXED),
         )
     }
 
@@ -690,133 +673,59 @@ mod tests {
         }
 
         #[test]
-        fn test_dryocbox() {
+        fn random_boxes_match_libsodium() {
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
-                use crate::dryocsecretbox::*;
-
+                let message = vec!["hello1"; i].join(" :D ").into_bytes();
                 let secret_key = Key::generate();
                 let nonce = Nonce::generate();
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ").into_bytes();
-                let message_copy = message.clone();
-                let dryocsecretbox: VecBox =
+                let so_ciphertext = sodium::secretbox_easy(&message, &nonce, &secret_key);
+                assert_eq!(
+                    sodium::secretbox_open_easy(&so_ciphertext, &nonce, &secret_key)
+                        .expect("libsodium decrypt failed"),
+                    message
+                );
+
+                let generic: VecBox =
                     DryocSecretBox::encrypt(&message, &nonce, &secret_key).expect("encrypt failed");
-
-                let ciphertext = dryocsecretbox.clone().into_vec();
-                assert_eq!(&ciphertext, &dryocsecretbox.to_vec());
-
-                let ciphertext_copy = ciphertext.clone();
-
-                let so_ciphertext = sodium::secretbox_easy(&message_copy, &nonce, &secret_key);
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&ciphertext),
-                    general_purpose::STANDARD.encode(&so_ciphertext)
-                );
-
-                let so_decrypted =
-                    sodium::secretbox_open_easy(&ciphertext_copy, &nonce, &secret_key)
-                        .expect("decrypt failed");
-
-                let m = DryocSecretBox::decrypt::<Vec<u8>, Nonce, Key>(
-                    &dryocsecretbox,
-                    &nonce,
-                    &secret_key,
-                )
-                .expect("decrypt failed");
-                assert_eq!(m, message_copy);
-                assert_eq!(m, so_decrypted);
-            }
-        }
-
-        #[test]
-        fn test_dryocbox_vec() {
-            for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
-                use crate::dryocsecretbox::*;
-
-                let secret_key = Key::generate();
-                let nonce = Nonce::generate();
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ").into_bytes();
-                let message_copy = message.clone();
-                let dryocsecretbox =
-                    DryocSecretBox::encrypt_to_vecbox(&message, &nonce, &secret_key)
-                        .expect("encrypt failed");
-
-                let ciphertext = dryocsecretbox.clone().into_vec();
-                assert_eq!(&ciphertext, &dryocsecretbox.to_vec());
-
-                let ciphertext_copy = ciphertext.clone();
-
-                let so_ciphertext = sodium::secretbox_easy(&message_copy, &nonce, &secret_key);
-                assert_eq!(
-                    general_purpose::STANDARD.encode(&ciphertext),
-                    general_purpose::STANDARD.encode(&so_ciphertext)
-                );
-
-                let so_decrypted =
-                    sodium::secretbox_open_easy(&ciphertext_copy, &nonce, &secret_key)
-                        .expect("decrypt failed");
-
-                let m = dryocsecretbox
-                    .decrypt_to_vec(&nonce, &secret_key)
+                assert_eq!(generic.to_vec(), so_ciphertext);
+                let decrypted: Vec<u8> = generic
+                    .decrypt(&nonce, &secret_key)
                     .expect("decrypt failed");
-                assert_eq!(m, message_copy);
-                assert_eq!(m, so_decrypted);
+                assert_eq!(decrypted, message);
+
+                let vecbox = DryocSecretBox::encrypt_to_vecbox(&message, &nonce, &secret_key)
+                    .expect("encrypt failed");
+                assert_eq!(
+                    vecbox
+                        .decrypt_to_vec(&nonce, &secret_key)
+                        .expect("decrypt failed"),
+                    message
+                );
+                assert_eq!(vecbox.to_vec(), so_ciphertext);
+                assert_eq!(vecbox.into_vec(), so_ciphertext);
             }
         }
 
         #[cfg(all(feature = "protected", any(unix, windows)))]
         #[test]
-        fn test_dryocbox_locked() {
+        fn random_locked_boxes_match_libsodium() {
+            use crate::protected::*;
+
             for i in 0..20 {
-                use base64::Engine as _;
-                use base64::engine::general_purpose;
-
-                use crate::dryocsecretbox::*;
-                use crate::protected::*;
-
+                let message = vec!["hello1"; i].join(" :D ").into_bytes();
                 let secret_key = protected::Key::generate_locked().expect("generate failed");
                 let nonce = protected::Nonce::generate_locked().expect("generate failed");
-                let words = vec!["hello1".to_string(); i];
-                let message = words.join(" :D ");
-                let message_copy = message.clone();
-                let dryocsecretbox: protected::LockedBox =
-                    DryocSecretBox::encrypt(message.as_bytes(), &nonce, &secret_key)
-                        .expect("encrypt failed");
 
-                let ciphertext = dryocsecretbox.to_vec();
-
-                let ciphertext_copy = ciphertext.clone();
-
-                let so_ciphertext = sodium::secretbox_easy(
-                    message_copy.as_bytes(),
-                    nonce.as_slice(),
-                    secret_key.as_slice(),
-                );
+                let locked: protected::LockedBox =
+                    DryocSecretBox::encrypt(&message, &nonce, &secret_key).expect("encrypt failed");
                 assert_eq!(
-                    general_purpose::STANDARD.encode(&ciphertext),
-                    general_purpose::STANDARD.encode(&so_ciphertext)
+                    locked.to_vec(),
+                    sodium::secretbox_easy(&message, nonce.as_slice(), secret_key.as_slice())
                 );
 
-                let so_decrypted = sodium::secretbox_open_easy(
-                    &ciphertext_copy,
-                    nonce.as_slice(),
-                    secret_key.as_slice(),
-                )
-                .expect("decrypt failed");
-
-                let m: LockedBytes = dryocsecretbox
-                    .decrypt(&nonce, &secret_key)
-                    .expect("decrypt failed");
-
-                assert_eq!(m.as_slice(), message_copy.as_bytes());
-                assert_eq!(m.as_slice(), so_decrypted);
+                let decrypted: LockedBytes =
+                    locked.decrypt(&nonce, &secret_key).expect("decrypt failed");
+                assert_eq!(decrypted.as_slice(), message);
             }
         }
     }

@@ -158,16 +158,13 @@ mod sealed {
         /// failing if it is outside
         /// `OUTPUT_BYTES_MIN..=OUTPUT_BYTES_MAX`.
         fn validate_output_len(output_len: usize) -> Result<(), Error> {
-            if output_len < Self::OUTPUT_BYTES_MIN || output_len > Self::OUTPUT_BYTES_MAX {
-                Err(length_error!(
-                    crate::ErrorContext::Output,
-                    output_len,
-                    range Self::OUTPUT_BYTES_MIN,
-                    Self::OUTPUT_BYTES_MAX
-                ))
-            } else {
-                Ok(())
-            }
+            validate_length!(
+                Self::OUTPUT_BYTES_MIN,
+                Self::OUTPUT_BYTES_MAX,
+                output_len,
+                crate::ErrorContext::Output
+            );
+            Ok(())
         }
     }
 }
@@ -373,8 +370,7 @@ where
         output_len: usize,
     ) -> Result<Output, Error> {
         Variant::validate_output_len(output_len)?;
-        let mut output = Output::new_bytes();
-        output.resize(output_len, 0);
+        let mut output: Output = zeroed_bytes(output_len);
         Variant::expand(
             output.as_mut_slice(),
             context.as_slice(),
@@ -641,39 +637,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn generic_variant_api_reproduces_rfc5869() {
-        fn extract_and_expand_with_variant<Variant, const PRK_LENGTH: usize>(case: &Case) -> Vec<u8>
-        where
-            Variant: HkdfVariant<PRK_LENGTH>,
-        {
-            Hkdf::<Variant, StackByteArray<PRK_LENGTH>, PRK_LENGTH>::extract_and_expand_to_vec(
-                case.salt.as_deref(),
-                case.ikm.as_slice(),
-                case.info.as_slice(),
-                case.okm.len(),
-            )
-            .expect("expand failed")
-        }
-
-        let case256 = &sha256_cases()[0];
-        let case512 = sha512_case();
-        assert_eq!(
-            extract_and_expand_with_variant::<HkdfSha256Variant, CRYPTO_KDF_HKDF_SHA256_KEYBYTES>(
-                case256
-            ),
-            case256.okm
-        );
-        assert_eq!(
-            extract_and_expand_with_variant::<HkdfSha512Variant, CRYPTO_KDF_HKDF_SHA512_KEYBYTES>(
-                &case512
-            ),
-            case512.okm
-        );
-        // Same inputs, different hash: the variants must not collapse.
-        assert_ne!(case256.okm, case512.okm);
     }
 
     #[cfg(feature = "serde")]

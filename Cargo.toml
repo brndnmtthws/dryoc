@@ -77,13 +77,7 @@ std = ["alloc", "serde?/std", "wincode?/std"]
 wincode_0_6 = ["alloc", "dep:wincode"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = [
-  "cfg(dryoc_edwards_neon)",
-  "cfg(dryoc_has_allocator_api)",
-  "cfg(dryoc_native_tests)",
-  "cfg(dryoc_stream_kernel)",
-  "cfg(tarpaulin)",
-] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tarpaulin)"] }
 
 # CI test builds (`--cargo-profile ci` with nextest, `--profile ci` with
 # `cargo test`). opt-level 1 keeps debug assertions and overflow checks but

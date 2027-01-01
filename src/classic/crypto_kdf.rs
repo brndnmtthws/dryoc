@@ -150,28 +150,13 @@ pub fn crypto_kdf_derive_from_key(
 }
 
 pub(crate) fn validate_subkey_length(length: usize) -> Result<(), Error> {
-    if !(CRYPTO_KDF_BLAKE2B_BYTES_MIN..=CRYPTO_KDF_BLAKE2B_BYTES_MAX).contains(&length) {
-        Err(length_error!(
-            crate::ErrorContext::Subkey,
-            length,
-            range CRYPTO_KDF_BLAKE2B_BYTES_MIN,
-            CRYPTO_KDF_BLAKE2B_BYTES_MAX
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_hkdf_output_len(
-    output_len: usize,
-    min_len: usize,
-    max_len: usize,
-) -> Result<(), Error> {
-    if output_len < min_len || output_len > max_len {
-        Err(length_error!(crate::ErrorContext::Output, output_len, range min_len, max_len))
-    } else {
-        Ok(())
-    }
+    validate_length!(
+        CRYPTO_KDF_BLAKE2B_BYTES_MIN,
+        CRYPTO_KDF_BLAKE2B_BYTES_MAX,
+        length,
+        crate::ErrorContext::Subkey
+    );
+    Ok(())
 }
 
 /// Creates an HKDF-SHA-256 pseudorandom key from input keying material.
@@ -275,7 +260,7 @@ fn hkdf_expand<H, const BLOCK_BYTES: usize, const OUT_BYTES: usize>(
 where
     H: HmacHash<OUT_BYTES>,
 {
-    validate_hkdf_output_len(output.len(), min_len, max_len)?;
+    validate_length!(min_len, max_len, output.len(), crate::ErrorContext::Output);
 
     // The keyed inner/outer states are the same for every block, so derive
     // them once and clone them for each block but the last, which uses them up,
@@ -338,7 +323,8 @@ mod tests {
     #[cfg(dryoc_native_tests)]
     #[test]
     fn test_crypto_kdf_boundary_parameters_match_libsodium() {
-        crate::native_test_util::init();
+        use crate::native_test_util::kdf_blake2b_derive_from_key;
+
         let key: Key = core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(11));
         for context in [
             [0u8; CRYPTO_KDF_CONTEXTBYTES],
@@ -347,21 +333,11 @@ mod tests {
             for subkey_id in [0, 1, u64::MAX] {
                 for length in [16usize, 64] {
                     let mut ours = vec![0u8; length];
-                    let mut sodium = vec![0u8; length];
                     crypto_kdf_derive_from_key(&mut ours, subkey_id, &context, &key)
                         .expect("dryoc derivation failed");
-                    let rc = unsafe {
-                        libsodium_sys::crypto_kdf_derive_from_key(
-                            sodium.as_mut_ptr(),
-                            sodium.len(),
-                            subkey_id,
-                            context.as_ptr().cast(),
-                            key.as_ptr(),
-                        )
-                    };
-                    assert_eq!(rc, 0);
                     assert_eq!(
-                        ours, sodium,
+                        ours,
+                        kdf_blake2b_derive_from_key(length, subkey_id, &context, &key),
                         "context {context:x?}, id {subkey_id}, length {length}"
                     );
                 }
@@ -373,50 +349,116 @@ mod tests {
         (start..=end_inclusive).collect()
     }
 
-    fn assert_hkdf_sha256(
-        ikm: &[u8],
-        salt: Option<&[u8]>,
-        info: &[u8],
-        output_len: usize,
-        expected_prk_hex: &str,
-        expected_okm_hex: &str,
-    ) {
-        let expected_prk = hex::decode(expected_prk_hex).expect("hex failed");
-        let expected_okm = hex::decode(expected_okm_hex).expect("hex failed");
-        let mut prk = HkdfSha256Key::default();
-        crypto_kdf_hkdf_sha256_extract(&mut prk, salt, ikm);
-        assert_eq!(prk.as_slice(), expected_prk.as_slice());
+    /// Defines the tests that hold for either HKDF hash, and `assert_vector`
+    /// for its known answers.
+    macro_rules! hkdf_tests {
+        (
+            $module:ident,
+            $key:ident,
+            $digest_bytes:literal,
+            $bytes_max:ident,
+            $extract:ident,
+            $init:ident,
+            $update:ident,
+            $final:ident,
+            $expand:ident $(,)?
+        ) => {
+            mod $module {
+                use super::*;
 
-        let mut okm = vec![0u8; output_len];
-        crypto_kdf_hkdf_sha256_expand(&mut okm, info, &prk).expect("expand failed");
-        assert_eq!(okm, expected_okm);
+                fn extract(salt: Option<&[u8]>, ikm: &[u8]) -> $key {
+                    let mut prk = [0u8; $digest_bytes];
+                    $extract(&mut prk, salt, ikm);
+                    prk
+                }
+
+                fn expand(len: usize, info: &[u8], prk: &$key) -> Result<Vec<u8>, Error> {
+                    let mut okm = vec![0u8; len];
+                    $expand(&mut okm, info, prk)?;
+                    Ok(okm)
+                }
+
+                pub(super) fn assert_vector(
+                    ikm: &[u8],
+                    salt: Option<&[u8]>,
+                    info: &[u8],
+                    output_len: usize,
+                    expected_prk: &str,
+                    expected_okm: &str,
+                ) {
+                    let prk = extract(salt, ikm);
+                    assert_eq!(hex::encode(prk), expected_prk);
+                    let okm = expand(output_len, info, &prk).expect("expand failed");
+                    assert_eq!(hex::encode(okm), expected_okm);
+                }
+
+                #[test]
+                fn output_length_limits() {
+                    let prk = [0u8; $digest_bytes];
+                    for len in [
+                        0,
+                        $digest_bytes - 1,
+                        $digest_bytes,
+                        $digest_bytes + 1,
+                        $bytes_max,
+                    ] {
+                        assert!(expand(len, b"context", &prk).is_ok(), "{len}");
+                    }
+                    assert!(expand($bytes_max + 1, b"context", &prk).is_err());
+                }
+
+                #[test]
+                fn none_and_empty_salt_match() {
+                    let ikm = [0xabu8; 20];
+                    assert_eq!(extract(None, &ikm), extract(Some(&[]), &ikm));
+                }
+
+                #[test]
+                fn incremental_extract_matches_one_shot() {
+                    let mut state = $init(Some(b"salt"));
+                    for part in [&b"input "[..], b"keying ", b"material"] {
+                        $update(&mut state, part);
+                    }
+                    let mut incremental = [0u8; $digest_bytes];
+                    $final(state, &mut incremental);
+                    assert_eq!(
+                        incremental,
+                        extract(Some(b"salt"), b"input keying material")
+                    );
+                }
+            }
+        };
     }
 
-    fn assert_hkdf_sha512(
-        ikm: &[u8],
-        salt: Option<&[u8]>,
-        info: &[u8],
-        output_len: usize,
-        expected_prk_hex: &str,
-        expected_okm_hex: &str,
-    ) {
-        let expected_prk = hex::decode(expected_prk_hex).expect("hex failed");
-        let expected_okm = hex::decode(expected_okm_hex).expect("hex failed");
-        let mut prk = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        crypto_kdf_hkdf_sha512_extract(&mut prk, salt, ikm);
-        assert_eq!(prk.as_slice(), expected_prk.as_slice());
-
-        let mut okm = vec![0u8; output_len];
-        crypto_kdf_hkdf_sha512_expand(&mut okm, info, &prk).expect("expand failed");
-        assert_eq!(okm, expected_okm);
-    }
+    hkdf_tests!(
+        hkdf_sha256,
+        HkdfSha256Key,
+        32,
+        CRYPTO_KDF_HKDF_SHA256_BYTES_MAX,
+        crypto_kdf_hkdf_sha256_extract,
+        crypto_kdf_hkdf_sha256_extract_init,
+        crypto_kdf_hkdf_sha256_extract_update,
+        crypto_kdf_hkdf_sha256_extract_final,
+        crypto_kdf_hkdf_sha256_expand,
+    );
+    hkdf_tests!(
+        hkdf_sha512,
+        HkdfSha512Key,
+        64,
+        CRYPTO_KDF_HKDF_SHA512_BYTES_MAX,
+        crypto_kdf_hkdf_sha512_extract,
+        crypto_kdf_hkdf_sha512_extract_init,
+        crypto_kdf_hkdf_sha512_extract_update,
+        crypto_kdf_hkdf_sha512_extract_final,
+        crypto_kdf_hkdf_sha512_expand,
+    );
 
     #[test]
     fn test_hkdf_sha256_rfc5869_case_1() {
         let ikm = [0x0bu8; 22];
         let salt = hex::decode("000102030405060708090a0b0c").expect("hex failed");
         let info = hex::decode("f0f1f2f3f4f5f6f7f8f9").expect("hex failed");
-        assert_hkdf_sha256(
+        hkdf_sha256::assert_vector(
             &ikm,
             Some(&salt),
             &info,
@@ -435,7 +477,7 @@ mod tests {
         let ikm = bytes_in_range(0x00, 0x4f);
         let salt = bytes_in_range(0x60, 0xaf);
         let info = bytes_in_range(0xb0, 0xff);
-        assert_hkdf_sha256(
+        hkdf_sha256::assert_vector(
             &ikm,
             Some(&salt),
             &info,
@@ -455,7 +497,7 @@ mod tests {
     #[test]
     fn test_hkdf_sha256_rfc5869_case_3_no_salt_or_info() {
         let ikm = [0x0bu8; 22];
-        assert_hkdf_sha256(
+        hkdf_sha256::assert_vector(
             &ikm,
             None,
             &[],
@@ -477,7 +519,7 @@ mod tests {
         let ikm = [0x0bu8; 22];
         let salt = hex::decode("000102030405060708090a0b0c").expect("hex failed");
         let info = hex::decode("f0f1f2f3f4f5f6f7f8f9").expect("hex failed");
-        assert_hkdf_sha512(
+        hkdf_sha512::assert_vector(
             &ikm,
             Some(&salt),
             &info,
@@ -492,7 +534,7 @@ mod tests {
         let ikm = bytes_in_range(0x00, 0x4f);
         let salt = bytes_in_range(0x60, 0xaf);
         let info = bytes_in_range(0xb0, 0xff);
-        assert_hkdf_sha512(
+        hkdf_sha512::assert_vector(
             &ikm,
             Some(&salt),
             &info,
@@ -517,7 +559,7 @@ mod tests {
     #[test]
     fn test_hkdf_sha512_no_salt_or_info_openssl_vector() {
         let ikm = [0x0bu8; 22];
-        assert_hkdf_sha512(
+        hkdf_sha512::assert_vector(
             &ikm,
             None,
             &[],
@@ -536,105 +578,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_hkdf_output_length_limits() {
-        let prk256 = HkdfSha256Key::default();
-        let mut okm256 = vec![0u8; CRYPTO_KDF_HKDF_SHA256_BYTES_MAX + 1];
-        crypto_kdf_hkdf_sha256_expand(&mut okm256, b"context", &prk256)
-            .expect_err("oversized output should fail");
-
-        let prk512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        let mut okm512 = vec![0u8; CRYPTO_KDF_HKDF_SHA512_BYTES_MAX + 1];
-        crypto_kdf_hkdf_sha512_expand(&mut okm512, b"context", &prk512)
-            .expect_err("oversized output should fail");
-    }
-
-    #[test]
-    fn test_hkdf_empty_and_max_output_lengths() {
-        let prk256 = HkdfSha256Key::default();
-        let mut empty256 = [];
-        crypto_kdf_hkdf_sha256_expand(&mut empty256, b"context", &prk256)
-            .expect("empty SHA-256 output should be allowed");
-        let mut max256 = vec![0u8; CRYPTO_KDF_HKDF_SHA256_BYTES_MAX];
-        crypto_kdf_hkdf_sha256_expand(&mut max256, b"context", &prk256)
-            .expect("max SHA-256 output should be allowed");
-
-        let prk512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        let mut empty512 = [];
-        crypto_kdf_hkdf_sha512_expand(&mut empty512, b"context", &prk512)
-            .expect("empty SHA-512 output should be allowed");
-        let mut max512 = vec![0u8; CRYPTO_KDF_HKDF_SHA512_BYTES_MAX];
-        crypto_kdf_hkdf_sha512_expand(&mut max512, b"context", &prk512)
-            .expect("max SHA-512 output should be allowed");
-    }
-
-    #[test]
-    fn test_hkdf_digest_boundary_output_lengths() {
-        let prk256 = HkdfSha256Key::default();
-        for len in [31, 32, 33] {
-            let mut okm = vec![0u8; len];
-            crypto_kdf_hkdf_sha256_expand(&mut okm, b"context", &prk256)
-                .expect("SHA-256 boundary output should be allowed");
-        }
-
-        let prk512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        for len in [63, 64, 65] {
-            let mut okm = vec![0u8; len];
-            crypto_kdf_hkdf_sha512_expand(&mut okm, b"context", &prk512)
-                .expect("SHA-512 boundary output should be allowed");
-        }
-    }
-
-    #[test]
-    fn test_hkdf_none_and_empty_salt_match() {
-        let ikm = [0xabu8; 20];
-
-        let mut none_salt256 = HkdfSha256Key::default();
-        let mut empty_salt256 = HkdfSha256Key::default();
-        crypto_kdf_hkdf_sha256_extract(&mut none_salt256, None, &ikm);
-        crypto_kdf_hkdf_sha256_extract(&mut empty_salt256, Some(&[]), &ikm);
-        assert_eq!(none_salt256, empty_salt256);
-
-        let mut none_salt512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        let mut empty_salt512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        crypto_kdf_hkdf_sha512_extract(&mut none_salt512, None, &ikm);
-        crypto_kdf_hkdf_sha512_extract(&mut empty_salt512, Some(&[]), &ikm);
-        assert_eq!(none_salt512, empty_salt512);
-    }
-
-    #[test]
-    fn test_hkdf_incremental_extract_matches_one_shot() {
-        let salt = b"salt";
-        let ikm_parts = [
-            b"input ".as_slice(),
-            b"keying ".as_slice(),
-            b"material".as_slice(),
-        ];
-        let ikm = ikm_parts.concat();
-
-        let mut one_shot256 = HkdfSha256Key::default();
-        crypto_kdf_hkdf_sha256_extract(&mut one_shot256, Some(salt), &ikm);
-
-        let mut state256 = crypto_kdf_hkdf_sha256_extract_init(Some(salt));
-        for part in ikm_parts {
-            crypto_kdf_hkdf_sha256_extract_update(&mut state256, part);
-        }
-        let mut incremental256 = HkdfSha256Key::default();
-        crypto_kdf_hkdf_sha256_extract_final(state256, &mut incremental256);
-        assert_eq!(one_shot256, incremental256);
-
-        let mut one_shot512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        crypto_kdf_hkdf_sha512_extract(&mut one_shot512, Some(salt), &ikm);
-
-        let mut state512 = crypto_kdf_hkdf_sha512_extract_init(Some(salt));
-        for part in ikm_parts {
-            crypto_kdf_hkdf_sha512_extract_update(&mut state512, part);
-        }
-        let mut incremental512 = [0u8; CRYPTO_KDF_HKDF_SHA512_KEYBYTES];
-        crypto_kdf_hkdf_sha512_extract_final(state512, &mut incremental512);
-        assert_eq!(one_shot512, incremental512);
-    }
-
     #[cfg(dryoc_native_tests)]
     #[test]
     fn test_derive_key() {
@@ -647,9 +590,10 @@ mod tests {
             let mut key = Key::default();
             crypto_kdf_derive_from_key(&mut key, i, context, &main_key).expect("kdf failed");
 
-            let so_key: [u8; 32] = kdf_blake2b_derive_from_key(i, context, &main_key);
-
-            assert_eq!(so_key, key);
+            assert_eq!(
+                kdf_blake2b_derive_from_key(key.len(), i, context, &main_key),
+                key
+            );
         }
     }
 }

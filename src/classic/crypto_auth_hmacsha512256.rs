@@ -41,7 +41,7 @@
 //! assert_eq!(one_shot, streaming);
 //! ```
 
-use crate::classic::crypto_auth_hmac_impl::hmac_keygen;
+use crate::classic::crypto_auth_hmac_impl::{hmac, hmac_keygen};
 use crate::classic::crypto_auth_hmacsha512::{
     HmacSha512State, crypto_auth_hmacsha512_final, crypto_auth_hmacsha512_init,
     crypto_auth_hmacsha512_update,
@@ -52,6 +52,7 @@ use crate::constants::{
     CRYPTO_AUTH_HMACSHA512256_KEYBYTES,
 };
 use crate::error::Error;
+use crate::sha512::Sha512;
 use crate::utils::zeroize_bytes;
 
 /// Key for HMAC-SHA-512-256 message authentication.
@@ -63,9 +64,14 @@ pub type HmacSha512256State = HmacSha512State;
 
 /// Authenticates `message` using `key`, and places the result into `mac`.
 pub fn crypto_auth_hmacsha512256(mac: &mut Mac, message: &[u8], key: &Key) {
-    let mut state = crypto_auth_hmacsha512256_init(key);
-    crypto_auth_hmacsha512256_update(&mut state, message);
-    crypto_auth_hmacsha512256_final(state, mac);
+    let mut full_output = [0u8; CRYPTO_AUTH_HMACSHA512_BYTES];
+    hmac::<Sha512, CRYPTO_AUTH_HMACSHA512256_KEYBYTES, 128, CRYPTO_AUTH_HMACSHA512_BYTES>(
+        &mut full_output,
+        message,
+        key,
+    );
+    mac.copy_from_slice(&full_output[..CRYPTO_AUTH_HMACSHA512256_BYTES]);
+    zeroize_bytes(&mut full_output);
 }
 
 /// Verifies that `mac` is the correct authenticator for `message` using `key`.

@@ -229,7 +229,7 @@ xof! {
 pub(crate) mod test_vectors {
     pub(crate) use crate::keccak::{RATE_128, RATE_256};
     use crate::test_prelude::*;
-    use crate::utils::test_util::hex;
+    use crate::utils::test_util::{hex, pattern};
 
     /// One known answer: `output` is the first `output.len()` bytes, or,
     /// when `skip` is nonzero, the bytes after skipping `skip` bytes.
@@ -238,10 +238,6 @@ pub(crate) mod test_vectors {
         pub(crate) domain: u8,
         pub(crate) skip: usize,
         pub(crate) output: Vec<u8>,
-    }
-
-    fn pattern(len: usize) -> Vec<u8> {
-        (0..len as u32).map(|i| (i * 31 % 251) as u8).collect()
     }
 
     /// RFC 9861 `ptn(n)`: `00 01 .. FA` repeated and truncated to `n` bytes.

@@ -350,9 +350,8 @@ impl<
         let mut sealed = Self {
             enc: EncapsulatedKey::new_byte_array(),
             tag: Mac::new_byte_array(),
-            data: Data::new_bytes(),
+            data: zeroed_bytes(message.as_slice().len()),
         };
-        sealed.data.resize(message.as_slice().len(), 0);
         let mut context = Context::new();
         context.setup_sender(
             Arith::detect(),
@@ -448,16 +447,11 @@ impl<
     /// Copies the box's wire format into new `Bytes`.
     #[must_use]
     pub fn to_bytes<Bytes: NewBytes + ResizableBytes>(&self) -> Bytes {
-        let mut bytes = Bytes::new_bytes();
-        bytes.resize(SEALBYTES + self.data.len(), 0);
-        let (enc, rest) = bytes
-            .as_mut_slice()
-            .split_at_mut(CRYPTO_KEM_XWING_CIPHERTEXTBYTES);
-        let (data, tag) = rest.split_at_mut(self.data.len());
-        enc.copy_from_slice(self.enc.as_array());
-        data.copy_from_slice(self.data.as_slice());
-        tag.copy_from_slice(self.tag.as_array());
-        bytes
+        concat_bytes([
+            self.enc.as_array(),
+            self.data.as_slice(),
+            self.tag.as_array(),
+        ])
     }
 
     /// Decrypts this box with `recipient_keypair`, returning the message.
@@ -523,8 +517,7 @@ impl<'a> WireParts<'a> {
             self.tag,
             &[],
         )?;
-        let mut message = Output::new_bytes();
-        message.resize(self.data.len(), 0);
+        let mut message: Output = zeroed_bytes(self.data.len());
         let output = message.as_mut_slice();
         validate_length!(exact self.data.len(), output.len(), ErrorContext::Message);
         cipher.apply_keystream_b2b(self.data, output);

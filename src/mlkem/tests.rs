@@ -14,6 +14,7 @@ use super::*;
 use crate::keccak::Sponge;
 use crate::test_prelude::*;
 use crate::test_vectors::{field, records};
+use crate::utils::test_util::XorShift64;
 
 fn keypair_vec(
     arith: Arith,
@@ -113,7 +114,7 @@ fn test_acvp_decapsulation() {
 /// ciphertexts and the implicit-rejection key for modified ones.
 #[test]
 fn test_decapsulate_seed_matches_decapsulate() {
-    let mut rng = crate::utils::test_util::XorShift64::new(0x6d6c_6b65_6d5f_7365);
+    let mut rng = XorShift64::new(0x6d6c_6b65_6d5f_7365);
     for arith in Arith::all() {
         for i in 0..6 {
             let mut seed = [0u8; SEEDBYTES];
@@ -293,15 +294,9 @@ fn test_compression_exhaustive() {
 /// reverse.
 #[test]
 fn test_backends_match_soft() {
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
+    let mut rng = XorShift64::new(0x9e37_79b9_7f4a_7c15);
     let mut random = |range: i16| -> Poly {
-        std::array::from_fn(|_| (next() % (2 * range as u64 - 1)) as i16 - (range - 1))
+        std::array::from_fn(|_| (rng.next_u64() % (2 * range as u64 - 1)) as i16 - (range - 1))
     };
     // Miri checks the kernels' memory accesses, which do not depend on the
     // values: the bound inputs plus a few random rounds suffice there.
@@ -372,12 +367,13 @@ fn test_backends_match_soft() {
             assert_eq!(r, expected, "{arith:?} add_reduce round {round}");
 
             // Ciphertext bytes of every value (all ones in the first round).
-            let mut x = 0x2545_f491_4f6c_dd1d ^ round as u64;
+            let mut rng = XorShift64::new(0x2545_f491_4f6c_dd1d ^ round as u64);
             let bytes: [u8; POLYVEC_COMPRESSEDBYTES] = std::array::from_fn(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                if round == 0 { 0xff } else { x as u8 }
+                if round == 0 {
+                    0xff
+                } else {
+                    rng.next_u64() as u8
+                }
             });
             let (mut u, mut expected) = ([[0; N]; K], [[0; N]; K]);
             decompress_u(&mut expected, &bytes);
@@ -467,13 +463,8 @@ fn test_backends_match_soft() {
 /// sixteen-byte reads and with all, none or some candidates rejected.
 #[test]
 fn test_rej_uniform_backends_match_soft() {
-    let mut state = 0x2545_f491_4f6c_dd1du64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state as u8
-    };
+    let mut rng = XorShift64::new(0x2545_f491_4f6c_dd1d);
+    let mut next = move || rng.next_u64() as u8;
     let fills = [0, 1, 7, 100, 247, 248, 249, 250, 255, 256];
     let lens = (0..64).chain([165, 168, 171, 504, 507]);
     for arith in Arith::all().into_iter().filter(|&a| a != Arith::Soft) {

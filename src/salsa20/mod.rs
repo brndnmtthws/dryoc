@@ -13,8 +13,12 @@
 
 use zeroize::Zeroize;
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+use crate::aarch64::Sve2;
 use crate::classic::crypto_core::hsalsa20_words;
 use crate::stream::{BufferToBuffer, InPlace, Sink};
+#[cfg(target_arch = "x86_64")]
+use crate::utils::load_key_words;
 use crate::utils::{SIGMA, load_u32_le, zeroize_bytes};
 
 mod salsa20_soft;
@@ -83,10 +87,7 @@ macro_rules! salsa20_double_round {
 pub(crate) use salsa20_double_round;
 
 /// A vector kernel producing several keystream blocks per run.
-#[cfg(any(
-    dryoc_stream_kernel,
-    all(feature = "simd_backend", feature = "nightly")
-))]
+#[cfg(dryoc_salsa20_kernel)]
 trait Kernel: Copy + core::fmt::Debug {
     /// Blocks produced per run.
     fn blocks(self) -> usize;
@@ -186,17 +187,7 @@ impl XSalsa20 {
         if let Some(token) = detect_hsalsa20() {
             let mut bytes = [0u8; 32];
             hsalsa20_avx512vl(token, SIGMA, key, nonce, &mut bytes);
-            let words = bytes.as_chunks::<4>().0;
-            let words = [
-                u32::from_le_bytes(words[0]),
-                u32::from_le_bytes(words[1]),
-                u32::from_le_bytes(words[2]),
-                u32::from_le_bytes(words[3]),
-                u32::from_le_bytes(words[4]),
-                u32::from_le_bytes(words[5]),
-                u32::from_le_bytes(words[6]),
-                u32::from_le_bytes(words[7]),
-            ];
+            let words = load_key_words(&bytes);
             zeroize_bytes(&mut bytes);
             return words;
         }
@@ -245,52 +236,50 @@ impl XSalsa20 {
         self.apply(BufferToBuffer { input, output });
     }
 
-    /// Whether [`apply_keystream_poly`](Self::apply_keystream_poly) runs the
-    /// stitched kernel on this CPU (SVE2).
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
-    pub(crate) fn poly_stitched() -> bool {
-        vector::detect().is_some_and(|kernel| kernel.stitches_poly())
-    }
-
-    /// Encrypts `ciphertext[done..]` (from `input[done..]`, or in place)
-    /// in whole [`POLY_CHUNK`](Self::POLY_CHUNK)s with the stitched kernel,
-    /// each run also absorbing `ciphertext[mac_done..mac_done + POLY_CHUNK]`
-    /// into `mac`, while `mac_done + POLY_CHUNK <= done`; returns the new
-    /// `(done, mac_done)`. The keystream must be at a block boundary
-    /// (nothing buffered) and `mac` too. Returns them unchanged without the
-    /// stitched kernel.
+    /// Encrypts the rest of `ciphertext` (from `input`, or in place), whose
+    /// first `first >= POLY_CHUNK` bytes are already encrypted, and absorbs all
+    /// of it into `mac`: each stitched run encrypts a chunk and absorbs the
+    /// [`POLY_CHUNK`](Self::POLY_CHUNK) that starts `first` bytes before it,
+    /// and the tail follows on its own. The keystream must be at a block
+    /// boundary (nothing buffered) and `mac` too.
     #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
     pub(crate) fn apply_keystream_poly(
         &mut self,
+        sve2: Sve2,
         input: Option<&[u8]>,
         ciphertext: &mut [u8],
-        mut done: usize,
-        mut mac_done: usize,
+        first: usize,
         mac: &mut crate::poly1305::Poly1305,
-    ) -> (usize, usize) {
+    ) {
         const CHUNK: usize = vector::POLY_CHUNK;
-        let Some(kernel) = vector::detect() else {
-            return (done, mac_done);
-        };
-        if self.pos != 64 || !kernel.stitches_poly() {
-            return (done, mac_done);
-        }
+        debug_assert_eq!(self.pos, 64);
+        let mut done = first;
         let mut r = mac.stitch_r();
         let h = mac.stitch_lane_mut();
-        while ciphertext.len() - done >= CHUNK && done - mac_done >= CHUNK {
+        while ciphertext.len() - done >= CHUNK {
             let (before, rest) = ciphertext.split_at_mut(done);
-            let mac_input = &before[mac_done..].as_chunks::<CHUNK>().0[0];
+            let mac_input = &before[done - first..].as_chunks::<CHUNK>().0[0];
             let output = &mut rest.as_chunks_mut::<CHUNK>().0[0];
             let input = input.map(|input| &input[done..].as_chunks::<CHUNK>().0[0]);
-            let stitched =
-                kernel.xor_chunk_poly(&self.state, self.counter, input, output, h, &r, mac_input);
-            debug_assert!(stitched);
+            vector::xor_chunk_sve2_poly(
+                sve2,
+                &self.state,
+                self.counter,
+                input,
+                output,
+                h,
+                &r,
+                mac_input,
+            );
             self.advance_counter((CHUNK / 64) as u64);
             done += CHUNK;
-            mac_done += CHUNK;
         }
         r.zeroize();
-        (done, mac_done)
+        match input {
+            Some(input) => self.apply_keystream_b2b(&input[done..], &mut ciphertext[done..]),
+            None => self.apply_keystream(&mut ciphertext[done..]),
+        }
+        mac.update(&ciphertext[done - first..]);
     }
 
     /// On a fresh keystream (no block started), writes the raw keystream of
@@ -316,15 +305,9 @@ impl XSalsa20 {
 
     fn apply_with_head<S: Sink>(&mut self, head: &mut [u8; 64], sink: S) {
         debug_assert_eq!(self.pos, 64, "the head must start a block");
-        #[cfg(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        ))]
+        #[cfg(dryoc_salsa20_kernel)]
         self.apply_with_head_using(vector::detect(), head, sink);
-        #[cfg(not(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        )))]
+        #[cfg(not(dryoc_salsa20_kernel))]
         {
             self.apply_head(head);
             self.apply_scalar(sink);
@@ -343,10 +326,7 @@ impl XSalsa20 {
     /// the first run when the kernel fuses one and the data spans more than
     /// one block, otherwise a scalar block; the data then follows the normal
     /// driver.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn apply_with_head_using<K: Kernel, S: Sink>(
         &mut self,
         kernel: Option<K>,
@@ -399,10 +379,7 @@ impl XSalsa20 {
     /// block so the kernel sees contiguous whole blocks, and a trailing
     /// partial block is filled through the partial slot into the buffer, as
     /// in [`run_chunk`](Self::run_chunk).
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn apply_with_head_staged<K: Kernel, S: Sink>(
         &mut self,
         kernel: K,
@@ -440,15 +417,9 @@ impl XSalsa20 {
     }
 
     fn apply<S: Sink>(&mut self, sink: S) {
-        #[cfg(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        ))]
+        #[cfg(dryoc_salsa20_kernel)]
         self.apply_using(vector::detect(), sink);
-        #[cfg(not(any(
-            dryoc_stream_kernel,
-            all(feature = "simd_backend", feature = "nightly")
-        )))]
+        #[cfg(not(dryoc_salsa20_kernel))]
         self.apply_scalar(sink);
     }
 
@@ -456,10 +427,7 @@ impl XSalsa20 {
     /// blocks only): the buffered partial block first, then whole chunks
     /// through the kernel while enough blocks remain, the rest through
     /// scalar blocks.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn apply_using<K: Kernel, S: Sink>(&mut self, kernel: Option<K>, mut sink: S) {
         let Some(kernel) = kernel else {
             return self.apply_scalar(sink);
@@ -471,10 +439,7 @@ impl XSalsa20 {
 
     /// Whole chunks through the kernel while enough blocks remain (see
     /// [`run_chunk`](Self::run_chunk)); requires the buffer to be exhausted.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn run_chunks<K: Kernel, S: Sink>(&mut self, kernel: K, sink: &mut S) {
         // The kernel's cost is the latency of one block's rounds whatever
         // the number of blocks it is asked for, so even a partly used
@@ -489,10 +454,7 @@ impl XSalsa20 {
     /// block, straight into the zero-filled buffer. With `extra`, the run
     /// also produces the raw keystream of that unrelated block (XORed into
     /// its zero-filled buffer). Requires the buffer to be exhausted.
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     fn run_chunk<K: Kernel, S: Sink>(
         &mut self,
         kernel: K,
@@ -731,10 +693,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(
-        dryoc_stream_kernel,
-        all(feature = "simd_backend", feature = "nightly")
-    ))]
+    #[cfg(dryoc_salsa20_kernel)]
     mod vector_path {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         use wasm_bindgen_test::wasm_bindgen_test as test;
@@ -808,8 +767,10 @@ mod tests {
                 127,
                 128,
                 129,
+                64 * 15 + 32,
                 1024,
                 1024 + 32,
+                64 * 17,
                 4096 + 200,
             ];
             if let Some(kernel) = kernel {
@@ -835,173 +796,6 @@ mod tests {
             lens.sort_unstable();
             lens.dedup();
             lens
-        }
-
-        /// The driver with `kernel` (or scalar blocks only) against the
-        /// scalar keystream: one shot, and split so that a partial block is
-        /// left buffered by one call and continued by the next, in place and
-        /// buffer to buffer, checking the block counter and buffer position
-        /// afterwards.
-        fn check_driver<K: Kernel>(kernel: Option<K>) {
-            let key = [0x33u8; 32];
-            let nonce = [0x44u8; 24];
-            for len in threshold_lens(kernel) {
-                let total = len + 7;
-                let plaintext: Vec<u8> = (0..total as u32).map(|i| (i * 13 % 253) as u8).collect();
-                let reference = XSalsa20::new(&key, &nonce);
-                let mut expected = plaintext.clone();
-                for (byte, ks) in expected
-                    .iter_mut()
-                    .zip(scalar_keystream(&reference.state, total))
-                {
-                    *byte ^= ks;
-                }
-                let cuts = [
-                    vec![0, total],
-                    vec![0, 32, len, total],
-                    vec![0, 1, 63, total],
-                ]
-                .map(|mut cuts| {
-                    cuts.iter_mut().for_each(|cut| *cut = (*cut).min(total));
-                    cuts.sort_unstable();
-                    cuts.dedup();
-                    cuts
-                });
-                for cuts in &cuts {
-                    let mut cipher = XSalsa20::new(&key, &nonce);
-                    let mut in_place = plaintext.clone();
-                    for window in cuts.windows(2) {
-                        cipher.apply_using(kernel, InPlace(&mut in_place[window[0]..window[1]]));
-                    }
-                    assert_eq!(
-                        in_place, expected,
-                        "{kernel:?} in place, len {len}, cuts {cuts:?}"
-                    );
-                    assert_eq!(
-                        cipher.counter,
-                        total.div_ceil(64) as u64,
-                        "{kernel:?} counter, len {len}"
-                    );
-                    assert_eq!(
-                        cipher.pos,
-                        if total % 64 == 0 { 64 } else { total % 64 },
-                        "{kernel:?} pos, len {len}"
-                    );
-
-                    let mut cipher = XSalsa20::new(&key, &nonce);
-                    let mut b2b = vec![0u8; total];
-                    for window in cuts.windows(2) {
-                        cipher.apply_using(
-                            kernel,
-                            BufferToBuffer {
-                                input: &plaintext[window[0]..window[1]],
-                                output: &mut b2b[window[0]..window[1]],
-                            },
-                        );
-                    }
-                    assert_eq!(b2b, expected, "{kernel:?} b2b, len {len}, cuts {cuts:?}");
-                    assert_eq!(
-                        cipher.counter,
-                        total.div_ceil(64) as u64,
-                        "{kernel:?} counter, len {len}"
-                    );
-                }
-            }
-        }
-
-        #[test]
-        fn test_driver_matches_scalar_keystream_for_every_kernel() {
-            check_driver(None::<vector::Kernel>);
-            for_each_kernel!(|kernel| {
-                check_driver(Some(kernel));
-            });
-        }
-
-        /// The head-block driver with `kernel` (or scalar blocks only) must
-        /// produce the scalar keystream of block 0 as the head and XOR the
-        /// keystream from block 1 on into the data, leave the counter and
-        /// buffer position where the plain driver would, and continue
-        /// correctly through a following call, for lengths around every
-        /// kernel threshold (including no data at all), in place and buffer
-        /// to buffer.
-        fn check_head_driver<K: Kernel>(kernel: Option<K>) {
-            let key = [0x55u8; 32];
-            let nonce = [0x66u8; 24];
-            let mut lens = threshold_lens(kernel);
-            lens.extend([
-                0,
-                1,
-                31,
-                32,
-                33,
-                63,
-                64,
-                65,
-                64 * 15 + 32,
-                64 * 16,
-                64 * 16 + 32,
-                64 * 17,
-            ]);
-            lens.sort_unstable();
-            lens.dedup();
-            for len in lens {
-                let tail = 45;
-                let plaintext: Vec<u8> = (0..(len + tail) as u32)
-                    .map(|i| (i * 11 % 251) as u8)
-                    .collect();
-                let reference = XSalsa20::new(&key, &nonce);
-                let keystream = scalar_keystream(&reference.state, 64 + len + tail);
-                let expected_head: [u8; 64] = keystream[..64].try_into().unwrap();
-                let mut expected = plaintext.clone();
-                for (byte, ks) in expected.iter_mut().zip(&keystream[64..]) {
-                    *byte ^= ks;
-                }
-
-                let mut cipher = XSalsa20::new(&key, &nonce);
-                let mut head = [0u8; 64];
-                let mut in_place = plaintext.clone();
-                cipher.apply_with_head_using(kernel, &mut head, InPlace(&mut in_place[..len]));
-                assert_eq!(head, expected_head, "{kernel:?} in place head, len {len}");
-                assert_eq!(
-                    (cipher.counter, cipher.pos),
-                    (
-                        (64 + len).div_ceil(64) as u64,
-                        if len % 64 == 0 { 64 } else { len % 64 }
-                    ),
-                    "{kernel:?} in place state, len {len}"
-                );
-                cipher.apply_using(kernel, InPlace(&mut in_place[len..]));
-                assert_eq!(in_place, expected, "{kernel:?} in place, len {len}");
-
-                let mut cipher = XSalsa20::new(&key, &nonce);
-                let mut head = [0u8; 64];
-                let mut b2b = vec![0u8; len + tail];
-                cipher.apply_with_head_using(
-                    kernel,
-                    &mut head,
-                    BufferToBuffer {
-                        input: &plaintext[..len],
-                        output: &mut b2b[..len],
-                    },
-                );
-                assert_eq!(head, expected_head, "{kernel:?} b2b head, len {len}");
-                cipher.apply_using(
-                    kernel,
-                    BufferToBuffer {
-                        input: &plaintext[len..],
-                        output: &mut b2b[len..],
-                    },
-                );
-                assert_eq!(b2b, expected, "{kernel:?} b2b, len {len}");
-            }
-        }
-
-        #[test]
-        fn test_head_driver_matches_scalar_keystream_for_every_kernel() {
-            check_head_driver(None::<vector::Kernel>);
-            for_each_kernel!(|kernel| {
-                check_head_driver(Some(kernel));
-            });
         }
 
         /// The public entry points pick a kernel on this machine and equal
@@ -1072,10 +866,10 @@ mod tests {
 
         /// The driver with `kernel` (or scalar blocks only) from block `start`
         /// against the scalar keystream of blocks `start..`: one shot, and
-        /// split so a partial block is buffered by one call and continued
-        /// across the wrap by the next, in place and buffer to buffer,
-        /// checking the counter and buffer position afterwards.
-        fn check_driver_across_wrap<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
+        /// split so a partial block is buffered by one call and continued by
+        /// the next, in place and buffer to buffer, checking the counter and
+        /// buffer position afterwards.
+        fn check_driver_from<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
             let key = [0x5au8; 32];
             let nonce = [0x66u8; 24];
             let total = len + 7;
@@ -1139,9 +933,9 @@ mod tests {
 
         /// The head-block driver with `kernel` (or scalar blocks only) from
         /// block `start`: the head is block `start`, the data follows from
-        /// `start + 1` across the wrap, and a following call continues from
-        /// the buffered position, in place and buffer to buffer.
-        fn check_head_driver_across_wrap<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
+        /// `start + 1`, and a following call continues from the buffered
+        /// position, in place and buffer to buffer.
+        fn check_head_driver_from<K: Kernel>(kernel: Option<K>, start: u64, len: usize) {
             let key = [0x5au8; 32];
             let nonce = [0x66u8; 24];
             let tail = 45;
@@ -1198,6 +992,23 @@ mod tests {
             assert_eq!(b2b, expected, "{ctx}, b2b");
         }
 
+        /// Every kernel (and the scalar path) from the first block, with and
+        /// without a head block, over the lengths around the kernel
+        /// thresholds.
+        #[test]
+        fn test_driver_matches_scalar_keystream_for_every_kernel() {
+            fn run<K: Kernel>(kernel: Option<K>) {
+                for len in threshold_lens(kernel) {
+                    check_driver_from(kernel, 0, len);
+                    check_head_driver_from(kernel, 0, len);
+                }
+            }
+            run(None::<vector::Kernel>);
+            for_each_kernel!(|kernel| {
+                run(Some(kernel));
+            });
+        }
+
         /// Every kernel (and the scalar path) from every start in
         /// [`wrap_starts`], with and without a head block, over the lengths
         /// around the kernel thresholds up to two chunks and a block.
@@ -1211,10 +1022,10 @@ mod tests {
                     .filter(|&len| len <= 2 * chunk + 65)
                 {
                     for start in wrap_starts(blocks, (len + 7).div_ceil(64) as u64) {
-                        check_driver_across_wrap(kernel, start, len);
+                        check_driver_from(kernel, start, len);
                     }
                     for start in wrap_starts(blocks, (64 + len + 45).div_ceil(64) as u64) {
-                        check_head_driver_across_wrap(kernel, start, len);
+                        check_head_driver_from(kernel, start, len);
                     }
                 }
             }
@@ -1240,13 +1051,13 @@ mod tests {
                         u64::from(u32::MAX) - 1,
                         u64::MAX - (len + 7).div_ceil(64) as u64,
                     ] {
-                        check_driver_across_wrap(Some(kernel), start, len);
+                        check_driver_from(Some(kernel), start, len);
                     }
                     for start in [
                         u64::from(u32::MAX) - 1,
                         u64::MAX - (64 + len + 45).div_ceil(64) as u64,
                     ] {
-                        check_head_driver_across_wrap(Some(kernel), start, len);
+                        check_head_driver_from(Some(kernel), start, len);
                     }
                 }
             }

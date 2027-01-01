@@ -40,6 +40,7 @@ use core::fmt;
 
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::classic::crypto_box::crypto_box_beforenm_into;
 use crate::constant_time::ct_eq_bytes;
 use crate::constants::{
     CRYPTO_BOX_BEFORENMBYTES, CRYPTO_BOX_PUBLICKEYBYTES, CRYPTO_BOX_SECRETKEYBYTES,
@@ -150,11 +151,13 @@ impl PrecalcSecretKey<InnerKey> {
         third_party_public_key: &ThirdPartyPublicKey,
         secret_key: &SecretKey,
     ) -> Result<Self, Error> {
-        use crate::classic::crypto_box::crypto_box_beforenm;
-
-        Ok(Self(
-            crypto_box_beforenm(third_party_public_key.as_array(), secret_key.as_array())?.into(),
-        ))
+        let mut key = Self(InnerKey::default());
+        crypto_box_beforenm_into(
+            key.0.as_mut_array(),
+            third_party_public_key.as_array(),
+            secret_key.as_array(),
+        )?;
+        Ok(key)
     }
 }
 
@@ -178,16 +181,13 @@ mod protected {
         third_party_public_key: &ThirdPartyPublicKey,
         secret_key: &SecretKey,
     ) -> Result<Locked<HeapByteArray<CRYPTO_BOX_BEFORENMBYTES>>, Error> {
-        use crate::classic::crypto_box::crypto_box_beforenm;
-
-        let mut precalc = HeapByteArray::<CRYPTO_BOX_BEFORENMBYTES>::new_locked()?;
-        let mut key =
-            crypto_box_beforenm(third_party_public_key.as_array(), secret_key.as_array())?;
-
-        precalc.copy_from_slice(&key);
-        key.zeroize();
-
-        Ok(precalc)
+        let mut key = HeapByteArray::<CRYPTO_BOX_BEFORENMBYTES>::new_locked()?;
+        crypto_box_beforenm_into(
+            key.as_mut_array(),
+            third_party_public_key.as_array(),
+            secret_key.as_array(),
+        )?;
+        Ok(key)
     }
 
     impl PrecalcSecretKey<Locked<InnerKey>> {
@@ -270,6 +270,9 @@ impl<InnerKey: ByteArray<CRYPTO_BOX_BEFORENMBYTES> + Zeroize> core::ops::DerefMu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::constants::{CRYPTO_BOX_PUBLICKEYBYTES, CRYPTO_BOX_SECRETKEYBYTES};
+    use crate::utils::test_util::nacl_box::{ALICE_PK, ALICE_SK, BOB_PK, BOB_SK, SHARED_KEY};
+    use crate::utils::test_util::{hex_array, low_order_public_keys};
 
     #[test]
     fn precalculated_key_debug_redacts_contents_and_equality_is_value_based() {
@@ -281,33 +284,14 @@ mod tests {
         assert_eq!(key, same);
         assert_ne!(key, different);
     }
-    use crate::constants::{CRYPTO_BOX_PUBLICKEYBYTES, CRYPTO_BOX_SECRETKEYBYTES};
-
-    /// NaCl `tests/box.c` / RFC 7748 section 6.1 keys: `beforenm(bobpk,
-    /// alicesk)` is NaCl's secretbox `firstkey`.
-    const ALICE_SK: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
-    const ALICE_PK: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
-    const BOB_SK: &str = "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb";
-    const BOB_PK: &str = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
-    const SHARED_KEY: &str = "1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389";
-
-    fn array<const N: usize>(hex: &str) -> StackByteArray<N> {
-        StackByteArray::try_from(hex::decode(hex).expect("hex").as_slice()).expect("length")
-    }
-
-    fn low_order_public_keys() -> [StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES>; 2] {
-        let mut identity = StackByteArray::<CRYPTO_BOX_PUBLICKEYBYTES>::default();
-        identity[0] = 1;
-        [StackByteArray::default(), identity]
-    }
 
     #[test]
     fn precalculate_matches_nacl_shared_key_from_both_sides() {
-        let alice_sk: StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> = array(ALICE_SK);
-        let alice_pk: StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES> = array(ALICE_PK);
-        let bob_sk: StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> = array(BOB_SK);
-        let bob_pk: StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES> = array(BOB_PK);
-        let expected: StackByteArray<CRYPTO_BOX_BEFORENMBYTES> = array(SHARED_KEY);
+        let alice_sk: StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> = hex_array(ALICE_SK).into();
+        let alice_pk: StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES> = hex_array(ALICE_PK).into();
+        let bob_sk: StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> = hex_array(BOB_SK).into();
+        let bob_pk: StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES> = hex_array(BOB_PK).into();
+        let expected: StackByteArray<CRYPTO_BOX_BEFORENMBYTES> = hex_array(SHARED_KEY).into();
 
         let alice_side = PrecalcSecretKey::precalculate(&bob_pk, &alice_sk).expect("precalc");
         let bob_side = PrecalcSecretKey::precalculate(&alice_pk, &bob_sk).expect("precalc");
@@ -328,8 +312,8 @@ mod tests {
     #[cfg(all(feature = "protected", any(unix, windows)))]
     #[test]
     fn locked_precalculation_matches_stack_precalculation() {
-        let alice_sk: StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> = array(ALICE_SK);
-        let bob_pk: StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES> = array(BOB_PK);
+        let alice_sk: StackByteArray<CRYPTO_BOX_SECRETKEYBYTES> = hex_array(ALICE_SK).into();
+        let bob_pk: StackByteArray<CRYPTO_BOX_PUBLICKEYBYTES> = hex_array(BOB_PK).into();
         let expected = hex::decode(SHARED_KEY).expect("hex");
 
         let mut locked =
